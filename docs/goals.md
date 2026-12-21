@@ -1,0 +1,77 @@
+# Goals and scope
+
+## What ur-gui is
+
+A port of Dear ImGui v1.93.1 (docking branch) to idiomatic Rust. ImGui is the
+baseline: every feature it has, ur-gui gets. Where a cleaner design, a better
+default or a missing capability shows up along the way, ur-gui is free to
+differ. Matching ImGui's behavior pixel for pixel is not a goal, and there is no
+comparison harness against the C++ code.
+
+The two reasons the project exists:
+
+1. Rust projects can only use ImGui through third-party bindings to C++.
+2. ImGui's text rendering is poor: no gamma handling, no LCD antialiasing, one
+   glyph per codepoint, and positioning that is either blurry or pixel-snapped.
+
+## Goals
+
+- **Full feature parity with ImGui's docking branch**: windows, every widget,
+  tables, popups, drag and drop, keyboard navigation, multi-select, docking,
+  multi-viewport, settings persistence, the debug tools and the demo window.
+- **Idiomatic Rust.** Explicit context, closures for scopes, typed flags and
+  enums, generics instead of `void*` plus a type tag, no `unsafe` in the core.
+- **Text quality.** See [text.md](text.md).
+- **Looks.** A polished default theme plus drawing features ImGui lacks: soft
+  shadows, gradients, widget animation. See [rendering.md](rendering.md).
+- **Performance.** See [performance.md](performance.md).
+- **Pluggable backends** as separate crates. See [backends.md](backends.md).
+
+## Decisions
+
+These were settled before any code was written. Changing one means updating
+this table and the document it points to.
+
+| Topic | Decision |
+| --- | --- |
+| Upstream | Dear ImGui v1.93.1, docking branch, in full (docking and multi-viewport included). |
+| Fidelity | Same features, free behavior. ImGui is the starting point, not a spec. |
+| Public API | Explicit `Context`; scopes take closures that receive `&mut Ui`. |
+| Font rasterizer | Pure Rust: skrifa (outlines, hinting) and zeno (coverage). No FreeType, no stb_truetype. One built-in implementation, not a plug-in interface. |
+| Text antialiasing | LCD subpixel on opaque targets, greyscale on transparent ones, chosen automatically. |
+| Font sizes | Quantized to 1/64 px. Glyph advances kept in 1/64 px. A per-font option rounds both to whole pixels. |
+| Glyph positioning | Horizontal subpixel offsets, cached per offset bin. |
+| Gamma | Luminance-aware coverage correction with gamma and contrast controls. |
+| Text extras | Shaping (kerning, ligatures, complex scripts), color emoji, variable fonts, system font lookup and fallback. |
+| Default font | The system UI font, when the application loads none. No font data is embedded. |
+| Looks | ImGui's style system and presets, a new default theme, plus shadows, gradients and animation. |
+| Performance | Low CPU per frame, lean GPU output, idle when nothing changes. Dirty-region rendering is a later optimization, not a requirement. |
+| First backends | `ur-gui-wgpu`, `ur-gui-ash`, `ur-gui-winit`. |
+| Targets | Windows, Linux, macOS, including use inside a host's render loop. |
+| License | MIT, keeping Dear ImGui's copyright notice. |
+
+## Removed relative to ImGui
+
+| Removed | Why |
+| --- | --- |
+| stb_truetype and the FreeType loader | Replaced by the built-in text stack. |
+| Embedded ProggyClean and ProggyForever fonts, and their decompressor | The default is the system UI font. |
+| Gamepad input and gamepad navigation | Out of scope. Keyboard navigation stays. |
+| Obsolete functions and legacy names | A new library has nothing to stay compatible with. |
+| Legacy Columns API | Superseded upstream by Tables. |
+| Custom allocator hooks, `ImVector`, `ImPool`, `ImChunkStream` | `Vec`, slabs and the global allocator. |
+| `printf`-style formatting | `format_args!`. |
+| Stack-mismatch error recovery | Closures make unbalanced begin/end impossible. |
+| `imconfig.h` compile-time switches | Cargo features where a switch is still meaningful. |
+| The pre-1.92 texture path (build the whole atlas up front) | Renderers must support texture create, update and destroy. |
+
+## Non-goals
+
+- Web, Android and iOS. Nothing in the core should make them impossible, but no
+  design effort is spent on them.
+- A retained-mode or declarative API layer.
+- Bindings to other languages.
+- Rich text layout (paragraph styles, inline images, justified text). Text
+  shaping is in scope; a document layout engine is not.
+- Backdrop blur. It needs to read the render target, which the backend
+  contract does not allow.

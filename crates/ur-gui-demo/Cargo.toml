@@ -1,0 +1,10 @@
+[package]
+name = "ur-gui-demo"
+description = "Demo window for ur-gui, ported from Dear ImGui's imgui_demo.cpp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

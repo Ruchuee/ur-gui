@@ -1,0 +1,209 @@
+# Backends
+
+The core produces data and consumes events. Two kinds of backend connect it to
+the outside, and an application picks one of each or writes its own:
+
+- A **renderer backend** draws `DrawData` and manages textures.
+- A **platform backend** delivers input, applies cursor, IME and clipboard
+  requests, and owns OS windows.
+
+Each is a separate crate that depends on `ur-gui` and on one external library.
+The core depends on neither. The first three are `ur-gui-wgpu`, `ur-gui-ash`
+and `ur-gui-winit`.
+
+Signatures below are sketches; they are fixed when each backend is written.
+
+## Renderer contract
+
+A renderer has three jobs.
+
+### 1. Report capabilities
+
+Once, at setup, to the context:
+
+| Capability | Meaning |
+| --- | --- |
+| `dual_source_blending` | Per-channel blend factors are available. Enables LCD text. |
+| `max_texture_size` | Upper bound for an atlas page. |
+| `viewports` | The renderer can draw into additional OS windows. |
+
+Two things that are optional upstream are mandatory here, because every modern
+API has them and it removes two code paths from the core: a base vertex per
+draw command, and textures that can be created, updated in part and destroyed
+at any time.
+
+### 2. Apply texture requests
+
+Each `FrameOutput` lists texture requests, to be applied before drawing:
+
+- **Create** a texture of a given size, format (`R8` or `RGBA8`) and kind
+  (coverage or color), with initial pixels.
+- **Update** a list of rectangles with new pixels.
+- **Destroy** a texture.
+
+The core never asks for a whole-texture upload after creation. Applications
+register their own images with the renderer and get a `TextureId` back.
+
+### 3. Draw
+
+For each viewport's `DrawData`:
+
+1. Set the viewport and an orthographic projection from the display position
+   and size.
+2. Upload the vertex and index buffers.
+3. For each draw command: set the scissor rectangle, bind the texture, draw the
+   index range with its base vertex. Callback commands are invoked instead.
+
+The vertex layout, the blend state and the fragment shader are specified in
+[rendering.md](rendering.md). ur-gui provides the shader logic as reference
+WGSL and GLSL, including the coverage correction function, so that every
+backend produces the same pixels. Per-viewport values (projection, gamma
+settings, LCD channel order) arrive in `DrawData`.
+
+### Target alpha
+
+Whether a render target is opaque decides whether LCD text is allowed. The
+platform backend knows this for windows it creates. When a host renders ur-gui
+into its own target, the host states it. The default is opaque.
+
+## Platform contract
+
+### Input
+
+The platform backend pushes events into the context's queue:
+
+- mouse position, buttons, wheel, and which viewport the mouse is over,
+- key presses and releases as `Key` values, with modifiers,
+- text input,
+- IME composition: the in-progress text and its cursor, so composition is
+  drawn inline (upstream only positions the IME window),
+- window focus gained and lost.
+
+The core keeps upstream's event queue behavior: events are applied in order and
+spread over frames when needed so that a press and release in the same frame
+are both seen.
+
+Before each frame the backend also sets the display size, the scale factor and
+the time.
+
+### Requests
+
+After each frame the backend applies what `FrameOutput` asks for: cursor shape,
+IME position and whether text input is active, clipboard writes, opening a URL,
+and moving the mouse when keyboard navigation requests it. Clipboard reads go
+through a callback the backend installs.
+
+### Monitors
+
+The backend reports each monitor's bounds, work area, scale factor and
+subpixel layout. The layout feeds the LCD decision in [text.md](text.md).
+
+### Idle
+
+The backend maps the frame's repaint hint onto its event loop: redraw now, wake
+at a deadline, or wait for input. It also provides the waker behind
+`RepaintHandle` so other threads can request a frame.
+
+## Multi-viewport
+
+With viewports enabled, a ur-gui window dragged outside the main window gets an
+OS window of its own. Two traits carry this, mirroring the function tables in
+upstream's `ImGuiPlatformIO`:
+
+```rust
+pub trait PlatformViewports {
+    fn create_window(&mut self, viewport: &Viewport);
+    fn destroy_window(&mut self, id: ViewportId);
+    fn show_window(&mut self, id: ViewportId);
+    fn set_pos(&mut self, id: ViewportId, pos: Vec2);
+    fn set_size(&mut self, id: ViewportId, size: Vec2);
+    fn set_focus(&mut self, id: ViewportId);
+    fn set_title(&mut self, id: ViewportId, title: &str);
+    fn set_alpha(&mut self, id: ViewportId, alpha: f32);
+    fn state(&self, id: ViewportId) -> ViewportState; // pos, size, focused, minimized, scale
+}
+
+pub trait RendererViewports {
+    fn create_window(&mut self, viewport: &Viewport);
+    fn destroy_window(&mut self, id: ViewportId);
+    fn set_size(&mut self, id: ViewportId, size: Vec2);
+    fn render(&mut self, id: ViewportId, draw_data: &DrawData);
+    fn present(&mut self, id: ViewportId);
+}
+```
+
+The core decides which viewports should exist; a helper applies those
+decisions through the two traits each frame. Applications that only use the
+main viewport never touch them.
+
+## ur-gui-wgpu
+
+- Built on wgpu 31.
+- Uses a `Device` and `Queue` the application created, and draws into a
+  `RenderPass` the application began. It never creates the device or the main
+  surface.
+- Dual-source blending is the wgpu feature `DUAL_SOURCE_BLENDING`. The
+  application has to request it when creating the device; the backend checks
+  the device and reports the capability either way.
+- For multi-viewport it creates and configures surfaces for the additional
+  windows.
+
+## ur-gui-ash
+
+- Built on ash 0.38.
+- For engines that own their Vulkan state. The host passes in its instance,
+  device, queue and either a render pass or dynamic rendering formats, and
+  hands over a command buffer to record into. The backend creates only its own
+  pipeline, descriptor pool, buffers and textures.
+- Dual-source blending is the device feature `dualSrcBlend`, enabled by the
+  host at device creation. The backend reports whether it is on.
+- It sets every piece of dynamic state it relies on and documents what it
+  changes, so a host can restore its own state after the call.
+- For multi-viewport it creates swapchains for the additional windows.
+
+## ur-gui-winit
+
+- Built on winit 0.30, the current stable line (0.31 is in beta).
+- winit only allows windows to be created from inside the event loop, so
+  viewport window requests are applied in the event handler.
+- winit has no clipboard and does not report subpixel layout. The backend adds
+  a clipboard crate and small per-OS queries for the layout.
+- Multi-viewport needs global window positions, which Wayland does not
+  provide. On Wayland the backend does not advertise viewports; X11, Windows
+  and macOS do. Upstream has the same limit.
+
+## Running inside a host
+
+ur-gui is meant to work inside an application that owns everything: the event
+loop, the window, the device, the frame. This shapes the contract:
+
+- No backend takes ownership of the loop or the main window.
+- No platform backend is required. A host can translate its own events into
+  ur-gui events; the event API is public and small.
+- Renderer backends work entirely with objects the host passes in.
+- `FrameOutput` says whether the UI wants the mouse and the keyboard, so the
+  host can keep the rest.
+
+A Win32 platform backend that feeds events from a window procedure is the
+natural next platform backend for this use.
+
+## Writing a backend
+
+A renderer backend is done when it:
+
+1. reports its capabilities,
+2. applies create, update and destroy texture requests,
+3. draws `DrawData` with the specified vertex layout, blend state and shader,
+4. honors scissor rectangles, base vertices and callback commands,
+5. optionally implements `RendererViewports`.
+
+A platform backend is done when it:
+
+1. pushes mouse, keyboard, text, IME and focus events,
+2. sets display size, scale factor and time each frame,
+3. applies cursor, IME, clipboard and URL requests,
+4. reports monitors,
+5. honors the repaint hint and provides a waker,
+6. optionally implements `PlatformViewports`.
+
+The demo crate is the acceptance test for both.
