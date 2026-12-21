@@ -1,7 +1,9 @@
-//! Draws shapes and text with `DrawList` directly, in a winit window, with wgpu.
+//! Draws shapes and text with `DrawList` directly, in a winit window, with wgpu or with Vulkan
+//! through ash.
 //!
 //! ```sh
 //! cargo run -p ur-gui-demo --example draw_list
+//! cargo run -p ur-gui-demo --example draw_list -- vulkan
 //! ```
 //!
 //! - Tab switches between shapes and text.
@@ -11,23 +13,24 @@
 //! - Space starts and stops the animation; without it the example sleeps.
 //! - 1, 2 and 3 choose the dark, light and classic colors.
 //!
-//! wgpu's environment variables work, for example `WGPU_BACKEND=vulkan` and
+//! With wgpu its environment variables work, for example `WGPU_BACKEND=vulkan` and
 //! `WGPU_POWER_PREF=low`.
 
 mod scene;
 mod text_page;
+mod vulkan;
+mod webgpu;
 
 use std::error::Error;
 use std::sync::Arc;
 use std::time::Instant;
 
 use scene::Scene;
-use ur_gui::draw::{DrawData, DrawList, DrawShared, Painter};
+use ur_gui::draw::{DrawData, DrawList, DrawShared, Painter, RendererCapabilities};
 use ur_gui::input::Event;
+use ur_gui::math::Color;
 use ur_gui::texture::TextureRequest;
-use ur_gui_wgpu::{Renderer, RendererOptions};
 use ur_gui_winit::Platform;
-use wgpu::CurrentSurfaceTexture;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
@@ -35,21 +38,53 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowId};
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let event_loop = EventLoop::new()?;
-    let display = Box::new(event_loop.owned_display_handle());
+    let api = match std::env::args().nth(1).as_deref() {
+        None | Some("wgpu") => Api::Wgpu,
+        Some("vulkan") => Api::Vulkan,
+        Some(other) => return Err(format!("{other} is neither wgpu nor vulkan").into()),
+    };
     let mut app = App {
-        instance: wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(
-            display,
-        )),
+        api,
         state: None,
         error: None,
     };
-    event_loop.run_app(&mut app)?;
+    EventLoop::new()?.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
 }
 
+#[derive(Clone, Copy)]
+enum Api {
+    Wgpu,
+    Vulkan,
+}
+
+/// What is needed to draw into the window: a surface, a device and a renderer of ur-gui.
+trait Graphics {
+    fn capabilities(&self) -> RendererCapabilities;
+
+    /// Gets hold of the next image of the window, which has the given size and is not empty.
+    fn begin(&mut self, size: [u32; 2]) -> Result<Next, Box<dyn Error>>;
+
+    /// Draws into the image and shows it. Returns whether that has to be done again.
+    fn finish(
+        &mut self,
+        background: Color,
+        requests: &[TextureRequest],
+        data: &DrawData,
+    ) -> Result<bool, Box<dyn Error>>;
+}
+
+/// What to do after [`Graphics::begin`].
+enum Next {
+    Draw,
+    /// It did not work, but will the next time.
+    TryAgain,
+    /// The window cannot be seen.
+    Wait,
+}
+
 struct App {
-    instance: wgpu::Instance,
+    api: Api,
     /// Windows can only be created once the event loop runs.
     state: Option<State>,
     error: Option<Box<dyn Error>>,
@@ -60,7 +95,7 @@ impl ApplicationHandler for App {
         if self.state.is_some() {
             return;
         }
-        match State::new(&self.instance, event_loop) {
+        match State::new(self.api, event_loop) {
             Ok(state) => self.state = Some(state),
             Err(error) => {
                 self.error = Some(error);
@@ -76,7 +111,7 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => {
-                if let Err(error) = state.draw(&self.instance) {
+                if let Err(error) = state.draw() {
                     self.error = Some(error);
                     event_loop.exit();
                 }
@@ -89,12 +124,7 @@ impl ApplicationHandler for App {
 struct State {
     window: Arc<Window>,
     platform: Platform,
-
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    renderer: Renderer,
+    graphics: Box<dyn Graphics>,
 
     scene: Scene,
     last_frame: Instant,
@@ -105,60 +135,31 @@ struct State {
 }
 
 impl State {
-    fn new(
-        instance: &wgpu::Instance,
-        event_loop: &ActiveEventLoop,
-    ) -> Result<Self, Box<dyn Error>> {
+    fn new(api: Api, event_loop: &ActiveEventLoop) -> Result<Self, Box<dyn Error>> {
+        let title = match api {
+            Api::Wgpu => "ur-gui: draw list (wgpu)",
+            Api::Vulkan => "ur-gui: draw list (Vulkan)",
+        };
         let attributes = Window::default_attributes()
-            .with_title("ur-gui: draw list")
+            .with_title(title)
             .with_inner_size(LogicalSize::new(724.0, 600.0));
         let window = Arc::new(event_loop.create_window(attributes)?);
         let platform = Platform::new(&window);
-
-        let surface = instance.create_surface(window.clone())?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::from_env().unwrap_or_default(),
-            compatible_surface: Some(&surface),
-            ..Default::default()
-        }))?;
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                required_features: adapter.features() & wgpu::Features::DUAL_SOURCE_BLENDING,
-                // Room for windows larger than the default limits allow.
-                required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
-                ..Default::default()
-            }))?;
-
-        let [width, height] = platform.physical_size().map(|v| v.max(1));
-        let mut config = surface
-            .get_default_config(&adapter, width, height)
-            .ok_or("the adapter cannot draw to the window")?;
-        // The first format is often an sRGB one, which ur-gui does not draw to.
-        config.format = surface
-            .get_capabilities(&adapter)
-            .formats
-            .into_iter()
-            .find(|format| {
-                use wgpu::TextureFormat::{Bgra8Unorm, Rgba8Unorm};
-                matches!(format, Bgra8Unorm | Rgba8Unorm)
-            })
-            .ok_or("the window has no format without sRGB conversion")?;
-        config.present_mode = wgpu::PresentMode::AutoVsync;
-        surface.configure(&device, &config);
-
-        let renderer = Renderer::new(&device, &queue, RendererOptions::new(config.format));
+        let graphics: Box<dyn Graphics> = match api {
+            Api::Wgpu => {
+                let display = Box::new(event_loop.owned_display_handle());
+                Box::new(webgpu::WebGpu::new(display, window.clone())?)
+            }
+            Api::Vulkan => Box::new(vulkan::Vulkan::new(window.clone())?),
+        };
         let mut shared = DrawShared::new();
-        shared.set_renderer(renderer.capabilities());
+        shared.set_renderer(graphics.capabilities());
         window.request_redraw();
         Ok(Self {
             list: DrawList::new(&shared, platform.scale()),
             window,
             platform,
-            surface,
-            config,
-            device,
-            queue,
-            renderer,
+            graphics,
             scene: Scene::new(shared.fonts_mut()),
             last_frame: Instant::now(),
             shared,
@@ -189,36 +190,19 @@ impl State {
         }
     }
 
-    fn draw(&mut self, instance: &wgpu::Instance) -> Result<(), Box<dyn Error>> {
-        let [width, height] = self.platform.physical_size();
-        if width == 0 || height == 0 {
+    fn draw(&mut self) -> Result<(), Box<dyn Error>> {
+        let size = self.platform.physical_size();
+        if size.contains(&0) {
             return Ok(());
         }
-        if [width, height] != [self.config.width, self.config.height] {
-            (self.config.width, self.config.height) = (width, height);
-            self.surface.configure(&self.device, &self.config);
+        match self.graphics.begin(size)? {
+            Next::Draw => {}
+            Next::TryAgain => {
+                self.window.request_redraw();
+                return Ok(());
+            }
+            Next::Wait => return Ok(()),
         }
-        let texture = match self.surface.get_current_texture() {
-            CurrentSurfaceTexture::Success(texture)
-            | CurrentSurfaceTexture::Suboptimal(texture) => texture,
-            CurrentSurfaceTexture::Occluded => return Ok(()),
-            CurrentSurfaceTexture::Timeout => {
-                self.window.request_redraw();
-                return Ok(());
-            }
-            CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.device, &self.config);
-                self.window.request_redraw();
-                return Ok(());
-            }
-            CurrentSurfaceTexture::Lost => {
-                self.surface = instance.create_surface(self.window.clone())?;
-                self.surface.configure(&self.device, &self.config);
-                self.window.request_redraw();
-                return Ok(());
-            }
-            CurrentSurfaceTexture::Validation => return Err("could not draw to the window".into()),
-        };
 
         // Build the frame.
         let now = Instant::now();
@@ -239,34 +223,15 @@ impl State {
 
         // Draw it.
         self.shared.take_texture_requests(&mut self.requests);
-        for request in self.requests.drain(..) {
-            self.renderer.apply(&request);
-        }
-        let view = texture.texture.create_view(&Default::default());
         let background = self.scene.background();
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: background.r.into(),
-                        g: background.g.into(),
-                        b: background.b.into(),
-                        a: 1.0,
-                    }),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        self.renderer.render(&self.data, &mut pass);
-        drop(pass);
-        self.queue.submit([encoder.finish()]);
         self.window.pre_present_notify();
-        self.queue.present(texture);
+        if self
+            .graphics
+            .finish(background, &self.requests, &self.data)?
+        {
+            self.window.request_redraw();
+        }
+        self.requests.clear();
         Ok(())
     }
 }

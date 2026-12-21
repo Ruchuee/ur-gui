@@ -3,18 +3,13 @@
 
 use std::sync::{Arc, LazyLock};
 
-use ur_gui::draw::{DrawCallback, DrawData, DrawList, DrawShared, Painter};
+use ur_gui::draw::{DrawCallback, DrawData, DrawShared, RendererCapabilities};
 use ur_gui::math::Color;
-use ur_gui::texture::{TextureFormat, TextureId, TextureKind, TextureRect, TextureRequest};
-use ur_gui_test::{Image, Scene, SoftwareRenderer, Tolerance, check_same};
+use ur_gui::texture::{TextureKind, TextureRequest};
+use ur_gui_test::conformance::{self, TestRenderer, draw_data};
+use ur_gui_test::{Image, Scene};
 use ur_gui_wgpu::{RenderCallback, Renderer, RendererOptions};
 use wgpu::util::DeviceExt;
-
-/// GPUs may round positions, texture coordinates and filter weights a little differently.
-const TOLERANCE: Tolerance = Tolerance {
-    channel: 3,
-    pixels: 4,
-};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -130,16 +125,34 @@ impl Gpu {
     }
 }
 
-/// What the software renderer makes of it.
-fn reference(requests: &[TextureRequest], data: &DrawData, background: [u8; 4]) -> Image {
-    let mut renderer = SoftwareRenderer::new();
-    for request in requests {
-        renderer.apply(request);
+/// The renderer as the shared tests see it.
+struct Harness<'a> {
+    gpu: &'a Gpu,
+    renderer: Renderer,
+}
+
+impl TestRenderer for Harness<'_> {
+    fn name(&self) -> String {
+        let dual_source_blending = self.capabilities().dual_source_blending;
+        let mode = if dual_source_blending {
+            "dual"
+        } else {
+            "single"
+        };
+        format!("{} {mode}", self.gpu.name)
     }
-    let [width, height] = data.target_size();
-    let mut image = Image::new(width, height, background);
-    renderer.render(data, &mut image);
-    image
+
+    fn capabilities(&self) -> RendererCapabilities {
+        self.renderer.capabilities()
+    }
+
+    fn apply(&mut self, requests: &[TextureRequest]) {
+        requests.iter().for_each(|r| self.renderer.apply(r));
+    }
+
+    fn render(&mut self, data: &DrawData, background: [u8; 4]) -> Image {
+        self.gpu.render(&mut self.renderer, data, background)
+    }
 }
 
 /// Runs a test on all adapters at once.
@@ -152,141 +165,31 @@ fn on_every_gpu(test: impl Fn(&Gpu) + Sync) {
     });
 }
 
-/// With and without dual-source blending.
-fn both_options() -> [RendererOptions; 2] {
-    [true, false].map(|dual_source_blending| {
-        let mut options = RendererOptions::new(FORMAT);
-        options.dual_source_blending = dual_source_blending;
-        options
-    })
-}
-
-fn draw_data(shared: &mut DrawShared, size: [f32; 2], draw: impl Fn(&mut Painter<'_>)) -> DrawData {
-    let mut list = DrawList::new(shared, 1.0);
-    draw(&mut Painter::new(&mut list, shared));
-    let mut data = DrawData::default();
-    data.begin([0.0, 0.0], size, 1.0);
-    data.add_list(&mut list);
-    data
+/// Runs one of the shared tests, with and without dual-source blending.
+fn conforms(test: impl Fn(&mut dyn TestRenderer) + Sync) {
+    on_every_gpu(|gpu| {
+        for dual_source_blending in [true, false] {
+            let mut options = RendererOptions::new(FORMAT);
+            options.dual_source_blending = dual_source_blending;
+            let renderer = Renderer::new(&gpu.device, &gpu.queue, options);
+            test(&mut Harness { gpu, renderer });
+        }
+    });
 }
 
 #[test]
 fn scenes() {
-    let scenes: Vec<_> = Scene::ALL
-        .iter()
-        .flat_map(|scene| Scene::DENSITIES.map(|density| (scene, density)))
-        .map(|(scene, (suffix, density))| {
-            let (requests, data) = scene.build(density);
-            let expected = reference(&requests, &data, Scene::BACKGROUND);
-            (format!("{}@{suffix}", scene.name), requests, data, expected)
-        })
-        .collect();
-    on_every_gpu(|gpu| {
-        let mut failures = Vec::new();
-        for options in both_options() {
-            let mode = if options.dual_source_blending {
-                "dual"
-            } else {
-                "single"
-            };
-            let mut renderer = Renderer::new(&gpu.device, &gpu.queue, options);
-            for (name, requests, data, expected) in &scenes {
-                for request in requests {
-                    renderer.apply(request);
-                }
-                let actual = gpu.render(&mut renderer, data, Scene::BACKGROUND);
-                let name = format!("{} {mode} {name}", gpu.name);
-                failures.extend(check_same(&name, expected, &actual, TOLERANCE).err());
-                for request in requests {
-                    if let TextureRequest::Create { id, .. } = request {
-                        renderer.apply(&TextureRequest::Destroy { id: *id });
-                    }
-                }
-            }
-        }
-        assert!(failures.is_empty(), "{}", failures.join("\n"));
-    });
+    conforms(conformance::scenes);
 }
 
-/// Part of a larger space, at a fractional scale, on a target that is not opaque.
 #[test]
 fn offset_viewport_and_transparent_target() {
-    let mut shared = DrawShared::new();
-    let mut requests = Vec::new();
-    shared.take_texture_requests(&mut requests);
-    let mut list = DrawList::new(&shared, 1.25);
-    let mut p = Painter::new(&mut list, &mut shared);
-    p.circle([330.0, -170.0], 25.0)
-        .fill(Color::rgba(1.0, 0.5, 0.2, 0.6));
-    p.with_clip_rect(([310.4, -190.0], [350.0, -160.7]), |p| {
-        p.rect(([300.0, -200.0], [400.0, -100.0]))
-            .fill(Color::rgba(0.2, 0.5, 1.0, 0.5));
-    });
-    let mut data = DrawData::default();
-    data.begin([300.0, -200.0], [61.0, 57.0], 1.25);
-    data.add_list(&mut list);
-
-    let background = [10, 0, 20, 40];
-    let expected = reference(&requests, &data, background);
-    on_every_gpu(|gpu| {
-        for options in both_options() {
-            let mut renderer = Renderer::new(&gpu.device, &gpu.queue, options);
-            requests.iter().for_each(|r| renderer.apply(r));
-            let actual = gpu.render(&mut renderer, &data, background);
-            let name = format!("{} offset", gpu.name);
-            check_same(&name, &expected, &actual, TOLERANCE).unwrap();
-        }
-    });
+    conforms(conformance::offset_viewport_and_transparent_target);
 }
 
-/// Coverage that differs between the channels, as LCD text has, and a partial update.
 #[test]
 fn coverage_per_channel_and_updates() {
-    let id = TextureId::Managed(40);
-    let pixels: Vec<u8> = (0..16 * 16 * 4).map(|i| (i * 37 % 256) as u8).collect();
-    let mut shared = DrawShared::new();
-    let mut requests = Vec::new();
-    shared.take_texture_requests(&mut requests);
-    requests.push(TextureRequest::Create {
-        id,
-        size: [16, 16],
-        format: TextureFormat::Rgba8,
-        kind: TextureKind::Coverage,
-        pixels: pixels.into(),
-    });
-    // Narrower than the alignment that copies from a buffer would need.
-    requests.push(TextureRequest::Update {
-        id,
-        rect: TextureRect {
-            x: 3,
-            y: 5,
-            width: 7,
-            height: 4,
-        },
-        pixels: [255, 0, 128, 9].repeat(7 * 4).into(),
-    });
-    let data = draw_data(&mut shared, [48.0, 48.0], |p| {
-        p.image(id, ([8.0, 8.0], [40.0, 40.0]))
-            .tint(Color::rgba(1.0, 0.8, 0.3, 0.9))
-            .draw();
-    });
-
-    let expected = reference(&requests, &data, Scene::BACKGROUND);
-    on_every_gpu(|gpu| {
-        let mut renderer = Renderer::new(&gpu.device, &gpu.queue, RendererOptions::new(FORMAT));
-        if !renderer.capabilities().dual_source_blending {
-            return;
-        }
-        requests.iter().for_each(|r| renderer.apply(r));
-        let actual = gpu.render(&mut renderer, &data, Scene::BACKGROUND);
-        check_same(
-            &format!("{} channels", gpu.name),
-            &expected,
-            &actual,
-            TOLERANCE,
-        )
-        .unwrap();
-    });
+    conforms(conformance::coverage_per_channel_and_updates);
 }
 
 fn solid_view(gpu: &Gpu, color: [u8; 4]) -> wgpu::TextureView {

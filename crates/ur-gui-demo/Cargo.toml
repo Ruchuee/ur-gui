@@ -10,8 +10,11 @@ license.workspace = true
 workspace = true
 
 [dev-dependencies]
+ash = "0.38"
+ash-window = "0.13"
 pollster = "1.0"
 ur-gui = { path = "../ur-gui" }
+ur-gui-ash = { path = "../ur-gui-ash" }
 ur-gui-wgpu = { path = "../ur-gui-wgpu" }
 ur-gui-winit = { path = "../ur-gui-winit" }
 wgpu = "31.0"

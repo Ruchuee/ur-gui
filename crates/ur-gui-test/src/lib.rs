@@ -5,11 +5,13 @@
 //!   backends are compared with, so it favors being obviously right over being fast.
 //! - [`Image`] is what it draws into, and [`assert_golden`] compares one with a stored
 //!   reference, [`check_same`] with another image.
+//! - [`conformance`] has the tests that every renderer backend must pass.
 //! - [`Scene`]s show every drawing primitive.
 //! - [`fonts`] are the same on every machine.
 
 #![forbid(unsafe_code)]
 
+pub mod conformance;
 pub mod fonts;
 mod golden;
 mod image;

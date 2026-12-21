@@ -1,5 +1,7 @@
-// The shader of ur-gui, as specified in docs/rendering.md. It is followed by one of the two
-// fragment stages, which differ in how they hand their result to the blend unit.
+// The shader of ur-gui, as specified in docs/rendering.md. One of the bindings files comes
+// before it, which defines `viewport()`, `texture_info()`, `texels` and `bilinear`. One of
+// the two fragment stages follows, which differ in how they hand their result to the blend
+// unit.
 
 struct Viewport {
     // From logical pixels to clip space: position * scale + offset.
@@ -27,11 +29,6 @@ const KIND_COVERAGE_RGB: u32 = 1u;
 // Premultiplied color.
 const KIND_COLOR: u32 = 2u;
 
-@group(0) @binding(0) var<uniform> viewport: Viewport;
-@group(0) @binding(1) var bilinear: sampler;
-@group(1) @binding(0) var texels: texture_2d<f32>;
-@group(1) @binding(1) var<uniform> info: TextureInfo;
-
 struct Varyings {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -44,8 +41,9 @@ fn vertex_main(
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
 ) -> Varyings {
+    let view = viewport();
     var out: Varyings;
-    out.position = vec4<f32>(position * viewport.scale + viewport.offset, 0.0, 1.0);
+    out.position = vec4<f32>(position * view.scale + view.offset, 0.0, 1.0);
     out.uv = uv;
     out.color = color;
     return out;
@@ -55,17 +53,18 @@ fn vertex_main(
 // blending in linear light. That depends on the color behind the text, which is not known
 // here. Text is made to be read, so the opposite of its own color is a good guess.
 fn correct(coverage: vec3<f32>, color: vec3<f32>) -> vec3<f32> {
+    let view = viewport();
     let text = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
     // Rounding can make it negative, which has no power.
     let behind = max(1.0 - text, 0.0);
-    let linear = pow(vec2<f32>(text, behind), vec2<f32>(viewport.gamma));
-    let c = coverage + coverage * (1.0 - coverage) * viewport.contrast * linear.y;
+    let linear = pow(vec2<f32>(text, behind), vec2<f32>(view.gamma));
+    let c = coverage + coverage * (1.0 - coverage) * view.contrast * linear.y;
     let difference = text - behind;
     // With little contrast there is little to correct, and it cannot be calculated.
     if abs(difference) < 0.02 {
         return c;
     }
-    let blended = pow(mix(linear.yyy, linear.xxx, c), vec3<f32>(1.0 / viewport.gamma));
+    let blended = pow(mix(linear.yyy, linear.xxx, c), vec3<f32>(1.0 / view.gamma));
     return clamp((blended - behind) / difference, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
@@ -77,6 +76,7 @@ struct Shaded {
 }
 
 fn shade(uv: vec2<f32>, color: vec4<f32>) -> Shaded {
+    let info = texture_info();
     let is_text = info.has_text != 0u && uv.x < 0.0;
     let position = select(uv, -uv, is_text) * info.uv_scale;
     let texel = textureSample(texels, bilinear, position);

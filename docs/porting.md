@@ -159,7 +159,7 @@ Each milestone ends with something that runs.
 | 1 | Foundations and draw lists | `math`, `id`, `texture`, style data, the flags and enums of these modules, the complete `DrawList` except text, `DrawData`, and a software reference renderer for tests. | Done. |
 | 2 | First pixels | `ur-gui-wgpu` and `ur-gui-winit` for a single viewport, the input event types, and an example that draws with `DrawList` directly. | Done. |
 | 3 | Text I | Text stages 1 and 2: fonts, the system default, rasterizing, hinting, subpixel bins, the atlas, texture updates, gamma. | Done. |
-| 4 | Vulkan | `ur-gui-ash`. A second renderer proves the backend contract before more is built on it. | The example runs on both renderers with matching output. |
+| 4 | Vulkan | `ur-gui-ash`. A second renderer proves the backend contract before more is built on it. | Done. |
 | 5 | Window core | `Context` and the frame lifecycle, the input queue, windows, child windows, scrolling, layout and item submission, IDs, hover and active logic, basic widgets, style scopes, settings, idle mode, animation state. Benchmarks and the allocation test start here. | A multi-window example works with the mouse, sleeps when untouched, and allocates nothing in a steady frame. |
 | 6 | Text II | Text stage 3: shaping and its cache, fallback, variable fonts, synthesized styles. | Mixed-script text renders correctly with the system fonts. |
 | 7 | Widgets | Everything in `imgui_widgets.cpp`, popups, tooltips, menus, keyboard navigation, drag and drop, multi-select, the clipper and text filter. | The matching demo sections work. |
@@ -192,7 +192,14 @@ There is no comparison against C++ output. ur-gui is tested on its own terms.
 - **Backend conformance.** Each renderer backend draws the same scenes
   offscreen and is compared with the software renderer within a small
   tolerance, on every graphics adapter of the machine. The scenes are in
-  `ur_gui_test::Scene`. The software renderer is the executable form of the
+  `ur_gui_test::Scene`, and the tests all backends share in
+  `ur_gui_test::conformance`. The software renderer is the executable form of the
   backend contract. A machine without a graphics card needs a software driver
-  such as Mesa's lavapipe.
+  such as Mesa's lavapipe. The tests of `ur-gui-ash` turn on the Khronos
+  validation layer, including its synchronization checks, and fail on every
+  message. Without the layer they still run, but say that usage is not checked.
+  `VK_ADD_LAYER_PATH` tells the loader where to find one that is not installed.
+- **SPIR-V.** A test compiles the shader and compares it with the checked-in
+  files. `UPDATE_SPIRV=1 cargo test -p ur-gui spirv` rewrites them, after a change
+  to the WGSL or an update of naga.
 - **Performance tests** as described in [performance.md](performance.md).

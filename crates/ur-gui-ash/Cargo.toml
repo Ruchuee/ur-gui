@@ -8,3 +8,13 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# The application chooses how the Vulkan loader is found by depending on ash itself.
+ash = { version = "0.38", default-features = false, features = ["debug", "std"] }
+bytemuck = "1.25"
+ur-gui = { path = "../ur-gui", features = ["bytemuck"] }
+
+[dev-dependencies]
+ash = "0.38"
+ur-gui-test = { path = "../ur-gui-test" }

@@ -15,8 +15,8 @@ idiomatic Rust, with two things ImGui does not give a Rust project:
 It also aims to be fast (no heap allocation in a steady frame, few draw calls),
 to sleep when nothing changes, and to look modern out of the box.
 
-**Status: early.** Shapes and text can be drawn, and the wgpu and winit backends
-show them in a window. Text is not shaped yet, which complex scripts need, and
+**Status: early.** Shapes and text can be drawn, and the winit backend and either
+the wgpu or the Vulkan backend show them in a window. Text is not shaped yet, which complex scripts need, and
 there are no widgets. The design is written down in [`docs/`](docs/) and the port follows the milestones in
 [`docs/porting.md`](docs/porting.md).
 
@@ -71,7 +71,8 @@ texture requests, and anything that implements the contract in
 ## Building
 
 ```sh
-cargo run -p ur-gui-demo --example draw_list   # shapes and text in a window
+cargo run -p ur-gui-demo --example draw_list             # shapes and text in a window
+cargo run -p ur-gui-demo --example draw_list -- vulkan   # the same without wgpu
 cargo test --workspace
 ./scripts/fetch-upstream.sh   # fetches the pinned Dear ImGui source into reference/imgui
 ```

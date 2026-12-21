@@ -11,8 +11,8 @@ Each is a separate crate that depends on `ur-gui` and on one external library.
 The core depends on neither. The first three are `ur-gui-wgpu`, `ur-gui-ash`
 and `ur-gui-winit`.
 
-`ur-gui-wgpu` implements the renderer contract for one viewport, and
-`ur-gui-winit` the input part of the platform contract. Signatures of what does
+`ur-gui-wgpu` and `ur-gui-ash` implement the renderer contract for one viewport,
+and `ur-gui-winit` the input part of the platform contract. Signatures of what does
 not exist yet are sketches.
 
 ## Renderer contract
@@ -73,8 +73,12 @@ shader needs to know about a texture to deal with that.
 The vertex layout, the blend state and the fragment shader are specified in
 [rendering.md](rendering.md). ur-gui provides the shader in `draw::shader`,
 including the coverage correction function, so that every backend produces the
-same pixels: in WGSL now, and in GLSL with the Vulkan backend. Per-viewport values (projection, gamma
-settings, LCD channel order) arrive in `DrawData`.
+same pixels. It is written once, in WGSL. The SPIR-V for Vulkan is compiled from
+the same source with naga and checked in; a test fails when it is out of date.
+The two differ in how the shader gets its constants: from uniform buffers in
+WGSL, from push constants in SPIR-V. Per-viewport values (projection, gamma
+settings, LCD channel order) arrive in `DrawData`, and `ViewportInfo` converts
+them to what the shader expects, for clip spaces with either direction of Y.
 
 ### Target alpha
 
@@ -185,15 +189,30 @@ main viewport never touch them.
 
 ## ur-gui-ash
 
-- Built on ash 0.38.
+- Built on ash 0.38. Needs Vulkan 1.0 and no extensions; with dynamic rendering
+  as the target, the device needs that feature.
 - For engines that own their Vulkan state. The host passes in its instance,
-  device, queue and either a render pass or dynamic rendering formats, and
-  hands over a command buffer to record into. The backend creates only its own
-  pipeline, descriptor pool, buffers and textures.
+  device and either a render pass or dynamic rendering formats, and hands over
+  command buffers to record into. The backend creates only its own pipeline,
+  descriptor pools, buffers and textures, and never submits or waits.
+- A frame has two parts, because Vulkan cannot copy to textures inside a render
+  pass: `begin_frame` applies the texture requests outside of one, and `render`
+  draws inside of one. `render` may be called several times per frame.
+- The host says how many frames it keeps in flight, and promises that the GPU is
+  done with the frame that `begin_frame` was called for that many calls ago.
+  Buffers are reused, and whatever was replaced is destroyed, on that promise.
 - Dual-source blending is the device feature `dualSrcBlend`, enabled by the
-  host at device creation. The backend reports whether it is on.
-- It sets every piece of dynamic state it relies on and documents what it
-  changes, so a host can restore its own state after the call.
+  host at device creation. A device cannot be asked for its features, so the host
+  states it in the options, and the backend reports the capability.
+- The format of a render pass cannot be found out either, so only for dynamic
+  rendering does the backend refuse sRGB formats by itself.
+- Viewport and scissor are the only dynamic state. The documentation of `render`
+  lists what it changes, so a host can restore its own state after the call.
+- Memory comes from the device directly: one allocation per texture and one or
+  two per frame in flight. Buffers are written to GPU memory directly where the
+  CPU can reach it.
+- `set_target` changes the target's format without losing the textures.
+- It is destroyed explicitly, since only the host knows when the GPU is done.
 - For multi-viewport it creates swapchains for the additional windows.
 
 ## ur-gui-winit
@@ -234,6 +253,10 @@ A renderer backend is done when it:
 3. draws `DrawData` with the specified vertex layout, blend state and shader,
 4. honors scissor rectangles, base vertices and callback commands,
 5. optionally implements `RendererViewports`.
+
+`ur_gui_test::conformance` tests the first three and most of the fourth. A
+backend implements `TestRenderer` for a target in memory and is compared with the
+software renderer.
 
 A platform backend is done when it:
 

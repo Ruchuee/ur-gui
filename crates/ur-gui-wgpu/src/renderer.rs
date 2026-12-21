@@ -3,7 +3,7 @@ use std::mem::size_of;
 
 use ur_gui::draw::{
     DrawBuffers, DrawCallback, DrawData, RendererCapabilities, ScissorRect, Vertex,
-    shader::{self, TextureInfo},
+    shader::{self, TextureInfo, ViewportInfo},
 };
 use ur_gui::texture::{TextureFormat, TextureId, TextureKind, TextureRequest};
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
@@ -35,32 +35,6 @@ impl RendererOptions {
             sample_count: 1,
             depth_stencil_format: None,
             dual_source_blending: true,
-        }
-    }
-}
-
-/// Uniform `Viewport` of the shader.
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-struct Viewport {
-    scale: [f32; 2],
-    offset: [f32; 2],
-    gamma: f32,
-    contrast: f32,
-    padding: [f32; 2],
-}
-
-impl Viewport {
-    fn new(data: &DrawData) -> Self {
-        // From the rounded size, so that a logical pixel is exactly `scale` physical ones.
-        let [width, height] = data.target_size().map(|v| v as f32);
-        let scale = [2.0 * data.scale / width, -2.0 * data.scale / height];
-        Self {
-            scale,
-            offset: [-1.0 - data.pos.x * scale[0], 1.0 - data.pos.y * scale[1]],
-            gamma: data.text_gamma.gamma,
-            contrast: data.text_gamma.contrast,
-            padding: [0.0; 2],
         }
     }
 }
@@ -181,7 +155,7 @@ impl Renderer {
                 uniform(
                     0,
                     wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    size_of::<Viewport>() as u64,
+                    size_of::<ViewportInfo>() as u64,
                 ),
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
@@ -214,7 +188,7 @@ impl Renderer {
 
         let viewport_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ur-gui viewport"),
-            size: size_of::<Viewport>() as u64,
+            size: size_of::<ViewportInfo>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -442,7 +416,7 @@ impl Renderer {
         self.queue.write_buffer(
             &self.viewport_buffer,
             0,
-            bytemuck::bytes_of(&Viewport::new(data)),
+            bytemuck::bytes_of(&ViewportInfo::y_up(data)),
         );
         let vertices = lists.iter().map(|l| bytemuck::cast_slice(&l.vertices));
         let indices = lists.iter().map(|l| bytemuck::cast_slice(&l.indices));

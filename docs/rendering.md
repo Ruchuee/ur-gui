@@ -103,7 +103,7 @@ blend:     dst.rgb = src + dst.rgb * (1 - mask)
 blending**: the shader outputs `src` and `mask` as two colors and the blend
 state uses the second as the destination factor. One pipeline state then covers
 shapes, greyscale text, LCD text and images: the shader reads a texture's kind
-from a uniform that is bound together with it.
+from a constant that is set together with it.
 
 `correct` leaves 0 and 1 unchanged and only applies to text, which has negative
 UVs. That way shapes and text can still share a draw call.
