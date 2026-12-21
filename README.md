@@ -80,6 +80,10 @@ cargo test --workspace
 ./scripts/fetch-upstream.sh   # fetches the pinned Dear ImGui source into reference/imgui
 ```
 
+On NixOS, run these inside of `nix develop`, which provides the libraries that are
+loaded at run time, such as those of Wayland. With direnv, `direnv allow` does that
+whenever you enter the directory. Rust itself has to be installed already.
+
 Requires Rust 1.96 or newer. Targets are Windows, Linux and macOS, including use
 inside a host application's render loop (engine integration, overlays).
 

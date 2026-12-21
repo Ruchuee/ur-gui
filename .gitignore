@@ -2,3 +2,4 @@
 /reference/imgui
 /bench/target
 /ur-gui-demo.ini
+.direnv/
