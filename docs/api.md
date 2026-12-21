@@ -109,6 +109,8 @@ one frame are reported.
   `MouseCursor`.
 - `StyleVar` carries its value, so a variable cannot be pushed with the wrong
   type: `StyleVar::WindowPadding(Vec2)`, `StyleVar::Alpha(f32)`.
+- `Color` is four `f32`, with straight alpha, for style and drawing alike. It
+  becomes 8 bits per channel when a vertex is written.
 - `Vec2`, `Rect` and `Color` are ur-gui's own. Parameters accept
   `impl Into<Vec2>`, implemented for `[f32; 2]` and `(f32, f32)`. An optional
   `mint` feature adds conversions for math libraries.
@@ -145,6 +147,6 @@ is written the same way a built-in one is. This is the supported counterpart of
 
 ## Custom drawing
 
-`ui.draw_list()` gives the current window's `DrawList`.
+`ui.draw_list()` gives a `Painter` for the current window's draw list.
 `ui.background_draw_list()` and `ui.foreground_draw_list()` draw behind and in
 front of all windows. The drawing API is in [rendering.md](rendering.md).

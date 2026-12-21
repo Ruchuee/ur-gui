@@ -59,7 +59,7 @@ the work is.
 | ImGuiTextFilter | 123 | `widgets::text_filter` | 7 |
 | ImGuiTextBuffer, ImGuiTextIndex | 85 | Dropped (`String`). | |
 | ImGuiListClipper | 340 | `widgets::clipper` | 7 |
-| Styling | 278 | `style` | 5 |
+| Styling | 278 | `style` (`StyleVar`), scopes in `context` | 1, 5 |
 | Render helpers | 275 | `draw` | 5 |
 | Initialization, shutdown | 547 | `context` | 5 |
 | Main code | 4,928 | `context`, `window` | 5 |
@@ -89,14 +89,14 @@ the work is.
 
 | Section | Lines | Destination | Milestone |
 | --- | ---: | --- | --- |
-| Style functions (Dark, Light, Classic) | 215 | `style::presets` | 5 |
+| Style functions (Dark, Light, Classic) | 215 | `style::presets` | 1 |
 | ImDrawList | 2,651 | `draw` | 1 |
-| ImTriangulator, concave fill | 311 | `draw::triangulate` | 1 |
+| ImTriangulator, concave fill | 311 | `draw::triangulate`, `draw::fill` | 1 |
 | ImDrawListSplitter | 145 | `draw::splitter` | 1 |
 | ImDrawData | 97 | `draw` | 1 |
-| ShadeVerts helpers | 61 | `draw` (subsumed by gradients) | 1 |
+| ShadeVerts helpers | 61 | `draw::painter` (`with_gradient`, `with_transform`). General gradients come with the looks. | 1, 11 |
 | ImTextureData | 67 | `texture` | 1 |
-| ImFontAtlas, ImFontAtlasBuilder | 2,479 | `text::atlas`. Dynamic atlas design kept, rewritten around glyph ids. | 3 |
+| ImFontAtlas, ImFontAtlasBuilder | 2,479 | `text::atlas`. Dynamic atlas design kept, rewritten around glyph ids. The prebaked lines and corners are in `draw::baked`, one block for the atlas to place. | 1, 3 |
 | stb_truetype backend, STB implementation | 279 | Dropped. | |
 | Glyph ranges helpers | 278 | Dropped (fallback replaces ranges). | |
 | ImFontBaked, ImFont | 832 | `text` | 3 |
@@ -156,7 +156,7 @@ Each milestone ends with something that runs.
 | # | Milestone | Contents | Done when |
 | ---: | --- | --- | --- |
 | 0 | Groundwork | Decisions, design docs, workspace, upstream pin. | Done. |
-| 1 | Foundations and draw lists | `math`, `id`, `texture`, style data, flags and enums, the complete `DrawList`, `DrawData`, and a software reference renderer for tests. | Every draw primitive has a golden-image test. |
+| 1 | Foundations and draw lists | `math`, `id`, `texture`, style data, the flags and enums of these modules, the complete `DrawList` except text, `DrawData`, and a software reference renderer for tests. | Done. |
 | 2 | First pixels | `ur-gui-wgpu` and `ur-gui-winit` for a single viewport, and an example that draws with `DrawList` directly. | A window shows shapes that match the reference renderer. |
 | 3 | Text I | Text stages 1 and 2: fonts, the system default, rasterizing, hinting, subpixel bins, the atlas, texture updates, gamma. | The example shows text at several sizes and scale factors. |
 | 4 | Vulkan | `ur-gui-ash`. A second renderer proves the backend contract before more is built on it. | The example runs on both renderers with matching output. |
@@ -182,9 +182,12 @@ There is no comparison against C++ output. ur-gui is tested on its own terms.
 - **Headless UI tests.** A test creates a `Context`, feeds scripted input, runs
   frames and asserts on what happened: which item is hovered, where a window
   ended up, what a slider's value became. No window or GPU is involved.
-- **Golden images.** A software renderer in the test support code draws
+- **Golden images.** A software renderer in `crates/ur-gui-test` draws
   `DrawData` exactly as [rendering.md](rendering.md) specifies. Draw
-  primitives, glyphs and whole UI scenes are compared against stored images.
+  primitives, glyphs and whole UI scenes are compared against stored images, at
+  several scale factors. `UPDATE_GOLDEN=1 cargo test -p ur-gui-test` rewrites
+  them; look at every changed image before committing it. On a mismatch, the
+  image and its differences are in `target/golden`.
 - **Backend conformance.** Each renderer backend draws the same scenes
   offscreen and is compared with the software renderer within a small
   tolerance. The software renderer is the executable form of the backend

@@ -1,0 +1,15 @@
+[package]
+name = "ur-gui-test"
+description = "Test support for ur-gui: the software reference renderer and golden images"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+png = "0.18"
+ur-gui = { path = "../ur-gui" }

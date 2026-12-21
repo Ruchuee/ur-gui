@@ -49,10 +49,17 @@ register their own images with the renderer and get a `TextureId` back.
 For each viewport's `DrawData`:
 
 1. Set the viewport and an orthographic projection from the display position
-   and size.
+   and size. Draw both sides of triangles: their winding order is not
+   consistent.
 2. Upload the vertex and index buffers.
 3. For each draw command: set the scissor rectangle, bind the texture, draw the
-   index range with its base vertex. Callback commands are invoked instead.
+   index range with its base vertex. `DrawData::scissor` converts a command's
+   clip rectangle to pixels, so that all backends round it the same way; skip
+   the command when it returns nothing. Callback commands are invoked instead.
+
+Textures are sampled with bilinear filtering and clamped to their edge. The
+renderer never converts between linear and sRGB: neither in textures nor in the
+target.
 
 The vertex layout, the blend state and the fragment shader are specified in
 [rendering.md](rendering.md). ur-gui provides the shader logic as reference

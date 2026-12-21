@@ -15,9 +15,10 @@ idiomatic Rust, with two things ImGui does not give a Rust project:
 It also aims to be fast (no heap allocation in a steady frame, few draw calls),
 to sleep when nothing changes, and to look modern out of the box.
 
-**Status: groundwork.** The workspace builds but nothing is implemented. The
-design is written down in [`docs/`](docs/) and the port follows the milestones
-in [`docs/porting.md`](docs/porting.md).
+**Status: early.** The drawing layer works and is tested against a software
+renderer. There are no widgets, no text and no backends yet. The design is
+written down in [`docs/`](docs/) and the port follows the milestones in
+[`docs/porting.md`](docs/porting.md).
 
 ## What it will look like
 
@@ -48,6 +49,7 @@ renderer.render(&output.draw_data, &mut render_pass);
 | [`ur-gui-ash`](crates/ur-gui-ash) | Renderer backend for raw Vulkan through ash, on a device the host owns. |
 | [`ur-gui-winit`](crates/ur-gui-winit) | Platform backend for winit: input, cursors, IME, clipboard, OS windows. |
 | [`ur-gui-demo`](crates/ur-gui-demo) | The demo window, ported from `imgui_demo.cpp`. |
+| [`ur-gui-test`](crates/ur-gui-test) | Test support: the software reference renderer and golden images. Not published. |
 
 Backends are pluggable the same way ImGui's are: the core emits draw data and
 texture requests, and anything that implements the contract in

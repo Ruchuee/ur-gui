@@ -25,11 +25,11 @@ the reverse.
 
 | Module | Contents | Upstream origin |
 | --- | --- | --- |
-| `math` | `Vec2`, `Rect`, `Color`, 26.6 fixed point | `ImVec2`, `ImRect`, `ImColor`, helpers |
-| `id` | `Id`, hashing, the ID stack | ID STACK |
+| `math` | `Vec2`, `Rect`, `Color`, `Dir`, geometry, 26.6 fixed point | `ImVec2`, `ImRect`, `ImColor`, helpers |
+| `id` | `Id`, hashing, `Storage`, the ID stack | ID STACK |
 | `texture` | `TextureId`, texture data and update requests | Texture API |
 | `text` | Fonts, shaping, rasterizing, atlas, text layout ([text.md](text.md)) | `ImFont*`, replaced almost entirely |
-| `draw` | `DrawList`, tessellation, shadows, gradients, `DrawData` ([rendering.md](rendering.md)) | `imgui_draw.cpp` |
+| `draw` | `Painter`, `DrawList`, tessellation, shadows, gradients, `DrawData` ([rendering.md](rendering.md)) | `imgui_draw.cpp` |
 | `style` | `Style`, colors, style variables, themes | STYLING |
 | `input` | Events, key state, key routing, shortcuts | INPUTS |
 | `anim` | Per-ID animation state | new |

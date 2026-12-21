@@ -1,0 +1,17 @@
+//! Test support for ur-gui.
+//!
+//! - [`SoftwareRenderer`] draws [`DrawData`](ur_gui::draw::DrawData) on the CPU, exactly as
+//!   `docs/rendering.md` specifies. It is the executable form of the contract that renderer
+//!   backends are compared with, so it favors being obviously right over being fast.
+//! - [`Image`] is what it draws into, and [`assert_golden`] compares one with a stored
+//!   reference.
+
+#![forbid(unsafe_code)]
+
+mod golden;
+mod image;
+mod renderer;
+
+pub use golden::{Tolerance, assert_golden};
+pub use image::Image;
+pub use renderer::SoftwareRenderer;

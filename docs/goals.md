@@ -37,6 +37,8 @@ this table and the document it points to.
 | Upstream | Dear ImGui v1.93.1, docking branch, in full (docking and multi-viewport included). |
 | Fidelity | Same features, free behavior. ImGui is the starting point, not a spec. |
 | Public API | Explicit `Context`; scopes take closures that receive `&mut Ui`. |
+| Drawing API | `DrawList` is data; a `Painter` borrows it to draw. Shapes are builders finished by `stroke` or `fill`. |
+| Colors | One `Color` type of four `f32`, packed to 8 bits per channel in vertices. |
 | Font rasterizer | Pure Rust: skrifa (outlines, hinting) and zeno (coverage). No FreeType, no stb_truetype. One built-in implementation, not a plug-in interface. |
 | Text antialiasing | LCD subpixel on opaque targets, greyscale on transparent ones, chosen automatically. |
 | Font sizes | Quantized to 1/64 px. Glyph advances kept in 1/64 px. A per-font option rounds both to whole pixels. |
@@ -57,6 +59,7 @@ this table and the document it points to.
 | stb_truetype and the FreeType loader | Replaced by the built-in text stack. |
 | Embedded ProggyClean and ProggyForever fonts, and their decompressor | The default is the system UI font. |
 | Gamepad input and gamepad navigation | Out of scope. Keyboard navigation stays. |
+| Legacy stroke positions (`ImDrawFlags_StrokeLegacy`) | They reproduce the look of versions before 1.93. |
 | Obsolete functions and legacy names | A new library has nothing to stay compatible with. |
 | Legacy Columns API | Superseded upstream by Tables. |
 | Custom allocator hooks, `ImVector`, `ImPool`, `ImChunkStream` | `Vec`, slabs and the global allocator. |
