@@ -1,93 +1,109 @@
 # ur-gui
 
-Dear ImGui says "I'm GUI". This one says "you're GUI".
+**Dear ImGui says "I'm GUI". This one says "you're GUI".**
 
-ur-gui is an immediate-mode GUI library in Rust: a full port of
-[Dear ImGui](https://github.com/ocornut/imgui) (v1.93.1, docking branch) into
-idiomatic Rust, with two things ImGui does not give a Rust project:
+ur-gui is an immediate-mode GUI library for Rust: [Dear ImGui](https://github.com/ocornut/imgui),
+ported to idiomatic Rust, with text you actually want to read.
 
-- **Native Rust.** No bindings, no C++ toolchain, no global state. An explicit
-  context, a closure-based API, and backends as ordinary crates.
-- **Text that looks good.** Hinted, gamma-aware, subpixel-positioned glyphs, LCD
-  antialiasing where the target allows it, real text shaping, color emoji,
-  variable fonts and system font lookup.
+![Two ur-gui windows. One shows checkboxes, radio buttons, a progress bar and buttons, the other text in five scripts and four font weights.](docs/images/hero.png)
 
-It also aims to be fast (no heap allocation in a steady frame, few draw calls),
-to sleep when nothing changes, and to look modern out of the box.
+<sub>Drawn by ur-gui, with the software renderer its tests use.</sub>
 
-**Status: early.** Windows, child windows, scrolling, layout and the basic widgets
-work with the mouse, on winit with either wgpu or Vulkan. Sliders, text inputs, menus,
-tables, docking and keyboard navigation are still missing. Text in any language works, with
-the fonts of the system. Emoji are not in color yet. The design is written down in
-[`docs/`](docs/) and the port follows the milestones in
-[`docs/porting.md`](docs/porting.md).
+## Why ur-gui
 
-## What it will look like
+- **Rust all the way down.** Not a binding. No C++ toolchain, no global state, and no
+  `unsafe` in the core.
+- **Text that looks good.** Hinted, gamma-aware and positioned between pixels. Shaped in
+  any language, right-to-left included, with the fonts your system already has.
+- **You can't forget `End()`.** Scopes are closures, so there is nothing to leave open.
+- **It sleeps when you do.** Every frame says when the next one is needed. If nothing
+  changes, nothing is drawn.
+- **It fits into your renderer.** The core never opens a window or touches a GPU. Use wgpu,
+  Vulkan, or write a backend of your own.
+- **Steady frames don't allocate.** A test with a counting allocator makes sure of it.
+
+## What it looks like
 
 ```rust
-let mut ctx = ur_gui::Context::new();
-
-// Each frame:
 let output = ctx.frame(|ui| {
-    ui.window("Settings").default_size([400.0, 300.0]).show(|ui| {
-        ui.text("Hello");
+    ui.window("Settings").default_size([300.0, 200.0]).show(|ui| {
+        ui.with_bold(|ui| ui.text("Hello, you."));
+        ui.text_fmt(format_args!("Signed in as {name}"));
+        ui.checkbox("VSync", &mut vsync);
         if ui.button("Save") {
             save();
         }
-        ui.tree_node("Advanced", |ui| {
-            ui.slider("Scale", &mut scale, 0.5..=2.0);
-        });
+        if ui.item().hovered() {
+            ui.text("Go on, press it.");
+        }
     });
 });
-renderer.render(&output.draw_data, &mut render_pass);
 ```
+
+`output` has everything a renderer needs: triangles, texture updates, and how long you may
+sleep. The [demo](crates/ur-gui-demo/examples/demo/main.rs) shows a complete application.
+
+## Try it
+
+You need Rust 1.96 or newer.
+
+```sh
+cargo run -p ur-gui-demo --example demo              # with wgpu
+cargo run -p ur-gui-demo --example demo -- vulkan    # with plain Vulkan
+```
+
+On NixOS, run these inside of `nix develop`, which provides the libraries that are loaded
+at run time. Rust itself has to be installed already.
+
+## Where it stands
+
+ur-gui is **early**. It is not on crates.io yet, and its API will change.
+
+| Works today | Still to come |
+| --- | --- |
+| Windows, child windows, scrolling, layout | Sliders, text input, trees, menus, popups |
+| Text, buttons, checkboxes, radio buttons, progress bars, images | Tables |
+| Text in any language, bold, italic, variable fonts | Color emoji, LCD antialiasing |
+| Custom widgets and drawing | Docking, windows outside of the main window |
+| winit with wgpu or Vulkan | Keyboard navigation, clipboard, IME |
+
+The goal is everything that Dear ImGui's docking branch can do. The
+[milestones](docs/porting.md#milestones) show what comes next, and the
+[benchmarks](docs/performance.md#results) how it compares: text is already faster than in
+Dear ImGui, the rest not yet.
 
 ## Crates
 
-| Crate | Role |
+| Crate | What it does |
 | --- | --- |
-| [`ur-gui`](crates/ur-gui) | Core: context, layout, widgets, draw lists, text. No windowing or GPU dependency. |
-| [`ur-gui-wgpu`](crates/ur-gui-wgpu) | Renderer backend for wgpu. |
-| [`ur-gui-ash`](crates/ur-gui-ash) | Renderer backend for raw Vulkan through ash, on a device the host owns. |
-| [`ur-gui-winit`](crates/ur-gui-winit) | Platform backend for winit: input, cursors and idling; later IME, clipboard and OS windows. |
-| [`ur-gui-demo`](crates/ur-gui-demo) | The demo window, ported from `imgui_demo.cpp`. |
-| [`ur-gui-test`](crates/ur-gui-test) | Test support: the software reference renderer and golden images. Not published. |
+| [`ur-gui`](crates/ur-gui) | The core: layout, widgets, drawing and text |
+| [`ur-gui-wgpu`](crates/ur-gui-wgpu) | Draws with wgpu |
+| [`ur-gui-ash`](crates/ur-gui-ash) | Draws with Vulkan, on a device that you own |
+| [`ur-gui-winit`](crates/ur-gui-winit) | Input, cursors and sleeping with winit |
+| [`ur-gui-demo`](crates/ur-gui-demo) | The demo window |
+| [`ur-gui-test`](crates/ur-gui-test) | The software renderer and golden images for the tests |
 
-Backends are pluggable the same way ImGui's are: the core emits draw data and
-texture requests, and anything that implements the contract in
-[`docs/backends.md`](docs/backends.md) can draw it.
+## Read more
 
-## Documentation
+- [Goals](docs/goals.md): what is in, what is out, and the decisions behind it
+- [Architecture](docs/architecture.md): how a frame works
+- [API](docs/api.md): the conventions, and what ImGui's functions are called here
+- [Text](docs/text.md): from a string to pixels
+- [Rendering](docs/rendering.md): draw lists, blending and style
+- [Backends](docs/backends.md): how to write your own
+- [Performance](docs/performance.md): goals, sleeping and benchmarks
+- [Porting](docs/porting.md): what comes from where, milestones and testing
 
-| Document | Contents |
-| --- | --- |
-| [`docs/goals.md`](docs/goals.md) | Scope, the decisions taken so far, and what is deliberately left out. |
-| [`docs/architecture.md`](docs/architecture.md) | Crate and module layout, the frame lifecycle, core data structures. |
-| [`docs/api.md`](docs/api.md) | Public API conventions: closures, builders, IDs, strings, flags. |
-| [`docs/text.md`](docs/text.md) | The text pipeline: fonts, shaping, rasterizing, the atlas. |
-| [`docs/rendering.md`](docs/rendering.md) | Draw lists, blending, shadows, gradients, animation, the theme. |
-| [`docs/backends.md`](docs/backends.md) | Renderer and platform backend contracts. |
-| [`docs/performance.md`](docs/performance.md) | Performance goals, idle mode, dirty-region rendering, benchmarks. |
-| [`docs/porting.md`](docs/porting.md) | Upstream pin, source-to-module map, porting rules, milestones, testing. |
-
-## Building
+## Working on it
 
 ```sh
-cargo run -p ur-gui-demo --example demo                  # windows and widgets
-cargo run -p ur-gui-demo --example demo -- vulkan        # the same without wgpu
-cargo run -p ur-gui-demo --example draw_list             # only shapes and text
 cargo test --workspace
-./scripts/fetch-upstream.sh   # fetches the pinned Dear ImGui source into reference/imgui
+cargo clippy --workspace
+./scripts/fetch-upstream.sh    # the Dear ImGui source that ur-gui is ported from
 ```
-
-On NixOS, run these inside of `nix develop`, which provides the libraries that are
-loaded at run time, such as those of Wayland. With direnv, `direnv allow` does that
-whenever you enter the directory. Rust itself has to be installed already.
-
-Requires Rust 1.96 or newer. Targets are Windows, Linux and macOS, including use
-inside a host application's render loop (engine integration, overlays).
 
 ## License
 
-MIT. ur-gui is derived from Dear ImGui, copyright Omar Cornut, also MIT. See
-[`LICENSE`](LICENSE).
+[MIT](LICENSE). ur-gui is derived from Dear ImGui, copyright Omar Cornut, also MIT. It is an
+independent project, not affiliated with Dear ImGui. The fonts in `crates/ur-gui-test/fonts`
+are only used by tests and have [licenses of their own](crates/ur-gui-test/fonts/README.md).

@@ -32,7 +32,6 @@ together.
 | `zeno` | 0.3 | Scanline rasterizing of outlines into coverage masks |
 | `harfrust` | 0.16 | Text shaping (a Rust port of HarfBuzz) |
 | `fontique` | 0.14 | System font enumeration, family lookup, per-script fallback. Built with `fontconfig-dlopen` so Linux builds need no system library. Sets the minimum Rust version (1.96). |
-
 | `unicode-bidi` | 0.3 | The direction of each part of a text |
 | `unicode-linebreak` | 0.1 | Where lines may end |
 | `unicode-segmentation` | 1.13 | What readers see as one character |
