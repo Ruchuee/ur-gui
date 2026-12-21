@@ -2,11 +2,11 @@ use std::hash::{BuildHasherDefault, Hasher};
 
 /// A map for the small keys that are looked up for every character: far faster than the
 /// standard library's default, which defends against keys chosen by an attacker.
-pub(super) type FastMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<FastHasher>>;
+pub(crate) type FastMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<FastHasher>>;
 
 /// Multiplication by an odd constant, as in rustc's own hasher.
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct FastHasher(u64);
+pub(crate) struct FastHasher(u64);
 
 impl Hasher for FastHasher {
     #[inline]

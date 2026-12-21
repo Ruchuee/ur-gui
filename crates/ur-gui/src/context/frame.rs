@@ -1,0 +1,174 @@
+use super::{FrameOutput, MouseCursor, Repaint, Ui};
+use crate::math::{Color, Rect, vec2};
+use crate::window::{Cond, WindowFlags, WindowRequest};
+
+/// Frames are assumed to be no further apart than this when something starts to move.
+const FIRST_STEP: f32 = 1.0 / 60.0;
+/// Nothing moves further than it would in this time, however long a frame has taken.
+const LONGEST_STEP: f32 = 0.1;
+
+impl Ui {
+    /// Ported from `NewFrame`.
+    pub(super) fn begin_frame(&mut self, time: f64, was_active: bool) {
+        self.delta_time = if self.frame_count == 0 {
+            FIRST_STEP
+        } else {
+            (time - self.time).max(0.0) as f32
+        };
+        self.time = time;
+        // The last frame may be long ago. Something that only starts moving now has not been
+        // moving since then.
+        self.animation_time = if was_active {
+            self.delta_time.min(LONGEST_STEP)
+        } else {
+            self.delta_time.min(FIRST_STEP)
+        };
+        self.frame_count += 1;
+
+        self.style.snap(self.grid);
+        self.style.configure(&mut self.shared);
+        self.shared.set_full_clip_rect(self.viewport_rect());
+        self.shared.begin_frame();
+        let density = self.grid.density();
+        self.background.reset(&self.shared, density);
+        self.foreground.reset(&self.shared, density);
+        self.set_font(Default::default(), self.style.font_size_base);
+
+        let had_events = self
+            .input
+            .begin_frame(&self.config, time, self.delta_time, self.grid);
+        if had_events {
+            // Widgets see the effect of what comes after them only in the next frame.
+            self.repaint.now();
+        }
+        self.router.begin_frame(&mut self.input);
+        self.animations.begin_frame(self.frame_count);
+        self.items.begin_frame(
+            self.frame_count,
+            self.delta_time,
+            self.input.stationary_time() >= self.style.hover_stationary_delay,
+            self.windows.hovered.is_some(),
+        );
+        self.cursor = MouseCursor::Arrow;
+
+        self.windows
+            .begin_frame(self.time - f64::from(self.config.memory_compact_delay));
+        self.update_hovered_window();
+        self.update_moving_window_begin_frame();
+        self.update_mouse_wheel();
+
+        // When the focused window has been closed, the one below it gets the focus.
+        if let Some(focused) = self.windows.focused
+            && !self.windows[focused].was_active
+        {
+            self.focus_topmost_window();
+        }
+
+        // Widgets that are not inside of a window go to this one. It is only shown if there
+        // are any.
+        self.begin_window(
+            "Debug##Default",
+            None,
+            WindowFlags::empty(),
+            &WindowRequest {
+                size: Some((vec2(400.0, 400.0), Cond::FirstUseEver)),
+                ..WindowRequest::default()
+            },
+        );
+    }
+
+    /// Ported from `EndFrame` and `Render`.
+    pub(super) fn end_frame(&mut self, output: &mut FrameOutput) {
+        self.draw_id_conflict();
+
+        let fallback = self.windows.current();
+        debug_assert_eq!(self.windows.depth(), 1);
+        if !self.windows[fallback].write_accessed {
+            self.windows[fallback].active = false;
+            if self.windows.focused_root() == Some(fallback) {
+                self.focus_window(None);
+            }
+        }
+        self.end_window();
+
+        self.update_moving_window_end_frame();
+        self.windows.sort_by_parent();
+        self.request_repaint_to_settle();
+
+        output
+            .draw_data
+            .begin([0.0, 0.0], self.display_size, self.grid.density());
+        output.draw_data.add_list(&mut self.background);
+        self.windows.draw(&mut output.draw_data);
+        output.draw_data.add_list(&mut self.foreground);
+        output.texture_requests.clear();
+        self.shared
+            .take_texture_requests(&mut output.texture_requests);
+
+        output.cursor = self.cursor;
+        output.wants_mouse = self.mouse_available
+            && (self.windows.hovered.is_some() || self.input.is_any_mouse_down());
+        output.wants_keyboard = self.items.active.is_some();
+        output.save_settings = self.update_settings();
+        if self.input.has_queued_events() {
+            self.repaint.now();
+        }
+        output.repaint = self.repaint.take();
+        self.input.end_frame();
+    }
+
+    /// Asks for another frame if the next one will be different without anything happening. For
+    /// example, a window only knows then how much was added to it in this one.
+    fn request_repaint_to_settle(&mut self) {
+        if self.items.needs_another_frame() || self.windows.needs_another_frame(self.grid) {
+            self.repaint.now();
+        }
+    }
+
+    /// Explains to the programmer what is wrong when several items have the same ID.
+    ///
+    /// Ported from `ErrorCheckEndFrameFinalizeErrorTooltip`.
+    fn draw_id_conflict(&mut self) {
+        let (Some(_), Some(mouse)) = (self.items.conflicting, self.input.mouse_pos()) else {
+            return;
+        };
+        let text = "Several widgets here have the same ID, so they cannot be told apart.\n\
+                    - In a loop, put each round into ui.with_id(i, |ui| ...).\n\
+                    - Otherwise add \"##\" and something unique to the label, which is not shown.\n\
+                    Turn this message off with Config::highlight_id_conflicts.";
+        let (font, viewport) = (self.font, self.viewport_rect());
+        let padding = vec2(8.0, 8.0);
+        let mut p = crate::draw::Painter::new(&mut self.foreground, &mut self.shared);
+        let size = p
+            .text([0.0, 0.0], text)
+            .font(font.id)
+            .size(font.size)
+            .measure();
+        let rect = Rect::from_min_size(mouse + vec2(16.0, 10.0), size + padding * 2.0);
+        let shift = (rect.max - viewport.max).max(vec2(0.0, 0.0));
+        let rect = rect.translate(-shift);
+        p.rect(rect).fill(Color::rgb(0.25, 0.05, 0.05));
+        p.rect(rect).stroke(Color::rgb(1.0, 0.0, 0.0), 1.0);
+        p.text(rect.min + padding, text)
+            .font(font.id)
+            .size(font.size)
+            .fill(Color::WHITE);
+    }
+
+    /// Requests another frame right after this one, for something that moves by itself.
+    pub fn request_repaint(&mut self) {
+        self.repaint.now();
+    }
+
+    /// Requests a frame after some time, for something that will look different then.
+    pub fn request_repaint_after(&mut self, delay: std::time::Duration) {
+        self.repaint.after(delay.as_secs_f32());
+    }
+}
+
+const _: () = {
+    const fn is_send<T: Send>() {}
+    is_send::<super::Context>();
+    is_send::<FrameOutput>();
+    is_send::<Repaint>();
+};

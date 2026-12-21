@@ -1,0 +1,177 @@
+//! Ported from `CalcWindow*` in `imgui.cpp`.
+
+use super::{ChildFlags, WindowFlags, WindowIdx, WindowRequest, WindowState};
+use crate::Ui;
+use crate::math::{PixelGrid, Vec2, vec2};
+
+/// Below this windows get hard to find, for whoever wonders where their empty one is.
+const HARD_MIN_SIZE: f32 = 4.0;
+
+impl WindowState {
+    /// The size of the content, and what it would like to be, going by the last items added.
+    pub(super) fn content_sizes(&self, grid: PixelGrid) -> (Vec2, Vec2) {
+        let was_skipped = self.collapsed && !self.is_auto_fitting()
+            || self.hidden && self.hidden_frames_measure == 0 && self.hidden_frames_skip > 0;
+        if was_skipped {
+            return (self.content_size, self.ideal_content_size);
+        }
+        let layout = &self.layout;
+        let explicit = self.explicit_content_size;
+        let resolve = |measured: Vec2| {
+            let measured = grid.floor(measured);
+            vec2(
+                if explicit.x == 0.0 {
+                    measured.x
+                } else {
+                    explicit.x
+                },
+                if explicit.y == 0.0 {
+                    measured.y
+                } else {
+                    explicit.y
+                },
+            )
+        };
+        (
+            resolve(layout.cursor_max - layout.cursor_start),
+            resolve(layout.cursor_max.max(layout.ideal_max) - layout.cursor_start),
+        )
+    }
+
+    /// What title bar and scrollbars take away from the content.
+    pub(super) fn decoration_size(&self) -> Vec2 {
+        vec2(0.0, self.title_bar_height) + self.scrollbar_sizes
+    }
+}
+
+impl Ui {
+    fn window_min_size(&self, idx: WindowIdx) -> Vec2 {
+        let window = &self.windows[idx];
+        let style = &self.style;
+        let min = if window.is_child {
+            let pick = |flag, min| {
+                if window.child_flags.contains(flag) {
+                    min
+                } else {
+                    HARD_MIN_SIZE
+                }
+            };
+            vec2(
+                pick(ChildFlags::RESIZE_X, style.window_min_size.x),
+                pick(ChildFlags::RESIZE_Y, style.window_min_size.y),
+            )
+        } else if window.auto_resizes() {
+            Vec2::splat(HARD_MIN_SIZE)
+        } else {
+            style.window_min_size
+        };
+        // Rounded corners need some room.
+        let min_height = window.title_bar_height + (style.window_rounding - 1.0).max(0.0);
+        vec2(min.x, min.y.max(min_height))
+    }
+
+    pub(super) fn constrain_window_size(
+        &self,
+        idx: WindowIdx,
+        size: Vec2,
+        request: &WindowRequest<'_>,
+    ) -> Vec2 {
+        let mut size = size;
+        if let Some(limits) = request.limits {
+            size = size.min(limits.max).max(limits.min);
+        }
+        if let Some(constrain) = request.constrain {
+            size = constrain(size);
+        }
+        self.grid.round(size).max(self.window_min_size(idx))
+    }
+
+    /// The size that shows all of the content, for the axes in `axes`.
+    pub(super) fn auto_fit_window_size(
+        &self,
+        idx: WindowIdx,
+        content: Vec2,
+        axes: [bool; 2],
+        request: &WindowRequest<'_>,
+    ) -> Vec2 {
+        let window = &self.windows[idx];
+        let around = window.padding * 2.0 + vec2(0.0, window.title_bar_height);
+        let desired = vec2(
+            if axes[0] {
+                content.x + around.x
+            } else {
+                window.size.x
+            },
+            if axes[1] {
+                content.y + around.y
+            } else {
+                window.size.y
+            },
+        );
+        let max = if window.is_child {
+            Vec2::splat(f32::INFINITY)
+        } else {
+            self.display_size - self.style.display_safe_area_padding * 2.0
+        };
+        let min = self.window_min_size(idx).min(max);
+        let mut size = desired.min(max).max(min);
+
+        // If something will have to be scrolled, make space for the scrollbar.
+        let constrained = self.constrain_window_size(idx, size, request);
+        let needed = vec2(
+            if axes[0] {
+                content.x
+            } else {
+                window.content_size.x
+            },
+            if axes[1] {
+                content.y
+            } else {
+                window.content_size.y
+            },
+        ) + around;
+        let flags = window.flags;
+        let allowed = !flags.contains(WindowFlags::NO_SCROLLBAR);
+        let horizontal = flags.contains(WindowFlags::ALWAYS_HORIZONTAL_SCROLLBAR)
+            || allowed
+                && flags.contains(WindowFlags::HORIZONTAL_SCROLLBAR)
+                && self.grid.exceeds(needed.x, constrained.x);
+        let vertical = flags.contains(WindowFlags::ALWAYS_VERTICAL_SCROLLBAR)
+            || allowed && self.grid.exceeds(needed.y, constrained.y);
+        if horizontal {
+            size.y += self.style.scrollbar_size;
+        }
+        if vertical {
+            size.x += self.style.scrollbar_size;
+        }
+        size
+    }
+
+    /// Keeps a part of the window visible that the user can move it by.
+    pub(super) fn clamp_window_pos(&mut self, idx: WindowIdx) {
+        let visible = self.window_visibility_rect();
+        let by_title_bar = self.moves_by_title_bar(idx);
+        let window = &mut self.windows[idx];
+        let height = if by_title_bar {
+            window.title_bar_height
+        } else {
+            window.size.y
+        };
+        let grip = vec2(window.size.x, height);
+        window.pos = window.pos.min(visible.max).max(visible.min - grip);
+    }
+
+    /// Whether only the title bar moves the window.
+    pub(super) fn moves_by_title_bar(&self, idx: WindowIdx) -> bool {
+        !self.config.move_windows_from_anywhere && self.windows[idx].has_title_bar()
+    }
+
+    /// A window has to reach into this.
+    pub(super) fn window_visibility_rect(&self) -> crate::math::Rect {
+        let style = &self.style;
+        let margin = style
+            .display_window_padding
+            .max(style.display_safe_area_padding);
+        self.viewport_rect().expand(-margin)
+    }
+}

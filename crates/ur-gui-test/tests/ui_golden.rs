@@ -1,0 +1,262 @@
+//! Golden images of whole user interfaces, in `tests/golden/ui`.
+
+use std::path::Path;
+
+use ur_gui::draw::Corners;
+use ur_gui::input::MouseButton;
+use ur_gui::math::{Color, Dir, Rect, vec2};
+use ur_gui::style::{Col, Style, StyleVar};
+use ur_gui::{Button, ChildFlags, ItemFlags, ProgressBar, Ui, WindowFlags};
+use ur_gui_test::{Harness, Tolerance, assert_golden};
+
+const BACKGROUND: [u8; 4] = [70, 78, 90, 255];
+
+/// Shows `build` at several scales after `act` has done something with it.
+fn golden(
+    name: &str,
+    size: [f32; 2],
+    style: &Style,
+    act: impl Fn(&mut Harness, &mut dyn FnMut(&mut Ui)),
+    build: impl Fn(&mut Ui),
+) {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/ui");
+    for (suffix, scale) in [("1x", 1.0), ("1.25x", 1.25), ("2x", 2.0)] {
+        let mut ui = Harness::new(size, scale);
+        *ui.ctx.style_mut() = style.clone();
+        ui.settle(&build);
+        act(&mut ui, &mut |ui| build(ui));
+        ui.settle(&build);
+        let name = format!("{name}@{suffix}");
+        assert_golden(
+            &directory,
+            &name,
+            &ui.image(BACKGROUND),
+            Tolerance::SAME_RENDERER,
+        );
+    }
+}
+
+fn nothing(_: &mut Harness, _: &mut dyn FnMut(&mut Ui)) {}
+
+fn widgets(ui: &mut Ui) {
+    let mut open = true;
+    ui.window("Widgets")
+        .pos([10.0, 10.0])
+        .size([300.0, 430.0])
+        .open(&mut open)
+        .show(|ui| {
+            ui.text("Text");
+            ui.same_line();
+            ui.text_colored(Color::rgb(1.0, 0.6, 0.2), "in color");
+            ui.same_line();
+            ui.text_disabled("disabled");
+            ui.text_wrapped("This text is too long for a single line, so it goes on in the next.");
+            ui.bullet_text("Bullet");
+            ui.separator_text("Buttons");
+            ui.button("Button");
+            ui.same_line();
+            ui.small_button("Small");
+            ui.same_line();
+            ui.arrow_button("left", Dir::Left);
+            ui.same_line();
+            ui.arrow_button("right", Dir::Right);
+            ui.same_line();
+            ui.text("baseline");
+            Button::new("Wide").size([-1.0, 0.0]).show(ui);
+            ui.disabled(true, |ui| ui.button("Disabled"));
+            ui.separator();
+            ui.checkbox("On", &mut true);
+            ui.same_line();
+            ui.checkbox("Off", &mut false);
+            ui.same_line();
+            ui.with_item_flags(ItemFlags::MIXED_VALUE, true, |ui| {
+                ui.checkbox("Mixed", &mut false)
+            });
+            ui.radio_button("Chosen", true);
+            ui.same_line();
+            ui.radio_button("Not", false);
+            ui.progress_bar(0.4);
+            ProgressBar::new(1.0).overlay("Done").show(ui);
+            ui.label_text("Label", "Value");
+            ui.text_link("A link");
+            ui.text_aligned(1.0, 0.0, "To the right");
+            ui.text_aligned(0.0, 100.0, "Too long for its space");
+            ui.group(|ui| {
+                ui.text("A group");
+                ui.text("of lines");
+            });
+            ui.same_line();
+            ui.with_font_size(28.0, |ui| ui.text("Large"));
+            ui.same_line();
+            ui.text("small");
+        });
+}
+
+fn windows(ui: &mut Ui) {
+    ui.window("Behind")
+        .default_pos([20.0, 20.0])
+        .default_size([200.0, 140.0])
+        .show(|ui| {
+            for i in 0..20 {
+                ui.text_fmt(format_args!("Line {i}"));
+            }
+        });
+    ui.window("Collapsed")
+        .default_pos([260.0, 20.0])
+        .default_size([150.0, 100.0])
+        .default_collapsed(true)
+        .show(|_| unreachable!());
+    ui.window("Unsaved, and with a title that is too long")
+        .default_pos([260.0, 50.0])
+        .default_size([150.0, 60.0])
+        .flags(WindowFlags::UNSAVED_DOCUMENT)
+        .show(|ui| ui.text("Text"));
+    ui.window("Children")
+        .default_pos([120.0, 120.0])
+        .default_size([290.0, 170.0])
+        .show(|ui| {
+            ui.child("left").size([110.0, 0.0]).border().show(|ui| {
+                for i in 0..20 {
+                    ui.button(&format!("Button {i}"));
+                }
+            });
+            ui.same_line();
+            ui.group(|ui| {
+                ui.child("wide")
+                    .size([0.0, 60.0])
+                    .flags(ChildFlags::FRAME_STYLE)
+                    .horizontal_scrollbar()
+                    .show(|ui| ui.text("A long line in a child window, to be scrolled"));
+                ui.child("auto").auto_height().border().show(|ui| {
+                    ui.text("As high as");
+                    ui.text("its content");
+                });
+            });
+        });
+}
+
+#[test]
+fn widgets_dark() {
+    golden(
+        "widgets_dark",
+        [320.0, 450.0],
+        &Style::dark(),
+        nothing,
+        widgets,
+    );
+}
+
+#[test]
+fn widgets_light_rounded() {
+    let mut style = Style::light();
+    style.window_rounding = 8.0;
+    style.frame_rounding = 5.0;
+    style.frame_border_size = 1.0;
+    golden(
+        "widgets_light_rounded",
+        [320.0, 450.0],
+        &style,
+        nothing,
+        widgets,
+    );
+}
+
+#[test]
+fn windows_dark() {
+    golden(
+        "windows_dark",
+        [430.0, 310.0],
+        &Style::dark(),
+        nothing,
+        windows,
+    );
+}
+
+#[test]
+fn windows_rounded() {
+    let mut style = Style::classic();
+    style.window_rounding = 10.0;
+    style.child_rounding = 6.0;
+    style.frame_rounding = 4.0;
+    style.window_border_size = 2.0;
+    golden("windows_rounded", [430.0, 310.0], &style, nothing, windows);
+}
+
+#[test]
+fn window_in_use() {
+    // Scrolled, and with the lower edge about to be dragged.
+    let act = |ui: &mut Harness, build: &mut dyn FnMut(&mut Ui)| {
+        ui.move_mouse([100.0, 100.0]);
+        ui.settle(&mut *build);
+        ui.wheel([0.0, -1.0]);
+        ui.settle(&mut *build);
+        ui.move_mouse([100.0, 159.0]);
+        ui.settle(&mut *build);
+        ui.sleep(0.1);
+        ui.settle(&mut *build);
+        ui.press(MouseButton::Left);
+    };
+    golden(
+        "window_in_use",
+        [430.0, 310.0],
+        &Style::dark(),
+        act,
+        windows,
+    );
+}
+
+#[test]
+fn progress_bar_ends() {
+    let mut style = Style::dark();
+    style.frame_rounding = 9.0;
+    golden("progress_bar_ends", [240.0, 260.0], &style, nothing, |ui| {
+        ui.window("Bars")
+            .pos([0.0, 0.0])
+            .size([240.0, 260.0])
+            .show(|ui| {
+                for percent in [0, 1, 3, 6, 50, 94, 97, 99, 100] {
+                    ProgressBar::new(percent as f32 / 100.0)
+                        .size([-1.0, 0.0])
+                        .overlay("")
+                        .show(ui);
+                }
+            });
+    });
+}
+
+#[test]
+fn custom_widget() {
+    golden(
+        "custom_widget",
+        [200.0, 120.0],
+        &Style::dark(),
+        nothing,
+        |ui| {
+            let flags = WindowFlags::NO_DECORATION;
+            let window = ui
+                .window("w")
+                .pos([10.0, 10.0])
+                .size([180.0, 100.0])
+                .flags(flags);
+            window.show(|ui| {
+                let color = ui.color(Col::Header);
+                let rect = Rect::from_min_size(ui.cursor_pos(), [120.0, 40.0]);
+                ui.draw_list()
+                    .rect(rect)
+                    .rounding(8.0)
+                    .corners(Corners::TOP)
+                    .fill(color);
+                // Text without a size has that of the text around it.
+                ui.with_font_size(20.0, |ui| {
+                    ui.draw_list()
+                        .text(rect.min + vec2(8.0, 8.0), "Custom")
+                        .fill(Color::WHITE);
+                });
+                ui.dummy(rect.size());
+                ui.with_style(StyleVar::FramePadding(vec2(20.0, 4.0)), |ui| {
+                    ui.button("Padded")
+                });
+            });
+        },
+    );
+}

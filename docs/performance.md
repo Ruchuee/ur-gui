@@ -65,13 +65,19 @@ What keeps the UI awake:
   just measured; hover state follows layout), so two frames are needed for
   the picture to settle.
 - **Animation.** A running animation asks for `Now` until it finishes.
-- **Timers.** The text cursor blink, tooltip delays, key repeat and
-  double-click windows ask for `After` with their deadline.
-- **Unsettled layout.** A window that appeared or resized itself this frame
-  asks for one more.
-- **The application.** `ctx.request_repaint()` from UI code, or
+- **Timers.** The text cursor blink, hover delays, buttons that repeat while held
+  and the settings that are about to be saved ask for `After` with their deadline.
+  Keys are repeated by the operating system, whose events come as input.
+- **Unsettled layout.** At the end of a frame, the size of what was added to each
+  window is compared with what the window was laid out for. If they differ, or if a
+  window appeared, disappeared or is about to scroll, there is one more frame.
+- **The application.** `ui.request_repaint()` from UI code, or
   `RepaintHandle::request()` from any thread, when data changes with no input
   involved. This is the one obligation idle mode puts on the application.
+
+The test `an_untouched_interface_sleeps`, the one of the same kind for the demo, and
+those for each timer run frames only when asked to, so a deadline that is not
+registered makes them fail.
 
 A host that renders continuously anyway, such as a game, ignores the hint and
 loses nothing.
@@ -114,12 +120,38 @@ Constraints that are already reflected in the design:
 
 ## Measuring
 
-- **Benchmarks** build frames of representative UIs: the demo window, a large
-  table through the clipper, a text-heavy log, many small windows. The same
-  UIs are built against C++ Dear ImGui from `reference/imgui` in a
-  benchmark-only crate, which is the baseline for goal 1. Text is reported
-  separately, since ur-gui does more per glyph than upstream.
+- **Benchmarks** build frames of representative UIs: many visible widgets, many
+  small windows, a long list of which most is out of sight, and a window full of
+  text; later also a large table through the clipper. The same UIs are built with C++
+  Dear ImGui from `reference/imgui`, which is the baseline for goal 1. All this is
+  in `bench`, a package outside of the workspace, because it needs a C++ compiler:
+
+  ```sh
+  cargo run --release --manifest-path bench/Cargo.toml
+  ```
+
+  On a processor with fast and slow cores, keep it on one of them, for example with
+  `taskset -c 2`. Names of scenes as arguments run only those.
 - **Allocation test**: a counting allocator asserts zero allocations across
-  steady frames.
+  steady frames, without input and while a window is dragged or scrolled. The first
+  time a glyph is drawn is not a steady frame.
 - **Counters**: draw calls, vertices, indices, atlas uploads and cache hit
   rates are shown in the metrics window.
+
+### Results
+
+After milestone 5, in microseconds per frame on one core of a
+notebook processor:
+
+| Scene | Dear ImGui | ur-gui | Ratio |
+| --- | ---: | ---: | ---: |
+| 240 visible widgets | 32 | 61 | 1.9 |
+| 100 windows | 79 | 118 | 1.5 |
+| 5000 buttons, most out of sight | 147 | 171 | 1.2 |
+| 4800 characters of text | 26 | 66 | 2.5 |
+
+Goal 1 is not reached yet. The number of vertices and draw commands is the same;
+what costs more is text, which is laid out from scratch in every frame and makes up
+the larger part of all scenes. So far only the last text is remembered, for widgets
+that measure their label right before they draw it. The cache that comes with
+shaping in milestone 6 is where most of the difference has to go away.

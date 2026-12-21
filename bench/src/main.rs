@@ -1,0 +1,170 @@
+//! Builds the same user interfaces with ur-gui and with Dear ImGui, and prints how long a frame
+//! takes on the CPU. See `docs/performance.md`.
+//!
+//! ```sh
+//! ./scripts/fetch-upstream.sh
+//! cargo run --release --manifest-path bench/Cargo.toml
+//! ```
+
+use std::ffi::c_int;
+use std::time::{Duration, Instant};
+
+use ur_gui::{Context, ProgressBar, Ui};
+use ur_gui_test::fonts::load_fonts;
+
+unsafe extern "C" {
+    fn imgui_init();
+    fn imgui_frame(scene: c_int, vertices: *mut c_int, commands: *mut c_int);
+}
+
+type Scene = fn(&mut Ui);
+
+/// How often the two libraries take turns, so that a change of the processor's clock rate affects
+/// both.
+const ROUNDS: usize = 8;
+/// The time spent on a library before it is the other one's turn.
+const TURN: Duration = Duration::from_millis(150);
+
+fn main() {
+    // SAFETY: called once and on this thread only, as are the frames.
+    unsafe { imgui_init() };
+    let mut ctx = Context::new();
+    load_fonts(ctx.fonts());
+    ctx.set_display([1600.0, 1000.0], 1.0);
+    ctx.config_mut().highlight_id_conflicts = false;
+    let mut time = Duration::ZERO;
+
+    println!("Time of a frame, with vertices and draw commands:\n");
+    println!(
+        "{:<10} {:>32} {:>32} {:>8}",
+        "", "Dear ImGui", "ur-gui", "ratio"
+    );
+    let scenes: [(&str, Scene); 4] = [
+        ("widgets", widgets),
+        ("windows", windows),
+        ("clipped", clipped),
+        ("text", text),
+    ];
+    // Only the scenes given as arguments, or all.
+    let wanted: Vec<String> = std::env::args().skip(1).collect();
+    for (i, (name, scene)) in scenes.into_iter().enumerate() {
+        if !wanted.is_empty() && !wanted.iter().any(|w| w == name) {
+            continue;
+        }
+        let (mut vertices, mut commands) = (0, 0);
+        let (mut theirs, mut ours) = (Vec::new(), Vec::new());
+        for _ in 0..ROUNDS {
+            measure(&mut theirs, || {
+                // SAFETY: as above. The pointers are valid during the call.
+                unsafe { imgui_frame(i as c_int, &mut vertices, &mut commands) };
+            });
+            measure(&mut ours, || {
+                time += Duration::from_micros(16_667);
+                ctx.set_time(time);
+                ctx.frame(scene);
+            });
+        }
+        let [theirs, ours] = [theirs, ours].map(typical);
+        let data = &ctx.output().draw_data;
+        let our_commands: usize = data.lists().iter().map(|l| l.commands.len()).sum();
+        let show = |time: Duration, vertices: usize, commands: usize| {
+            format!(
+                "{:>8.1} µs {vertices:>7} v {commands:>4} c",
+                time.as_secs_f64() * 1e6
+            )
+        };
+        println!(
+            "{name:<10} {:>32} {:>32} {:>8.2}",
+            show(theirs, vertices as usize, commands as usize),
+            show(ours, data.total_vertices(), our_commands),
+            ours.as_secs_f64() / theirs.as_secs_f64(),
+        );
+    }
+}
+
+/// Notes how long frames take.
+fn measure(times: &mut Vec<Duration>, mut frame: impl FnMut()) {
+    // Everything is allocated and all glyphs are there after this.
+    (0..20).for_each(|_| frame());
+    let start = Instant::now();
+    while start.elapsed() < TURN {
+        let start = Instant::now();
+        frame();
+        times.push(start.elapsed());
+    }
+}
+
+/// The time that a tenth of all frames stay below. What makes frames take longer than that is
+/// other programs, and would only be noise.
+fn typical(mut times: Vec<Duration>) -> Duration {
+    times.sort();
+    times[times.len() / 10]
+}
+
+/// Many visible widgets.
+fn widgets(ui: &mut Ui) {
+    let window = ui.window("Widgets").pos([10.0, 10.0]);
+    window.size([1500.0, 980.0]).show(|ui| {
+        for i in 0..30 {
+            ui.with_id(i, |ui| {
+                ui.text("Row");
+                ui.same_line();
+                ui.button("Button");
+                ui.same_line();
+                ui.checkbox("Checkbox", &mut true);
+                ui.same_line();
+                ui.radio_button("One", true);
+                ui.same_line();
+                ui.radio_button("Two", false);
+                ui.same_line();
+                ProgressBar::new(0.4)
+                    .size([200.0, 0.0])
+                    .overlay("")
+                    .show(ui);
+                ui.same_line();
+                ui.small_button("Small");
+            });
+        }
+    });
+}
+
+/// Many windows with little in them.
+fn windows(ui: &mut Ui) {
+    use std::fmt::Write;
+    let mut name = String::new();
+    for i in 0..100 {
+        name.clear();
+        write!(name, "Window {i}").unwrap();
+        let pos = [
+            10.0 + (i % 10) as f32 * 158.0,
+            10.0 + (i / 10) as f32 * 98.0,
+        ];
+        ui.window(&name).pos(pos).size([150.0, 90.0]).show(|ui| {
+            ui.text("Text");
+            ui.button("Button");
+        });
+    }
+}
+
+/// Many widgets of which nearly all are out of sight.
+fn clipped(ui: &mut Ui) {
+    let window = ui.window("Clipped").pos([10.0, 10.0]);
+    window.size([400.0, 900.0]).show(|ui| {
+        for i in 0..5000 {
+            ui.with_id(i, |ui| ui.button("Button"));
+        }
+    });
+}
+
+/// A window full of text.
+fn text(ui: &mut Ui) {
+    let window = ui.window("Text").pos([10.0, 10.0]);
+    window.size([1500.0, 980.0]).show(|ui| {
+        for i in 0..45 {
+            ui.text_fmt(format_args!(
+                "{i:04}: The quick brown fox jumps over the lazy dog, and then it does so once \
+                 more, just to be sure of it."
+            ));
+        }
+    });
+}

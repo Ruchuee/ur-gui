@@ -1,6 +1,6 @@
 use super::{Fill, Painter};
 use crate::math::{F26Dot6, Rect, Vec2, vec2};
-use crate::text::{DEFAULT_FONT_SIZE, FontId, TextRequest};
+use crate::text::{FontId, TextRequest};
 
 /// Text about to be drawn. Finish it with [`fill`](Self::fill), or ask for its size with
 /// [`measure`](Self::measure).
@@ -20,12 +20,13 @@ pub struct Text<'p, 'a, 't> {
 
 impl<'p, 'a, 't> Text<'p, 'a, 't> {
     pub(super) fn new(painter: &'p mut Painter<'a>, pos: Vec2, text: &'t str) -> Self {
+        let (font, size) = painter.shared.default_text;
         Self {
             painter,
             pos,
             text,
-            font: FontId::DEFAULT,
-            size: DEFAULT_FONT_SIZE,
+            font,
+            size,
             wrap_width: None,
             clip_rect: None,
         }
@@ -80,7 +81,7 @@ impl<'p, 'a, 't> Text<'p, 'a, 't> {
         let request = self.request();
         let Painter { list, shared } = self.painter;
         let (fonts, atlas) = (&mut shared.fonts, &mut shared.atlas);
-        let density = list.density;
+        let (density, pixel) = (list.density, list.fringe);
 
         // From here on in physical pixels. The baseline is always on the pixel grid, which is
         // what hinting assumes; horizontally there are finer steps.
@@ -103,11 +104,16 @@ impl<'p, 'a, 't> Text<'p, 'a, 't> {
             return;
         }
 
-        let mut layout = std::mem::take(&mut shared.layout);
+        let mut layout = std::mem::take(&mut fonts.layout);
         fonts.layout(&request, first..end, &mut layout);
+        // No glyph is wider than this, apart from ornaments.
+        let reach = 4.0 * size.to_f32() * pixel;
         let texture = list.header.texture;
         let mut current = None;
         for line in &layout.lines {
+            if line.number < first || line.number >= end {
+                continue;
+            }
             let baseline = top + line.number as i32 * metrics.height + metrics.ascent;
             let mut x = left;
             for glyph in &layout.glyphs[line.glyphs.clone()] {
@@ -124,10 +130,7 @@ impl<'p, 'a, 't> Text<'p, 'a, 't> {
                         strike
                     }
                 };
-                let em = size.to_f32();
-                let pen_x = pen.to_f32() / density;
-                // Nothing is wider than this, apart from ornaments.
-                let reach = 4.0 * em / density;
+                let pen_x = pen.to_f32() * pixel;
                 if pen_x - reach > clip.max.x || pen_x + reach < clip.min.x {
                     continue;
                 }
@@ -138,8 +141,8 @@ impl<'p, 'a, 't> Text<'p, 'a, 't> {
                 let uv = image.place.uv();
                 let extent = uv.size() * image.stretch;
                 let mut rect = Rect {
-                    min: min / density,
-                    max: (min + extent) / density,
+                    min: min * pixel,
+                    max: (min + extent) * pixel,
                 };
                 if !rect.overlaps(clip) {
                     continue;
@@ -163,7 +166,7 @@ impl<'p, 'a, 't> Text<'p, 'a, 't> {
         if list.header.texture != texture {
             list.set_texture(texture);
         }
-        shared.layout = layout;
+        fonts.layout = layout;
     }
 }
 

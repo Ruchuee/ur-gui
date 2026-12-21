@@ -9,12 +9,15 @@ license.workspace = true
 [lints]
 workspace = true
 
+[dependencies]
+ur-gui = { path = "../ur-gui" }
+
 [dev-dependencies]
 ash = "0.38"
 ash-window = "0.13"
 pollster = "1.0"
-ur-gui = { path = "../ur-gui" }
 ur-gui-ash = { path = "../ur-gui-ash" }
+ur-gui-test = { path = "../ur-gui-test" }
 ur-gui-wgpu = { path = "../ur-gui-wgpu" }
 ur-gui-winit = { path = "../ur-gui-winit" }
 wgpu = "31.0"

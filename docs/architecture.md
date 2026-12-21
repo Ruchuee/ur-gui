@@ -31,11 +31,13 @@ the reverse.
 | `text` | Fonts, shaping, rasterizing, atlas, text layout ([text.md](text.md)) | `ImFont*`, replaced almost entirely |
 | `draw` | `Painter`, `DrawList`, tessellation, shadows, gradients, `DrawData` ([rendering.md](rendering.md)) | `imgui_draw.cpp` |
 | `style` | `Style`, colors, style variables, themes | STYLING |
-| `input` | Events, key state, key routing, shortcuts | INPUTS |
+| `input` | Events, mouse and key state, shortcut routing | INPUTS |
 | `anim` | Per-ID animation state | new |
-| `context` | `Context`, frame lifecycle, settings persistence | MAIN CODE, SETTINGS |
+| `context` | `Context`, `Ui`, configuration, frame lifecycle, repaint requests, settings persistence | MAIN CODE, SETTINGS |
+| `scopes` | IDs, colors, style and fonts for the content of a closure | ID STACK, STYLING |
+| `item` | Submitting items, the hovered, active and focused item | ITEM SUBMISSION, MAIN CODE |
 | `window` | Windows, child windows, focus, z-order, scrolling | MAIN CODE, WINDOW FOCUS, SCROLLING |
-| `layout` | Cursor, item submission, groups | ITEM SUBMISSION, LAYOUT |
+| `layout` | Cursor, lines, groups, item sizes | LAYOUT |
 | `widgets` | One submodule per widget family | `imgui_widgets.cpp` |
 | `tables` | Tables | `imgui_tables.cpp` |
 | `popup`, `nav`, `dragdrop`, `multiselect` | As named | matching sections |
@@ -59,10 +61,11 @@ used from one thread at a time.
 let mut ctx = Context::new();
 
 // Platform backend, as events arrive:
-ctx.input().push(Event::MouseMove { pos });
+ctx.push_event(Event::MouseMove { pos });
 
 // Once per frame:
-let output: FrameOutput = ctx.frame(|ui| build_ui(ui));
+ctx.set_display(size, scale);
+let output: &FrameOutput = ctx.frame(|ui| build_ui(ui));
 ```
 
 `Context::frame` does what `NewFrame`, `EndFrame` and `Render` do upstream:
@@ -78,26 +81,36 @@ let output: FrameOutput = ctx.frame(|ui| build_ui(ui));
 
 `FrameOutput` carries:
 
-- draw data for each viewport,
+- draw data, for each viewport once there are several,
 - texture create, update and destroy requests,
-- platform requests: cursor shape, IME position, clipboard writes, windows to
-  create or move for multi-viewport,
+- platform requests: the cursor shape and whether it is time to save the settings;
+  later also IME position, clipboard writes, and windows to create or move for
+  multi-viewport,
 - whether the UI wants mouse and keyboard input (so a host can route the rest
   to its own code),
 - a repaint hint: now, after a delay, or only on the next input
   ([performance.md](performance.md)).
 
+It belongs to the context, which reuses its buffers for the next frame. A renderer
+on another thread gets a clone.
+
 Hosts that cannot wrap a frame in one closure, such as an engine whose systems
-each draw their own windows, use the split form: `ctx.begin_frame()` returns the
-`Ui`, and `ui.end_frame()` returns the `FrameOutput`. `Context::frame` is that
-pair wrapped in a call.
+each draw their own windows, use the split form: `ctx.begin_frame()`, then
+`ctx.ui()` wherever something is added, then `ctx.end_frame()`, which returns the
+`FrameOutput`. `Context::frame` is that wrapped in a call.
+
+Time comes from the system's clock unless the host sets it with `ctx.set_time`.
+Animations have a time of their own, which does not include the time spent asleep:
+something that starts to move after an hour without a frame does not jump to its
+end.
 
 ## The `Ui` handle
 
-`Ui` is a handle to the context that only exists inside a frame, so calling a
-widget outside a frame does not compile. Every scope closure receives
-`&mut Ui`. Builders such as `ui.window("x")` borrow the `Ui` until they are
-shown. The conventions are in [api.md](api.md).
+`Ui` holds the state of the interface: input, style, windows, items. The `Context`
+owns it and only gives it out inside a frame, so with `Context::frame`, calling a
+widget outside of one does not compile. (In the split form, `ctx.ui()` panics.)
+Every scope closure receives the same `&mut Ui`. Builders such as `ui.window("x")`
+borrow the `Ui` until they are shown. The conventions are in [api.md](api.md).
 
 ## Translating ImGui's data structures
 
@@ -106,10 +119,11 @@ struct. The port keeps the algorithms and changes the shape of the data:
 
 | Upstream | ur-gui |
 | --- | --- |
-| Pointers between windows, dock nodes, tables, viewports, tab bars | Typed indices (`WindowIdx`, `DockNodeIdx`, ...) into arenas owned by the context. Entries are only freed between frames. |
-| `ImGuiContext`, one struct with several hundred fields | `Context` composed of per-subsystem state structs (`InputState`, `NavState`, `PopupState`, `DockState`, ...). Internal functions take the pieces they need, so the borrow checker can see that they are disjoint. |
+| Pointers between windows, dock nodes, tables, viewports, tab bars | Typed indices (`WindowIdx`, `DockNodeIdx`, ...) into arenas owned by the context. Windows are never freed, but one that is not shown for a minute gives back its buffers. |
+| `ImGuiContext`, one struct with several hundred fields | `Ui` composed of per-subsystem state structs (`Input`, `Items`, `Windows`, `Animations`, ...). Internal functions take the pieces they need, so the borrow checker can see that they are disjoint. |
 | `ImGuiWindowTempData` (`window->DC`) | `LayoutState`, per window. |
-| Push/pop stacks (style, font, ID, clip rect, item flags) | `Vec`s that keep their capacity across frames. The public API exposes them as closures. |
+| Push/pop stacks (style, font, clip rect, item flags) | Local variables of the functions that take closures. Only IDs and windows need a stack: `Vec`s that keep their capacity across frames. |
+| `ImGuiNextWindowData`, `ImGuiNextItemData` | Builders, which pass on what was set as an argument. |
 | `ImGuiStorage` | `Storage`, a typed map from `Id` to a value. |
 | `ImGuiDataType` plus `void*` | A sealed `Scalar` trait implemented for the integer and float types. |
 | C callbacks with `void* user_data` | Closures. |
@@ -132,27 +146,40 @@ size, and glyph quads and antialiasing fringes are aligned to the physical
 pixel grid. A window dragged to a monitor with a different scale is laid out
 the same and rasterized again at the new density.
 
+Everything a layout consists of is a whole number of physical pixels: sizes from
+the style are rounded at the start of a frame, and positions when they are
+computed (`math::PixelGrid`). Upstream rounds to logical pixels, which puts edges
+between two physical ones at a scale of, say, 1.25.
+
 This replaces ImGui's mix of per-platform coordinate conventions,
 `FontScaleDpi` and `ConfigDpiScaleFonts`.
 
 ## Errors
 
-- Programmer mistakes (a duplicate ID, a table column call outside a table)
-  panic in debug builds with a message that names the mistake. In release
-  builds they log once and recover, matching ImGui's approach.
+- Programmer mistakes that depend on nothing but the code (an empty label at the
+  root of a window, a table column call outside a table) panic in debug builds with
+  a message that names the mistake. In release builds they are recovered from.
+- Several widgets with the same ID may only happen with certain data, so they do not
+  end the program. When the mouse is over one, all of them are outlined and a
+  message says what to do. `Config::highlight_id_conflicts` controls this. It is on
+  in debug builds.
 - Operations that can fail for outside reasons, such as loading a font file,
   return `Result`.
 - Widget calls never return `Result`.
 
 ## Settings persistence
 
-The context saves and loads window positions, sizes, collapsed state, docking
-layout and table settings as text, in the spirit of `imgui.ini`. The core
-produces and consumes a string; reading and writing the file is a convenience
-on top that the host can skip.
+The context saves and loads window positions, sizes, collapsed state, and later
+docking layout and table settings, as text in the spirit of `imgui.ini`. The core
+produces and consumes a string (`Context::save_settings`, `load_settings`); where
+it is stored is up to the host. `FrameOutput::save_settings` tells when: some
+seconds after the user has changed something. What a window does by itself, such as
+fitting its content, is no reason to save.
+
+The application adds sections of its own with a `SettingsHandler`.
 
 ## Threading
 
-Building the UI is single-threaded. `FrameOutput` is `Send` and can be cloned
-cheaply into a snapshot, so rendering may run on another thread. Requesting a
+Building the UI is single-threaded. `FrameOutput` is `Send` and can be cloned,
+so rendering may run on another thread. Requesting a
 repaint from another thread goes through a clonable `RepaintHandle`.

@@ -37,6 +37,10 @@ this table and the document it points to.
 | Upstream | Dear ImGui v1.93.1, docking branch, in full (docking and multi-viewport included). |
 | Fidelity | Same features, free behavior. ImGui is the starting point, not a spec. |
 | Public API | Explicit `Context`; scopes take closures that receive `&mut Ui`. |
+| Window size and position | `default_size` is where it starts, `size` forces it, `size_when` takes a condition. |
+| Duplicate IDs | Shown on screen in debug builds, no panic. |
+| Moving windows | By the title bar only. An option allows any empty spot, as in ImGui. |
+| Mouse wheel | Scrolls smoothly. An option turns that off. |
 | Drawing API | `DrawList` is data; a `Painter` borrows it to draw. Shapes are builders finished by `stroke` or `fill`. |
 | Colors | One `Color` type of four `f32`, packed to 8 bits per channel in vertices. |
 | Font rasterizer | Pure Rust: skrifa (outlines, hinting) and zeno (coverage). No FreeType, no stb_truetype. One built-in implementation, not a plug-in interface. |

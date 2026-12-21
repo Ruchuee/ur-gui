@@ -12,8 +12,8 @@ The core depends on neither. The first three are `ur-gui-wgpu`, `ur-gui-ash`
 and `ur-gui-winit`.
 
 `ur-gui-wgpu` and `ur-gui-ash` implement the renderer contract for one viewport,
-and `ur-gui-winit` the input part of the platform contract. Signatures of what does
-not exist yet are sketches.
+and `ur-gui-winit` the parts of the platform contract about input, the cursor and
+idling. Signatures of what does not exist yet are sketches.
 
 ## Renderer contract
 
@@ -42,6 +42,9 @@ Each `FrameOutput` lists texture requests, to be applied before drawing:
   (coverage or color), with initial pixels.
 - **Update** a list of rectangles with new pixels.
 - **Destroy** a texture.
+
+The requests of every frame have to be applied, even if it is not drawn: the core
+does not repeat them.
 
 Requests are applied in order. When the atlas changes its size, a texture is
 destroyed and another one created with the same ID; everything drawn in that
@@ -113,8 +116,8 @@ The core keeps upstream's event queue behavior: events are applied in order and
 spread over frames when needed so that a press and release in the same frame
 are both seen.
 
-Before each frame the backend also sets the display size, the scale factor and
-the time.
+Before each frame the backend also sets the display size and the scale factor. The
+time comes from the system unless the host sets it.
 
 ### Requests
 
@@ -220,9 +223,12 @@ main viewport never touch them.
 - Built on winit 0.30, the current stable line (0.31 is in beta).
 - winit only allows windows to be created from inside the event loop, so
   viewport window requests are applied in the event handler.
-- A `Platform` belongs to a window. It turns `WindowEvent`s into `Event`s and
-  knows the size and scale factor. Touch, cursors, IME position, the clipboard
-  and monitors are added with the milestones that need them.
+- A `Platform` belongs to a window. It passes `WindowEvent`s on as `Event`s, tells
+  the context the size and scale factor, sets the cursor, requests frames and
+  returns how long the event loop may sleep. Touch, IME position, the clipboard and
+  monitors are added with the milestones that need them.
+- `Window::request_redraw` can be called from any thread, which makes it the waker for
+  `RepaintHandle`.
 - winit has no clipboard and does not report subpixel layout. The backend adds
   a clipboard crate and small per-OS queries for the layout.
 - Multi-viewport needs global window positions, which Wayland does not

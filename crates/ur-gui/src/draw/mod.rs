@@ -33,6 +33,7 @@ mod arc;
 mod baked;
 mod data;
 mod fill;
+mod helpers;
 mod list;
 mod painter;
 mod path;
@@ -46,6 +47,7 @@ mod text;
 mod triangulate;
 
 pub use data::{DrawBuffers, DrawData, RendererCapabilities, ScissorRect, TextGamma};
+pub use helpers::ArrowShape;
 pub use list::{DrawCallback, DrawCmd, DrawList, Vertex};
 pub use painter::{Channels, Painter};
 pub use path::Path;

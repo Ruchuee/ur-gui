@@ -9,7 +9,7 @@ use skrifa::prelude::{LocationRef, Size};
 use zeno::{Command, Mask, Placement, Scratch, Vector};
 
 use super::font::{Face, HintEngine, Hinting};
-use super::hash::FastMap;
+use super::table::Table;
 use super::{Atlas, AtlasId};
 use crate::math::F26Dot6;
 
@@ -49,9 +49,11 @@ pub(super) struct Strike {
     pub stretch: f32,
     size: Size,
     hinter: Option<HintingInstance>,
-    advances: FastMap<u32, F26Dot6>,
-    /// By glyph ID and subpixel bin. `None` for glyphs without a shape, such as spaces.
-    glyphs: FastMap<(u32, u32), Option<Glyph>>,
+    /// By glyph ID.
+    advances: Table<F26Dot6>,
+    /// By glyph ID times [`SUBPIXEL_BINS`], plus the bin. `None` for glyphs without a shape,
+    /// such as spaces.
+    glyphs: Table<Option<Glyph>>,
 }
 
 impl Strike {
@@ -76,16 +78,22 @@ impl Strike {
             stretch: key.size.to_f32() / size.to_f32(),
             size: ppem,
             hinter,
-            advances: FastMap::default(),
-            glyphs: FastMap::default(),
+            advances: Table::default(),
+            glyphs: Table::default(),
         }
     }
 
     /// How far a glyph moves the pen, in physical pixels.
+    #[inline]
     pub fn advance(&mut self, id: GlyphId, face: &Face, rasterizer: &mut Rasterizer) -> F26Dot6 {
-        if let Some(&advance) = self.advances.get(&id.to_u32()) {
-            return advance;
+        match self.advances.get(id.to_u32()) {
+            Some(advance) => advance,
+            None => self.find_advance(id, face, rasterizer),
         }
+    }
+
+    #[cold]
+    fn find_advance(&mut self, id: GlyphId, face: &Face, rasterizer: &mut Rasterizer) -> F26Dot6 {
         let font = face.font();
         let hinted = match &self.hinter {
             // Horizontal hinting changes how wide glyphs are.
@@ -110,6 +118,7 @@ impl Strike {
     }
 
     /// The glyph in one of the [`SUBPIXEL_BINS`], rasterized if it is not in the atlas yet.
+    #[inline]
     pub fn glyph(
         &mut self,
         id: GlyphId,
@@ -118,14 +127,16 @@ impl Strike {
         rasterizer: &mut Rasterizer,
         atlas: &mut Atlas,
     ) -> Option<Glyph> {
-        if let Some(&glyph) = self.glyphs.get(&(id.to_u32(), bin)) {
+        let index = id.to_u32() * SUBPIXEL_BINS as u32 + bin;
+        if let Some(glyph) = self.glyphs.get(index) {
             return glyph;
         }
         let glyph = self.rasterize(id, bin, face, rasterizer, atlas);
-        self.glyphs.insert((id.to_u32(), bin), glyph);
+        self.glyphs.insert(index, glyph);
         glyph
     }
 
+    #[cold]
     fn rasterize(
         &self,
         id: GlyphId,

@@ -1,0 +1,143 @@
+use std::time::Duration;
+
+use ur_gui::draw::TextGamma;
+use ur_gui::input::{Event, Key, KeyChord, MouseButton, WheelDelta};
+use ur_gui::math::Vec2;
+use ur_gui::{Context, FrameOutput, Repaint, Ui};
+
+use crate::{Image, SoftwareRenderer, fonts};
+
+/// The time between two frames.
+const STEP: Duration = Duration::from_nanos(16_666_667);
+/// More frames than anything needs to come to rest.
+const MAX_FRAMES: usize = 200;
+
+/// A user interface without a window, for tests that act like a user: they move the mouse,
+/// run frames and look at what happened. Time only passes with frames, and the fonts are those
+/// of the tests.
+#[derive(Debug)]
+pub struct Harness {
+    pub ctx: Context,
+    time: Duration,
+    renderer: SoftwareRenderer,
+}
+
+impl Harness {
+    pub fn new(size: impl Into<Vec2>, scale: f32) -> Self {
+        let mut ctx = Context::new();
+        fonts::load_fonts(ctx.fonts());
+        ctx.set_display(size, scale);
+        ctx.set_time(Duration::ZERO);
+        ctx.set_text_gamma(TextGamma::default());
+        Self {
+            ctx,
+            time: Duration::ZERO,
+            renderer: SoftwareRenderer::new(),
+        }
+    }
+
+    /// Lets time pass without a frame, as when the application sleeps.
+    pub fn sleep(&mut self, seconds: f32) {
+        self.time += Duration::from_secs_f32(seconds);
+        self.ctx.set_time(self.time);
+    }
+
+    pub fn frame(&mut self, build: impl FnOnce(&mut Ui)) -> &FrameOutput {
+        self.time += STEP;
+        self.ctx.set_time(self.time);
+        self.ctx.frame(build);
+        for request in &self.ctx.output().texture_requests {
+            self.renderer.apply(request);
+        }
+        self.ctx.output()
+    }
+
+    /// Runs frames for as long as the user interface asks for another one right away, and
+    /// returns how many that were.
+    ///
+    /// # Panics
+    ///
+    /// If it never comes to rest.
+    pub fn settle(&mut self, mut build: impl FnMut(&mut Ui)) -> usize {
+        for count in 1..=MAX_FRAMES {
+            if self.frame(&mut build).repaint != Repaint::Now {
+                return count;
+            }
+        }
+        panic!("still not at rest after {MAX_FRAMES} frames");
+    }
+
+    /// What the last frame looks like.
+    pub fn image(&self, background: [u8; 4]) -> Image {
+        let data = &self.ctx.output().draw_data;
+        let [width, height] = data.target_size();
+        let mut image = Image::new(width, height, background);
+        self.renderer.render(data, &mut image);
+        image
+    }
+
+    pub fn move_mouse(&mut self, pos: impl Into<Vec2>) {
+        self.ctx.push_event(Event::MouseMove { pos: pos.into() });
+    }
+
+    pub fn press(&mut self, button: MouseButton) {
+        self.ctx.push_event(Event::MouseButton {
+            button,
+            pressed: true,
+        });
+    }
+
+    pub fn release(&mut self, button: MouseButton) {
+        self.ctx.push_event(Event::MouseButton {
+            button,
+            pressed: false,
+        });
+    }
+
+    /// Moves the mouse to a position and clicks there with the left button.
+    pub fn click(&mut self, pos: impl Into<Vec2>, mut build: impl FnMut(&mut Ui)) {
+        self.move_mouse(pos);
+        self.settle(&mut build);
+        self.press(MouseButton::Left);
+        self.release(MouseButton::Left);
+        self.settle(&mut build);
+    }
+
+    /// Presses the left button at one position and releases it at another.
+    pub fn drag(
+        &mut self,
+        from: impl Into<Vec2>,
+        to: impl Into<Vec2>,
+        mut build: impl FnMut(&mut Ui),
+    ) {
+        let (from, to) = (from.into(), to.into());
+        self.move_mouse(from);
+        self.settle(&mut build);
+        self.press(MouseButton::Left);
+        self.frame(&mut build);
+        for step in 1..=4 {
+            self.move_mouse(from.lerp(to, step as f32 / 4.0));
+            self.frame(&mut build);
+        }
+        self.release(MouseButton::Left);
+        self.settle(&mut build);
+    }
+
+    pub fn wheel(&mut self, lines: impl Into<Vec2>) {
+        let delta = WheelDelta::Lines(lines.into());
+        self.ctx.push_event(Event::MouseWheel { delta });
+    }
+
+    /// Presses and releases a key, with modifiers.
+    pub fn key(&mut self, chord: impl Into<KeyChord>) {
+        let KeyChord { modifiers, key } = chord.into();
+        self.ctx.push_event(Event::Modifiers(modifiers));
+        self.press_key(key, true);
+        self.press_key(key, false);
+        self.ctx.push_event(Event::Modifiers(Default::default()));
+    }
+
+    pub fn press_key(&mut self, key: Key, pressed: bool) {
+        self.ctx.push_event(Event::Key { key, pressed });
+    }
+}

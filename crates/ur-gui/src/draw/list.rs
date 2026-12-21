@@ -154,6 +154,14 @@ impl DrawList {
         self.push_cmd();
     }
 
+    /// Frees all memory that is only kept to be used again.
+    pub(crate) fn compact(&mut self) {
+        self.buffers = DrawBuffers::default();
+        self.path = Vec::new();
+        self.splitters = Vec::new();
+        self.clear_buffers();
+    }
+
     /// Whether nothing has been drawn.
     pub fn is_empty(&self) -> bool {
         self.buffers.indices.is_empty() && self.buffers.commands.len() <= 1
@@ -235,7 +243,7 @@ impl DrawList {
         }
     }
 
-    pub(super) fn set_clip_rect(&mut self, rect: Rect) {
+    pub(crate) fn set_clip_rect(&mut self, rect: Rect) {
         self.header.clip_rect = rect;
         self.on_changed_header();
     }
@@ -248,6 +256,7 @@ impl DrawList {
     /// Makes room for a primitive and returns the index of its first vertex. Must be called
     /// before each primitive: this is where a command is ended when it runs out of indices.
     /// The counts are upper bounds.
+    #[inline]
     pub(super) fn reserve(&mut self, indices: usize, vertices: usize) -> u32 {
         let next = self.buffers.vertices.len();
         if next - self.header.base_vertex as usize + vertices > MAX_VERTICES_PER_CMD {
@@ -296,8 +305,9 @@ impl DrawList {
     /// The two triangles of a quad whose corners are given in order.
     #[inline]
     pub(super) fn quad_indices(&mut self, a: u32, b: u32, c: u32, d: u32) {
-        self.triangle(a, b, c);
-        self.triangle(a, c, d);
+        self.buffers
+            .indices
+            .extend_from_slice(&[a, b, c, a, c, d].map(|i| i as u16));
     }
 
     /// An axis-aligned rectangle with one texture coordinate.
@@ -305,16 +315,22 @@ impl DrawList {
         self.prim_quad(rect.corners(), [uv; 4], color);
     }
 
+    #[inline]
     pub(super) fn prim_rect_uv(&mut self, rect: Rect, uv: Rect, color: [u8; 4]) {
         self.prim_quad(rect.corners(), uv.corners(), color);
     }
 
+    #[inline]
     pub(super) fn prim_quad(&mut self, points: [Vec2; 4], uvs: [Vec2; 4], color: [u8; 4]) {
         let base = self.reserve(6, 4);
         self.quad_indices(base, base + 1, base + 2, base + 3);
-        for (pos, uv) in points.into_iter().zip(uvs) {
-            self.vertex(pos, uv, color);
-        }
+        // In one piece, because this is done for every glyph.
+        let vertices: [Vertex; 4] = std::array::from_fn(|i| Vertex {
+            pos: points[i],
+            uv: uvs[i],
+            color,
+        });
+        self.buffers.vertices.extend_from_slice(&vertices);
     }
 
     /// Whether coordinates or lengths are whole numbers of physical pixels.

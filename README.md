@@ -15,9 +15,10 @@ idiomatic Rust, with two things ImGui does not give a Rust project:
 It also aims to be fast (no heap allocation in a steady frame, few draw calls),
 to sleep when nothing changes, and to look modern out of the box.
 
-**Status: early.** Shapes and text can be drawn, and the winit backend and either
-the wgpu or the Vulkan backend show them in a window. Text is not shaped yet, which complex scripts need, and
-there are no widgets. The design is written down in [`docs/`](docs/) and the port follows the milestones in
+**Status: early.** Windows, child windows, scrolling, layout and the basic widgets
+work with the mouse, on winit with either wgpu or Vulkan. Sliders, text inputs, menus,
+tables, docking and keyboard navigation are still missing, and text is not shaped yet,
+which complex scripts need. The design is written down in [`docs/`](docs/) and the port follows the milestones in
 [`docs/porting.md`](docs/porting.md).
 
 ## What it will look like
@@ -27,7 +28,7 @@ let mut ctx = ur_gui::Context::new();
 
 // Each frame:
 let output = ctx.frame(|ui| {
-    ui.window("Settings").size([400.0, 300.0]).show(|ui| {
+    ui.window("Settings").default_size([400.0, 300.0]).show(|ui| {
         ui.text("Hello");
         if ui.button("Save") {
             save();
@@ -47,7 +48,7 @@ renderer.render(&output.draw_data, &mut render_pass);
 | [`ur-gui`](crates/ur-gui) | Core: context, layout, widgets, draw lists, text. No windowing or GPU dependency. |
 | [`ur-gui-wgpu`](crates/ur-gui-wgpu) | Renderer backend for wgpu. |
 | [`ur-gui-ash`](crates/ur-gui-ash) | Renderer backend for raw Vulkan through ash, on a device the host owns. |
-| [`ur-gui-winit`](crates/ur-gui-winit) | Platform backend for winit: input, cursors, IME, clipboard, OS windows. |
+| [`ur-gui-winit`](crates/ur-gui-winit) | Platform backend for winit: input, cursors and idling; later IME, clipboard and OS windows. |
 | [`ur-gui-demo`](crates/ur-gui-demo) | The demo window, ported from `imgui_demo.cpp`. |
 | [`ur-gui-test`](crates/ur-gui-test) | Test support: the software reference renderer and golden images. Not published. |
 
@@ -71,8 +72,9 @@ texture requests, and anything that implements the contract in
 ## Building
 
 ```sh
-cargo run -p ur-gui-demo --example draw_list             # shapes and text in a window
-cargo run -p ur-gui-demo --example draw_list -- vulkan   # the same without wgpu
+cargo run -p ur-gui-demo --example demo                  # windows and widgets
+cargo run -p ur-gui-demo --example demo -- vulkan        # the same without wgpu
+cargo run -p ur-gui-demo --example draw_list             # only shapes and text
 cargo test --workspace
 ./scripts/fetch-upstream.sh   # fetches the pinned Dear ImGui source into reference/imgui
 ```

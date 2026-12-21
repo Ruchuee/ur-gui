@@ -7,6 +7,7 @@
 //!   reference, [`check_same`] with another image.
 //! - [`conformance`] has the tests that every renderer backend must pass.
 //! - [`Scene`]s show every drawing primitive.
+//! - [`Harness`] runs a user interface without a window and acts like its user.
 //! - [`fonts`] are the same on every machine.
 
 #![forbid(unsafe_code)]
@@ -14,11 +15,13 @@
 pub mod conformance;
 pub mod fonts;
 mod golden;
+mod harness;
 mod image;
 mod renderer;
 mod scenes;
 
 pub use golden::{Tolerance, assert_golden, check_same};
+pub use harness::Harness;
 pub use image::Image;
 pub use renderer::SoftwareRenderer;
 pub use scenes::Scene;

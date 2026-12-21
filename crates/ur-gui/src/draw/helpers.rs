@@ -1,0 +1,167 @@
+//! Symbols and shapes that widgets are made of.
+//!
+//! Ported from `imgui_draw.cpp`, "ImGui Internal Render Helpers".
+
+use std::f32::consts::PI;
+
+use super::{Corners, Painter};
+use crate::math::{Color, Dir, Rect, Vec2, vec2};
+
+/// How an arrow looks. Comes from the style.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArrowShape {
+    /// Width and height relative to the space it gets.
+    pub size: Vec2,
+    /// Stroke width relative to the space it gets, up to 0.5. 0 fills it.
+    pub thickness: f32,
+}
+
+impl Painter<'_> {
+    /// An arrow in the middle of a square, which has its upper left corner at `pos` and is
+    /// `size` wide.
+    ///
+    /// Ported from `RenderArrowEx`.
+    pub fn arrow(
+        &mut self,
+        pos: impl Into<Vec2>,
+        size: f32,
+        dir: Dir,
+        shape: ArrowShape,
+        color: impl Into<Color>,
+    ) {
+        let color = color.into();
+        let forward = match dir {
+            Dir::Left => vec2(-1.0, 0.0),
+            Dir::Right => vec2(1.0, 0.0),
+            Dir::Up => vec2(0.0, -1.0),
+            Dir::Down => vec2(0.0, 1.0),
+        };
+        let sideways = vec2(-forward.y, forward.x);
+        let density = self.pixel_density();
+        let round = |v: f32| (v * density).round() / density;
+
+        let radius = size * 0.5;
+        let is_filled = shape.thickness <= 0.0;
+        let thickness = if is_filled {
+            0.0
+        } else {
+            round((radius * shape.thickness).clamp(1.0 / density, radius * 0.5))
+        };
+        // Moved a little, so that it looks as if it was in the middle.
+        let bias = if is_filled {
+            radius * 0.05
+        } else {
+            thickness * 0.8 * std::f32::consts::FRAC_1_SQRT_2
+        };
+        let center = pos.into() + Vec2::splat(radius) + forward * bias;
+        let height = forward * (shape.size.y * radius);
+        let width = sideways * (shape.size.x * radius);
+        let points = [
+            center - height - width,
+            center + height,
+            center - height + width,
+        ];
+        if is_filled {
+            self.triangle(points.map(|p| vec2(round(p.x), round(p.y))))
+                .fill(color);
+        } else {
+            self.polyline(&points)
+                .inside()
+                .anti_aliased_ends()
+                .stroke(color, thickness);
+        }
+    }
+
+    /// A dot, for a line of text that is `line_height` high.
+    pub fn bullet(&mut self, center: impl Into<Vec2>, line_height: f32, color: impl Into<Color>) {
+        self.circle(center, line_height * 0.2).fill(color.into());
+    }
+
+    /// A check mark that fills a square.
+    ///
+    /// Ported from `RenderCheckMark`.
+    pub fn check_mark(&mut self, pos: impl Into<Vec2>, size: f32, color: impl Into<Color>) {
+        let thickness = (size / 5.0).max(1.0 / self.pixel_density());
+        let size = size - thickness * 0.5;
+        let pos = pos.into() + Vec2::splat(thickness * 0.25);
+        let third = size / 3.0;
+        let bottom = vec2(pos.x + third, pos.y + size - third * 0.5);
+        self.path()
+            .line_to(bottom - vec2(third, third))
+            .line_to(bottom)
+            .line_to(bottom + vec2(third * 2.0, -third * 2.0))
+            .anti_aliased_ends()
+            .stroke(color, thickness);
+    }
+
+    /// The part of a rounded rectangle between two horizontal positions, such as the bar in a
+    /// progress bar.
+    ///
+    /// Ported from `RenderRectFilledInRangeH`.
+    pub fn rect_part(
+        &mut self,
+        rect: impl Into<Rect>,
+        x: [f32; 2],
+        rounding: f32,
+        color: impl Into<Color>,
+    ) {
+        let (rect, color) = (rect.into(), color.into());
+        let [x0, x1] = x.map(|x| x.clamp(rect.min.x, rect.max.x));
+        if x0 >= x1 {
+            return;
+        }
+        let rounding = rounding
+            .min(rect.width() * 0.5 - 1.0)
+            .min(rect.height() * 0.5 - 1.0);
+        if rounding <= 0.0 {
+            self.rect(([x0, rect.min.y], [x1, rect.max.y])).fill(color);
+            return;
+        }
+        // How far around a corner the edge at this distance from the side is: from 90 degrees
+        // at the side to 0 where the corner ends.
+        let angle = |distance: f32| (1.0 - distance / rounding).clamp(0.0, 1.0).acos();
+        let mut path = self.path();
+
+        let (begin, end) = (angle(x0 - rect.min.x), angle(x1 - rect.min.x));
+        let x = x0.max(rect.min.x + rounding);
+        if begin == end {
+            path.line_to([x, rect.max.y]).line_to([x, rect.min.y]);
+        } else {
+            path.arc_to([x, rect.max.y - rounding], rounding, PI - end, PI - begin);
+            path.arc_to([x, rect.min.y + rounding], rounding, PI + begin, PI + end);
+        }
+        if x1 > rect.min.x + rounding {
+            let (begin, end) = (angle(rect.max.x - x1), angle(rect.max.x - x0));
+            let x = x1.min(rect.max.x - rounding);
+            if begin == end {
+                path.line_to([x, rect.min.y]).line_to([x, rect.max.y]);
+            } else {
+                path.arc_to([x, rect.min.y + rounding], rounding, -end, -begin);
+                path.arc_to([x, rect.max.y - rounding], rounding, begin, end);
+            }
+        }
+        path.fill(color);
+    }
+}
+
+impl Corners {
+    /// The corners of `rect` that are also corners of `outer`, give or take `tolerance`.
+    ///
+    /// Ported from `CalcRoundingFlagsForRectInRect`.
+    pub(crate) fn shared_with(rect: Rect, outer: Rect, tolerance: f32) -> Self {
+        let mut corners = Self::ALL;
+        if rect.min.x > outer.min.x + tolerance {
+            corners -= Self::LEFT;
+        }
+        if rect.max.x < outer.max.x - tolerance {
+            corners -= Self::RIGHT;
+        }
+        if rect.min.y > outer.min.y + tolerance {
+            corners -= Self::TOP;
+        }
+        if rect.max.y < outer.max.y - tolerance {
+            corners -= Self::BOTTOM;
+        }
+        corners
+    }
+}

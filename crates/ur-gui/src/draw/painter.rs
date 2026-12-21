@@ -185,9 +185,9 @@ impl<'a> Painter<'a> {
         ImageQuad::new(self, texture, points.map(Into::into))
     }
 
-    /// Text with the upper-left corner of its first line at `pos`. It has
-    /// [`DEFAULT_FONT_SIZE`](crate::text::DEFAULT_FONT_SIZE) and the default font unless told
-    /// otherwise.
+    /// Text with the upper-left corner of its first line at `pos`. Unless told otherwise it has
+    /// the font and the size of the text around it, or outside of a [`Ui`](crate::Ui) the
+    /// default ones; see [`DrawShared::set_default_text`].
     ///
     /// ```
     /// # use ur_gui::draw::{DrawList, DrawShared, Painter};

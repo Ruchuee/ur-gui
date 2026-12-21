@@ -16,19 +16,19 @@
 //! With wgpu its environment variables work, for example `WGPU_BACKEND=vulkan` and
 //! `WGPU_POWER_PREF=low`.
 
+#[path = "../common/mod.rs"]
+mod common;
 mod scene;
 mod text_page;
-mod vulkan;
-mod webgpu;
 
 use std::error::Error;
 use std::sync::Arc;
 use std::time::Instant;
 
+use common::{Api, Graphics, Next};
 use scene::Scene;
-use ur_gui::draw::{DrawData, DrawList, DrawShared, Painter, RendererCapabilities};
+use ur_gui::draw::{DrawData, DrawList, DrawShared, Painter};
 use ur_gui::input::Event;
-use ur_gui::math::Color;
 use ur_gui::texture::TextureRequest;
 use ur_gui_winit::Platform;
 use winit::application::ApplicationHandler;
@@ -38,11 +38,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowId};
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let api = match std::env::args().nth(1).as_deref() {
-        None | Some("wgpu") => Api::Wgpu,
-        Some("vulkan") => Api::Vulkan,
-        Some(other) => return Err(format!("{other} is neither wgpu nor vulkan").into()),
-    };
+    let api = Api::from_args()?;
     let mut app = App {
         api,
         state: None,
@@ -50,37 +46,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     EventLoop::new()?.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
-}
-
-#[derive(Clone, Copy)]
-enum Api {
-    Wgpu,
-    Vulkan,
-}
-
-/// What is needed to draw into the window: a surface, a device and a renderer of ur-gui.
-trait Graphics {
-    fn capabilities(&self) -> RendererCapabilities;
-
-    /// Gets hold of the next image of the window, which has the given size and is not empty.
-    fn begin(&mut self, size: [u32; 2]) -> Result<Next, Box<dyn Error>>;
-
-    /// Draws into the image and shows it. Returns whether that has to be done again.
-    fn finish(
-        &mut self,
-        background: Color,
-        requests: &[TextureRequest],
-        data: &DrawData,
-    ) -> Result<bool, Box<dyn Error>>;
-}
-
-/// What to do after [`Graphics::begin`].
-enum Next {
-    Draw,
-    /// It did not work, but will the next time.
-    TryAgain,
-    /// The window cannot be seen.
-    Wait,
 }
 
 struct App {
@@ -136,22 +101,13 @@ struct State {
 
 impl State {
     fn new(api: Api, event_loop: &ActiveEventLoop) -> Result<Self, Box<dyn Error>> {
-        let title = match api {
-            Api::Wgpu => "ur-gui: draw list (wgpu)",
-            Api::Vulkan => "ur-gui: draw list (Vulkan)",
-        };
+        let title = format!("ur-gui: draw list ({})", api.name());
         let attributes = Window::default_attributes()
             .with_title(title)
             .with_inner_size(LogicalSize::new(724.0, 600.0));
         let window = Arc::new(event_loop.create_window(attributes)?);
         let platform = Platform::new(&window);
-        let graphics: Box<dyn Graphics> = match api {
-            Api::Wgpu => {
-                let display = Box::new(event_loop.owned_display_handle());
-                Box::new(webgpu::WebGpu::new(display, window.clone())?)
-            }
-            Api::Vulkan => Box::new(vulkan::Vulkan::new(window.clone())?),
-        };
+        let graphics = common::graphics(api, event_loop, &window)?;
         let mut shared = DrawShared::new();
         shared.set_renderer(graphics.capabilities());
         window.request_redraw();
@@ -175,7 +131,7 @@ impl State {
                 | WindowEvent::ScaleFactorChanged { .. }
                 | WindowEvent::Occluded(false)
         );
-        self.platform.window_event(event, |event| {
+        self.platform.translate(event, |event| {
             let event = match event {
                 Event::MouseMove { pos } => Event::MouseMove {
                     pos: pos / self.scene.zoom(),

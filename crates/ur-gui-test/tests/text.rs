@@ -296,3 +296,17 @@ fn glyphs_are_whole_at_every_subpixel_position() {
         }
     }
 }
+
+#[test]
+fn another_font_changes_the_size_of_a_text() {
+    let mut ui = Ui::new();
+    let text = "The same text";
+    let before = ui.measure(text, 1000.0);
+    // The layout of the last text is remembered, but must not outlive the font.
+    assert_eq!(ui.measure(text, 1000.0), before);
+    let fonts = ui.shared.fonts_mut();
+    fonts.set(FontId::DEFAULT, Font::new([DEJAVU]));
+    assert_ne!(ui.measure(text, 1000.0), before);
+    // Nor another width.
+    assert!(ui.measure(text, 40.0).y > before.y);
+}

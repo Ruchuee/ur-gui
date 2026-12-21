@@ -17,18 +17,21 @@ mod hash;
 mod layout;
 mod raster;
 mod skyline;
+mod table;
 
 use std::path::Path;
 
 pub use atlas::{Atlas, AtlasId, AtlasRect};
 pub use font::{DEFAULT_FONT_SIZE, Family, Font, FontError, FontId, HintEngine, Hinting};
-pub(crate) use layout::{Layout, TextRequest};
+use layout::Layout;
+pub(crate) use layout::TextRequest;
 
 use crate::math::{F26Dot6, Vec2};
 use font::{Face, Library};
-use hash::FastMap;
+pub(crate) use hash::FastMap;
 use layout::LineMetrics;
 use raster::{Rasterizer, SUBPIXEL_BINS, Strike, StrikeKey};
+use table::Table;
 
 /// Sizes that have not been used for this many frames may be dropped.
 const UNUSED_FRAMES: u64 = 2;
@@ -51,7 +54,7 @@ struct Slot {
     /// Which of [`Fonts::faces`] it uses. `None` until that is needed.
     faces: Option<Vec<u32>>,
     /// Where characters that have been used come from.
-    glyphs: FastMap<char, (u32, u32)>,
+    glyphs: Table<(u32, u32)>,
 }
 
 impl Slot {
@@ -59,7 +62,7 @@ impl Slot {
         Self {
             font,
             faces: None,
-            glyphs: FastMap::default(),
+            glyphs: Table::default(),
         }
     }
 }
@@ -82,9 +85,11 @@ pub struct Fonts {
     faces: Vec<Face>,
     strikes: Vec<Strike>,
     strike_index: FastMap<StrikeKey, usize>,
+    /// The one asked for last, which is nearly always the next one too.
+    last_strike: Option<(StrikeKey, usize)>,
     rasterizer: Rasterizer,
-    /// Used by [`measure`](Self::measure), kept so that it does not allocate.
-    layout: Layout,
+    /// The text laid out last. Text is often measured right before it is drawn.
+    pub(crate) layout: Layout,
     frame: u64,
 }
 
@@ -114,6 +119,7 @@ impl Fonts {
             faces: Vec::new(),
             strikes: Vec::new(),
             strike_index: FastMap::default(),
+            last_strike: None,
             rasterizer: Rasterizer::default(),
             layout: Layout::default(),
             frame: 0,
@@ -140,6 +146,7 @@ impl Fonts {
     ) -> Result<Vec<String>, FontError> {
         let families = self.library.load(data)?;
         // Fonts may have been waiting for these.
+        self.layout.forget();
         for slot in &mut self.slots {
             slot.faces = None;
             slot.glyphs.clear();
@@ -160,6 +167,7 @@ impl Fonts {
     /// Changes a font. Use it with [`FontId::DEFAULT`] to choose the font of the whole user
     /// interface.
     pub fn set(&mut self, id: FontId, font: Font) {
+        self.layout.forget();
         self.slots[id.0 as usize] = Slot::new(font);
     }
 
@@ -187,6 +195,9 @@ impl Fonts {
     }
 
     pub(crate) fn measure(&mut self, request: &TextRequest<'_>) -> Vec2 {
+        if self.layout.is_of(request) {
+            return self.layout.size();
+        }
         let mut layout = std::mem::take(&mut self.layout);
         self.layout(request, 0..usize::MAX, &mut layout);
         let size = layout.size();
@@ -255,10 +266,16 @@ impl Fonts {
 
     /// The face and the glyph for a character. Falls back to the placeholder of the first
     /// face, and to nothing only if there is no font.
+    #[inline]
     fn find_glyph(&mut self, font: FontId, c: char) -> Option<(u32, u32)> {
-        if let Some(&found) = self.slots[font.0 as usize].glyphs.get(&c) {
-            return Some(found);
+        match self.slots[font.0 as usize].glyphs.get(c.into()) {
+            Some(found) => Some(found),
+            None => self.look_for_glyph(font, c),
         }
+    }
+
+    #[cold]
+    fn look_for_glyph(&mut self, font: FontId, c: char) -> Option<(u32, u32)> {
         let first = *self.resolve(font).first()?;
         let slot = &mut self.slots[font.0 as usize];
         let found = slot
@@ -267,7 +284,7 @@ impl Fonts {
             .flatten()
             .find_map(|&face| Some((face, self.faces[face as usize].glyph(c)?.to_u32())))
             .unwrap_or((first, skrifa::GlyphId::NOTDEF.to_u32()));
-        slot.glyphs.insert(c, found);
+        slot.glyphs.insert(c.into(), found);
         Some(found)
     }
 
@@ -281,16 +298,23 @@ impl Fonts {
             hinting: font.hinting,
             engine: font.hint_engine,
         };
+        if let Some((last, index)) = self.last_strike
+            && last == key
+        {
+            return index;
+        }
         let index = *self.strike_index.entry(key).or_insert_with(|| {
             let face = &mut self.faces[key.face as usize];
             self.strikes.push(Strike::new(key, face));
             self.strikes.len() - 1
         });
         self.strikes[index].last_used = self.frame;
+        self.last_strike = Some((key, index));
         index
     }
 
     /// The glyph to draw with the pen at `x`. `None` if there is nothing to see.
+    #[inline]
     pub(crate) fn glyph(
         &mut self,
         strike: usize,
@@ -318,6 +342,8 @@ impl Fonts {
     /// dropped and the rest is packed anew.
     pub(crate) fn begin_frame(&mut self, atlas: &mut Atlas) {
         self.frame += 1;
+        // The next use has to be noted as one of this frame.
+        self.last_strike = None;
         if !atlas.is_tight() {
             return;
         }

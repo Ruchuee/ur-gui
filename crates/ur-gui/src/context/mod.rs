@@ -1,0 +1,350 @@
+//! The [`Context`], which lives as long as the application, and the [`Ui`], which exists while
+//! a frame is built.
+//!
+//! Ported from `imgui.cpp`, "MAIN CODE" (`NewFrame`, `EndFrame`, `Render`) and "SETTINGS".
+
+mod config;
+mod frame;
+mod output;
+mod repaint;
+mod settings;
+
+use std::time::{Duration, Instant};
+
+pub use config::Config;
+pub use output::{FrameOutput, MouseCursor};
+pub(crate) use repaint::RepaintRequests;
+pub use repaint::{Repaint, RepaintHandle};
+pub(crate) use settings::{Settings, WindowSettings};
+pub use settings::{SettingsHandler, SettingsWriter};
+
+use crate::anim::Animations;
+use crate::draw::{DrawList, DrawShared, RendererCapabilities, TextGamma};
+use crate::input::{Event, Input, Router};
+use crate::item::Items;
+use crate::math::{PixelGrid, Rect, Vec2, vec2};
+use crate::style::Style;
+use crate::text::{Atlas, FontId, Fonts};
+use crate::window::{WindowIdx, Windows};
+
+/// Everything a user interface consists of: its windows, fonts, style and input. Applications
+/// normally have one.
+///
+/// ```
+/// use ur_gui::Context;
+/// use ur_gui::input::Event;
+/// use ur_gui::math::vec2;
+///
+/// let mut ctx = Context::new();
+///
+/// // Whenever something happens. `ur-gui-winit` does that for windows of winit.
+/// ctx.push_event(Event::MouseMove { pos: vec2(10.0, 20.0) });
+///
+/// // Once per frame:
+/// ctx.set_display([800.0, 600.0], 1.0);
+/// let output = ctx.frame(|ui| {
+///     ui.window("Hello").show(|ui| {
+///         ui.text("Hello, world!");
+///     });
+/// });
+/// // Hand `output` to the backends.
+/// # let _ = output;
+/// ```
+#[derive(Debug)]
+pub struct Context {
+    ui: Ui,
+    base_style: Style,
+    clock: Clock,
+    in_frame: bool,
+    output: FrameOutput,
+    repaint_handle: RepaintHandle,
+}
+
+#[derive(Debug)]
+enum Clock {
+    /// Counts from here.
+    System(Instant),
+    /// In seconds.
+    Manual(f64),
+}
+
+impl Default for Context {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Context {
+    pub fn new() -> Self {
+        let shared = DrawShared::new();
+        Self {
+            ui: Ui {
+                background: DrawList::new(&shared, 1.0),
+                foreground: DrawList::new(&shared, 1.0),
+                shared,
+                style: Style::default(),
+                config: Config::default(),
+                grid: PixelGrid::new(1.0),
+                display_size: Vec2::ZERO,
+                font: CurrentFont::default(),
+                input: Input::new(),
+                router: Router::default(),
+                items: Items::default(),
+                windows: Windows::default(),
+                animations: Animations::default(),
+                settings: Settings::default(),
+                repaint: RepaintRequests::default(),
+                cursor: MouseCursor::Arrow,
+                mouse_available: true,
+                scratch: String::new(),
+                frame_count: 0,
+                time: 0.0,
+                delta_time: 0.0,
+                animation_time: 0.0,
+            },
+            base_style: Style::default(),
+            clock: Clock::System(Instant::now()),
+            in_frame: false,
+            output: FrameOutput::default(),
+            repaint_handle: RepaintHandle::default(),
+        }
+    }
+
+    /// Builds a frame. Everything in the result has to be passed on to the backends, even if
+    /// the frame is not shown in the end: textures that are not updated now are not updated
+    /// later either.
+    pub fn frame(&mut self, build: impl FnOnce(&mut Ui)) -> &FrameOutput {
+        build(self.begin_frame());
+        self.end_frame()
+    }
+
+    /// Starts a frame, for applications that cannot build it in a single closure. End it with
+    /// [`end_frame`](Self::end_frame).
+    pub fn begin_frame(&mut self) -> &mut Ui {
+        let time = match self.clock {
+            Clock::System(start) => start.elapsed().as_secs_f64(),
+            Clock::Manual(seconds) => seconds,
+        };
+        self.repaint_handle.clear();
+        self.ui.style.clone_from(&self.base_style);
+        let was_active = self.output.repaint == Repaint::Now;
+        self.ui.begin_frame(time, was_active);
+        self.in_frame = true;
+        &mut self.ui
+    }
+
+    /// The frame that is being built.
+    ///
+    /// # Panics
+    ///
+    /// Unless between [`begin_frame`](Self::begin_frame) and [`end_frame`](Self::end_frame).
+    pub fn ui(&mut self) -> &mut Ui {
+        assert!(self.in_frame, "there is no frame: call begin_frame first");
+        &mut self.ui
+    }
+
+    /// Ends the frame started by [`begin_frame`](Self::begin_frame). See
+    /// [`frame`](Self::frame) for what to do with the result.
+    ///
+    /// # Panics
+    ///
+    /// If there is no frame.
+    pub fn end_frame(&mut self) -> &FrameOutput {
+        assert!(self.in_frame, "there is no frame: call begin_frame first");
+        self.in_frame = false;
+        self.ui.end_frame(&mut self.output);
+        // What has changed since the frame began may not be part of it.
+        if self.repaint_handle.is_requested() {
+            self.output.repaint = Repaint::Now;
+        }
+        &self.output
+    }
+
+    /// The result of the last frame.
+    pub fn output(&self) -> &FrameOutput {
+        &self.output
+    }
+
+    /// Tells the size of what is drawn to in logical pixels, and how many physical pixels there
+    /// are per logical one. Call it before a frame if they may have changed.
+    ///
+    /// # Panics
+    ///
+    /// Unless `scale` is positive.
+    pub fn set_display(&mut self, size: impl Into<Vec2>, scale: f32) {
+        assert!(scale > 0.0, "the scale must be positive");
+        self.ui.display_size = size.into().max(Vec2::ZERO);
+        self.ui.grid = PixelGrid::new(scale);
+    }
+
+    /// Reports an event. It has an effect in the next frame, or in a later one if there are
+    /// many.
+    pub fn push_event(&mut self, event: Event) {
+        self.ui.input.push(event);
+    }
+
+    /// Sets the time since any fixed point, for applications with their own clock, and for
+    /// tests. Until the first call the system's clock is used.
+    pub fn set_time(&mut self, time: Duration) {
+        self.clock = Clock::Manual(time.as_secs_f64());
+    }
+
+    /// Tells what the renderer can do. Without it, nothing is asked of it that only some can.
+    pub fn set_renderer(&mut self, capabilities: RendererCapabilities) {
+        self.ui.shared.set_renderer(capabilities);
+    }
+
+    /// How text is adjusted to its color.
+    pub fn set_text_gamma(&mut self, gamma: TextGamma) {
+        self.output.draw_data.text_gamma = gamma;
+    }
+
+    /// The style each frame starts out with.
+    pub fn style(&self) -> &Style {
+        &self.base_style
+    }
+
+    /// Changes take effect with the next frame.
+    pub fn style_mut(&mut self) -> &mut Style {
+        &mut self.base_style
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.ui.config
+    }
+
+    pub fn config_mut(&mut self) -> &mut Config {
+        &mut self.ui.config
+    }
+
+    /// For loading fonts, and for choosing the one of the user interface:
+    ///
+    /// ```no_run
+    /// # use ur_gui::text::{Font, FontError, FontId};
+    /// # fn main() -> Result<(), FontError> {
+    /// # let mut ctx = ur_gui::Context::new();
+    /// let families = ctx.fonts().load_file("assets/MyFont.ttf")?;
+    /// ctx.fonts().set(FontId::DEFAULT, Font::new(families));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn fonts(&mut self) -> &mut Fonts {
+        self.ui.shared.fonts_mut()
+    }
+
+    /// For adding images of coverage that are drawn along with shapes and text.
+    pub fn atlas(&mut self) -> &mut Atlas {
+        self.ui.shared.atlas_mut()
+    }
+
+    /// Requests frames from other threads.
+    pub fn repaint_handle(&self) -> RepaintHandle {
+        self.repaint_handle.clone()
+    }
+
+    /// Sets what wakes the application when a frame is requested through a [`RepaintHandle`].
+    /// It is called on the thread that requests it. Platform backends provide one.
+    pub fn set_waker(&mut self, waker: impl Fn() + Send + Sync + 'static) {
+        self.repaint_handle.set_waker(std::sync::Arc::new(waker));
+        // It may already be late.
+        if self.repaint_handle.is_requested() {
+            self.output.repaint = Repaint::Now;
+        }
+    }
+
+    /// Restores window positions and whatever else was saved by
+    /// [`save_settings`](Self::save_settings). What cannot be understood is skipped.
+    ///
+    /// Call it before the first frame. Windows that already exist are changed as well.
+    pub fn load_settings(&mut self, text: &str) {
+        self.ui.load_settings(text);
+    }
+
+    /// Window positions and sizes and other things that the user can change, as text. Call it
+    /// when [`FrameOutput::save_settings`] says so, and before the application ends.
+    pub fn save_settings(&mut self) -> String {
+        self.ui.save_settings()
+    }
+
+    /// Adds a section to the settings. Do it before [`load_settings`](Self::load_settings).
+    pub fn add_settings_handler(&mut self, handler: impl SettingsHandler + 'static) {
+        self.ui.settings.handlers.push(Box::new(handler));
+    }
+}
+
+/// What a frame is built with. All widgets are methods of it, or have a `show` method that
+/// takes it. See [`Context::frame`].
+///
+/// Outside of a window, widgets go to a default one titled "Debug".
+#[derive(Debug)]
+pub struct Ui {
+    pub(crate) shared: DrawShared,
+    /// Behind all windows.
+    pub(crate) background: DrawList,
+    /// In front of all windows.
+    pub(crate) foreground: DrawList,
+    /// As changed by the scopes we are in, with everything on the pixel grid.
+    pub(crate) style: Style,
+    pub(crate) config: Config,
+    pub(crate) grid: PixelGrid,
+    pub(crate) display_size: Vec2,
+    pub(crate) font: CurrentFont,
+    pub(crate) input: Input,
+    pub(crate) router: Router,
+    pub(crate) items: Items,
+    pub(crate) windows: Windows,
+    pub(crate) animations: Animations,
+    pub(crate) settings: Settings,
+    pub(crate) repaint: RepaintRequests,
+    pub(crate) cursor: MouseCursor,
+    /// The mouse is not being used for something outside of all windows.
+    pub(crate) mouse_available: bool,
+    /// For formatting text without allocating.
+    pub(crate) scratch: String,
+    pub(crate) frame_count: u64,
+    /// In seconds.
+    pub(crate) time: f64,
+    pub(crate) delta_time: f32,
+    /// The time to advance animations by, which does not include the time spent asleep.
+    pub(crate) animation_time: f32,
+}
+
+/// The font text has unless told otherwise, and its metrics.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CurrentFont {
+    pub id: FontId,
+    /// The size asked for, before the global scale.
+    pub base_size: f32,
+    /// The em size in logical pixels.
+    pub size: f32,
+    pub ascent: f32,
+    pub descent: f32,
+    /// Upstream calls this the font size.
+    pub line_height: f32,
+}
+
+impl Ui {
+    pub(crate) fn viewport_rect(&self) -> Rect {
+        Rect::from_min_size(vec2(0.0, 0.0), self.display_size)
+    }
+
+    pub(crate) fn set_font(&mut self, id: FontId, base_size: f32) {
+        let size = base_size * self.style.font_scale;
+        let density = self.grid.density();
+        let metrics = self.shared.fonts_mut().metrics(id, size, density);
+        self.font = CurrentFont {
+            id,
+            base_size,
+            size,
+            ascent: metrics.ascent,
+            descent: metrics.descent,
+            line_height: metrics.line_height,
+        };
+        self.shared.set_default_text(id, size);
+    }
+
+    /// The window that widgets are being added to.
+    pub(crate) fn current_window(&self) -> WindowIdx {
+        self.windows.current()
+    }
+}

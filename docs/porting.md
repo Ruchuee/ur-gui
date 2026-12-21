@@ -60,14 +60,14 @@ the work is.
 | ImGuiTextBuffer, ImGuiTextIndex | 85 | Dropped (`String`). | |
 | ImGuiListClipper | 340 | `widgets::clipper` | 7 |
 | Styling | 278 | `style` (`StyleVar`), scopes in `context` | 1, 5 |
-| Render helpers | 275 | `draw` | 5 |
+| Render helpers | 275 | `widgets` (text, frames). Drawing the mouse cursor comes with the rest of the demo. | 5, 12 |
 | Initialization, shutdown | 547 | `context` | 5 |
 | Main code | 4,928 | `context`, `window` | 5 |
 | Fonts, textures | 268 | `text`, `texture` | 3 |
-| ID stack | 163 | `id` | 5 |
+| ID stack | 163 | `id`, `scopes` | 5 |
 | Inputs | 1,550 | `input` | 5 |
-| Error checking, state recovery | 506 | Mostly unnecessary with closures; remaining checks in `context`. | 5 |
-| Item submission | 126 | `layout` | 5 |
+| Error checking, state recovery | 506 | Mostly unnecessary with closures. The message about equal IDs is in `context::frame`. | 5 |
+| Item submission | 126 | `item` | 5 |
 | Layout | 429 | `layout` | 5 |
 | Scrolling | 241 | `window` | 5 |
 | Tooltips | 103 | `popup` | 7 |
@@ -76,7 +76,7 @@ the work is.
 | Keyboard/gamepad navigation | 1,740 | `nav`. Keyboard only. | 7 |
 | Drag and drop | 405 | `dragdrop` | 7 |
 | Logging/capturing | 248 | `debug::capture` | 7 |
-| Settings | 431 | `context::settings` | 5 |
+| Settings | 431 | `context::settings`. Discarding old entries is not ported. | 5 |
 | Localization | 11 | `context` | 7 |
 | Viewports, platform windows | 1,117 | `viewport` | 10 |
 | Docking | 3,982 | `docking` | 9 |
@@ -108,8 +108,8 @@ the work is.
 | Section | Lines | Destination | Milestone |
 | --- | ---: | --- | --- |
 | Text | 318 | `widgets::text` | 5 |
-| Main (Button, Image, Checkbox, RadioButton, ProgressBar, Bullet) | 1,141 | `widgets::basic` | 5 |
-| Low-level layout helpers (Spacing, Dummy, Separator) | 328 | `widgets::basic` | 5 |
+| Main (Button, Image, Checkbox, RadioButton, ProgressBar, Bullet) | 1,141 | `widgets::button`, `widgets::basic`, `widgets::image`; scrollbars in `window::decorations` | 5 |
+| Low-level layout helpers (Spacing, Dummy, Separator) | 328 | `widgets::basic`. Splitters come with docking, shrinking widths with tabs. | 5, 7, 9 |
 | ComboBox | 333 | `widgets::combo` | 7 |
 | Data type and formatting helpers | 271 | `widgets::scalar` (the `Scalar` trait) | 7 |
 | DragScalar | 470 | `widgets::drag` | 7 |
@@ -160,7 +160,7 @@ Each milestone ends with something that runs.
 | 2 | First pixels | `ur-gui-wgpu` and `ur-gui-winit` for a single viewport, the input event types, and an example that draws with `DrawList` directly. | Done. |
 | 3 | Text I | Text stages 1 and 2: fonts, the system default, rasterizing, hinting, subpixel bins, the atlas, texture updates, gamma. | Done. |
 | 4 | Vulkan | `ur-gui-ash`. A second renderer proves the backend contract before more is built on it. | Done. |
-| 5 | Window core | `Context` and the frame lifecycle, the input queue, windows, child windows, scrolling, layout and item submission, IDs, hover and active logic, basic widgets, style scopes, settings, idle mode, animation state. Benchmarks and the allocation test start here. | A multi-window example works with the mouse, sleeps when untouched, and allocates nothing in a steady frame. |
+| 5 | Window core | `Context` and the frame lifecycle, the input queue, windows, child windows, scrolling, layout and item submission, IDs, hover and active logic, basic widgets, style scopes, settings, idle mode, animation state. Benchmarks and the allocation test start here. | Done. |
 | 6 | Text II | Text stage 3: shaping and its cache, fallback, variable fonts, synthesized styles. | Mixed-script text renders correctly with the system fonts. |
 | 7 | Widgets | Everything in `imgui_widgets.cpp`, popups, tooltips, menus, keyboard navigation, drag and drop, multi-select, the clipper and text filter. | The matching demo sections work. |
 | 8 | Tables | `tables`. | The tables demo works. |
@@ -179,9 +179,11 @@ There is no comparison against C++ output. ur-gui is tested on its own terms.
 
 - **Unit tests** for self-contained code: math, hashing, the atlas packer, the
   text-edit state machine, the triangulator.
-- **Headless UI tests.** A test creates a `Context`, feeds scripted input, runs
-  frames and asserts on what happened: which item is hovered, where a window
-  ended up, what a slider's value became. No window or GPU is involved.
+- **Headless UI tests.** A test creates a `ur_gui_test::Harness`, moves the mouse,
+  runs frames and asserts on what happened: which item is hovered, where a window
+  ended up, what a slider's value became. No window or GPU is involved, and time only
+  passes with frames. The demo is also used at random for thousands of frames, with
+  debug assertions on.
 - **Golden images.** A software renderer in `crates/ur-gui-test` draws
   `DrawData` exactly as [rendering.md](rendering.md) specifies. Draw
   primitives, glyphs and whole UI scenes are compared against stored images, at

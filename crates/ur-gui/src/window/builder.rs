@@ -1,0 +1,484 @@
+use super::{ChildFlags, Cond, WindowFlags};
+use crate::Ui;
+use crate::draw::Painter;
+use crate::id::Id;
+use crate::item::ItemStatus;
+use crate::math::{Rect, Vec2, vec2};
+use crate::style::{Col, StyleVar};
+
+/// What a window was asked to be like in this frame.
+///
+/// Ported from `ImGuiNextWindowData`.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct WindowRequest<'a> {
+    /// Along with the point of the window that is put there, from (0, 0) to (1, 1).
+    pub pos: Option<(Vec2, Cond, Vec2)>,
+    /// 0 fits the content.
+    pub size: Option<(Vec2, Cond)>,
+    /// The smallest and the largest size.
+    pub limits: Option<Rect>,
+    pub constrain: Option<&'a dyn Fn(Vec2) -> Vec2>,
+    pub content_size: Vec2,
+    pub collapsed: Option<(bool, Cond)>,
+    pub focus: bool,
+    pub background_alpha: Option<f32>,
+    pub scroll: [Option<f32>; 2],
+    /// The ID of the item in the parent, for child windows.
+    pub child: Option<(Id, ChildFlags)>,
+}
+
+/// A window about to be shown. See [`Ui::window`].
+#[must_use = "a window is not shown until `show` is called"]
+pub struct Window<'u, 'a> {
+    ui: &'u mut Ui,
+    name: &'a str,
+    open: Option<&'a mut bool>,
+    flags: WindowFlags,
+    request: WindowRequest<'a>,
+}
+
+impl std::fmt::Debug for Window<'_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Window")
+            .field("name", &self.name)
+            .field("open", &self.open)
+            .field("flags", &self.flags)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Ui {
+    /// A window. The name is its title and identifies it: showing another one with the same
+    /// name adds to the first. To change the title, put something that stays the same after
+    /// `###`.
+    ///
+    /// ```
+    /// # let mut ctx = ur_gui::Context::new();
+    /// # let mut show_settings = true;
+    /// # let mut fullscreen = false;
+    /// # ctx.frame(|ui| {
+    /// ui.window("Settings")
+    ///     .default_size([400.0, 300.0])
+    ///     .open(&mut show_settings)
+    ///     .show(|ui| {
+    ///         ui.checkbox("Fullscreen", &mut fullscreen);
+    ///     });
+    /// # });
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// When it is shown, if the name is empty.
+    pub fn window<'a>(&mut self, name: &'a str) -> Window<'_, 'a> {
+        Window {
+            ui: self,
+            name,
+            open: None,
+            flags: WindowFlags::empty(),
+            request: WindowRequest::default(),
+        }
+    }
+
+    /// A part of the window with its own scrolling and clipping. It is laid out like any other
+    /// item, and takes all of the space that is left unless given a [`size`](Child::size).
+    ///
+    /// ```
+    /// # fn example(ui: &mut ur_gui::Ui) {
+    /// ui.child("log").size([0.0, 200.0]).border().show(|ui| {
+    ///     for i in 0..100 {
+    ///         ui.text_fmt(format_args!("Line {i}"));
+    ///     }
+    /// });
+    /// # }
+    /// ```
+    pub fn child<'a>(&mut self, name: &'a str) -> Child<'_, 'a> {
+        Child {
+            ui: self,
+            name,
+            size: Vec2::ZERO,
+            flags: ChildFlags::empty(),
+            window_flags: WindowFlags::empty(),
+            request: WindowRequest::default(),
+        }
+    }
+}
+
+/// Methods that [`Window`] and [`Child`] have in common.
+macro_rules! common_options {
+    ($flags:ident) => {
+        /// Never smaller than `min` or larger than `max`. Use `f32::INFINITY` for no limit.
+        pub fn size_limits(mut self, min: impl Into<Vec2>, max: impl Into<Vec2>) -> Self {
+            self.request.limits = Some(Rect::new(min, max));
+            self
+        }
+
+        /// Adjusts each size that the window is about to get, for example to a fixed aspect
+        /// ratio.
+        pub fn constrain_size(mut self, constrain: &'a dyn Fn(Vec2) -> Vec2) -> Self {
+            self.request.constrain = Some(constrain);
+            self
+        }
+
+        /// The size of the content, instead of finding out from the items. 0 finds out, for
+        /// each axis.
+        pub fn content_size(mut self, size: impl Into<Vec2>) -> Self {
+            self.request.content_size = size.into();
+            self
+        }
+
+        /// Scrolls horizontally to this position.
+        pub fn scroll_x(mut self, x: f32) -> Self {
+            self.request.scroll[0] = Some(x);
+            self
+        }
+
+        /// Scrolls vertically to this position.
+        pub fn scroll_y(mut self, y: f32) -> Self {
+            self.request.scroll[1] = Some(y);
+            self
+        }
+
+        /// Allow scrolling horizontally. Without this, content that is too wide is cut off.
+        pub fn horizontal_scrollbar(mut self) -> Self {
+            self.$flags |= WindowFlags::HORIZONTAL_SCROLLBAR;
+            self
+        }
+
+        /// How opaque the background is, instead of what the style says.
+        pub fn background_alpha(mut self, alpha: f32) -> Self {
+            self.request.background_alpha = Some(alpha);
+            self
+        }
+    };
+}
+
+impl<'a> Window<'_, 'a> {
+    common_options!(flags);
+
+    /// Where the window is when it is shown for the first time. After that it is where the user
+    /// has moved it, and the settings remember that.
+    pub fn default_pos(self, pos: impl Into<Vec2>) -> Self {
+        self.pos_when(Cond::FirstUseEver, pos)
+    }
+
+    /// Where the window is. The user cannot move it.
+    pub fn pos(self, pos: impl Into<Vec2>) -> Self {
+        self.pos_when(Cond::Always, pos)
+    }
+
+    /// Moves the window under a certain condition.
+    pub fn pos_when(mut self, when: Cond, pos: impl Into<Vec2>) -> Self {
+        let pivot = self.request.pos.map_or(Vec2::ZERO, |(_, _, pivot)| pivot);
+        self.request.pos = Some((pos.into(), when, pivot));
+        self
+    }
+
+    /// Which point of the window the position is about: (0, 0) is the upper left corner,
+    /// (0.5, 0.5) the center, (1, 1) the lower right corner.
+    ///
+    /// ```
+    /// # let mut ctx = ur_gui::Context::new();
+    /// # ctx.frame(|ui| {
+    /// let center = ui.display_size() * 0.5;
+    /// ui.window("Hello").default_pos(center).pivot([0.5, 0.5]).show(|ui| ui.text("Hello!"));
+    /// # });
+    /// ```
+    pub fn pivot(mut self, pivot: impl Into<Vec2>) -> Self {
+        let pivot = pivot.into();
+        let (pos, when, _) = self
+            .request
+            .pos
+            .unwrap_or((Vec2::ZERO, Cond::Always, pivot));
+        self.request.pos = Some((pos, when, pivot));
+        self
+    }
+
+    /// How large the window is when it is shown for the first time. After that it is as large
+    /// as the user has made it, and the settings remember that. 0 fits the content, for each
+    /// axis, which is also what happens without this.
+    pub fn default_size(self, size: impl Into<Vec2>) -> Self {
+        self.size_when(Cond::FirstUseEver, size)
+    }
+
+    /// How large the window is. The user cannot change it.
+    pub fn size(self, size: impl Into<Vec2>) -> Self {
+        self.size_when(Cond::Always, size)
+    }
+
+    /// Resizes the window under a certain condition.
+    pub fn size_when(mut self, when: Cond, size: impl Into<Vec2>) -> Self {
+        self.request.size = Some((size.into(), when));
+        self
+    }
+
+    /// Whether only the title bar is shown when the window is shown for the first time.
+    pub fn default_collapsed(self, collapsed: bool) -> Self {
+        self.collapsed_when(Cond::FirstUseEver, collapsed)
+    }
+
+    /// Collapses or expands the window under a certain condition.
+    pub fn collapsed_when(mut self, when: Cond, collapsed: bool) -> Self {
+        self.request.collapsed = Some((collapsed, when));
+        self
+    }
+
+    /// Adds a button to the title bar that sets `open` to false. While that is false, the
+    /// window is not shown.
+    pub fn open(mut self, open: &'a mut bool) -> Self {
+        self.open = Some(open);
+        self
+    }
+
+    /// Gives the window the focus and brings it to the front.
+    pub fn focus(mut self) -> Self {
+        self.request.focus = true;
+        self
+    }
+
+    /// Adds flags to those that are set.
+    pub fn flags(mut self, flags: WindowFlags) -> Self {
+        self.flags |= flags;
+        self
+    }
+
+    fn flag_unless(mut self, enabled: bool, flag: WindowFlags) -> Self {
+        self.flags.set(flag, !enabled);
+        self
+    }
+
+    pub fn title_bar(self, show: bool) -> Self {
+        self.flag_unless(show, WindowFlags::NO_TITLE_BAR)
+    }
+
+    /// Whether the user can change the size.
+    pub fn resizable(self, enabled: bool) -> Self {
+        self.flag_unless(enabled, WindowFlags::NO_RESIZE)
+    }
+
+    /// Whether the user can move the window.
+    pub fn movable(self, enabled: bool) -> Self {
+        self.flag_unless(enabled, WindowFlags::NO_MOVE)
+    }
+
+    /// Whether the user can collapse the window to its title bar.
+    pub fn collapsible(self, enabled: bool) -> Self {
+        self.flag_unless(enabled, WindowFlags::NO_COLLAPSE)
+    }
+
+    /// Keep the window as large as its content.
+    pub fn auto_resize(self) -> Self {
+        self.flags(WindowFlags::ALWAYS_AUTO_RESIZE)
+    }
+
+    /// Shows the window with what `content` adds to it. Returns the result of `content`, or
+    /// `None` if it was not called, because the window is closed or collapsed.
+    pub fn show<R>(self, content: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+        let Self {
+            ui,
+            name,
+            open,
+            flags,
+            request,
+        } = self;
+        if open.as_deref() == Some(&false) {
+            return None;
+        }
+        let visible = ui.begin_window(name, open, flags, &request);
+        let result = visible.then(|| content(ui));
+        ui.end_window();
+        result
+    }
+}
+
+/// A child window about to be shown. See [`Ui::child`].
+#[must_use = "a child window is not shown until `show` is called"]
+pub struct Child<'u, 'a> {
+    ui: &'u mut Ui,
+    name: &'a str,
+    size: Vec2,
+    flags: ChildFlags,
+    window_flags: WindowFlags,
+    request: WindowRequest<'a>,
+}
+
+impl std::fmt::Debug for Child<'_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Child")
+            .field("name", &self.name)
+            .field("size", &self.size)
+            .field("flags", &self.flags)
+            .field("window_flags", &self.window_flags)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> Child<'_, 'a> {
+    common_options!(window_flags);
+
+    /// The size. For each axis, 0 takes the space that is left, and a negative value leaves
+    /// that much of it. On an axis that the user can [resize](ChildFlags::RESIZE_X), this is
+    /// only where it starts.
+    pub fn size(mut self, size: impl Into<Vec2>) -> Self {
+        self.size = size.into();
+        self
+    }
+
+    /// Draws a border, and keeps the content away from it.
+    pub fn border(self) -> Self {
+        self.flags(ChildFlags::BORDER)
+    }
+
+    /// As high as the content.
+    pub fn auto_height(self) -> Self {
+        self.flags(ChildFlags::AUTO_RESIZE_Y)
+    }
+
+    /// Adds flags to those that are set.
+    pub fn flags(mut self, flags: ChildFlags) -> Self {
+        self.flags |= flags;
+        self
+    }
+
+    /// Adds flags that child windows have in common with other windows.
+    pub fn window_flags(mut self, flags: WindowFlags) -> Self {
+        self.window_flags |= flags;
+        self
+    }
+
+    /// Shows the child window with what `content` adds to it. Returns the result of `content`,
+    /// or `None` if it was not called, because the child window cannot be seen.
+    ///
+    /// Ported from `BeginChildEx` and `EndChild`.
+    pub fn show<R>(self, content: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+        let Self {
+            ui,
+            name,
+            size,
+            mut flags,
+            mut window_flags,
+            mut request,
+        } = self;
+        let id = ui.id(name);
+        let parent = ui.current_window();
+
+        // What fits the content cannot be resized.
+        flags.set(
+            ChildFlags::RESIZE_X,
+            flags.contains(ChildFlags::RESIZE_X) && !flags.contains(ChildFlags::AUTO_RESIZE_X),
+        );
+        flags.set(
+            ChildFlags::RESIZE_Y,
+            flags.contains(ChildFlags::RESIZE_Y) && !flags.contains(ChildFlags::AUTO_RESIZE_Y),
+        );
+        window_flags |= WindowFlags::NO_TITLE_BAR | WindowFlags::NO_COLLAPSE;
+        window_flags |= ui.windows[parent].flags & WindowFlags::NO_MOVE;
+        let auto = ChildFlags::AUTO_RESIZE_X | ChildFlags::AUTO_RESIZE_Y;
+        window_flags.set(
+            WindowFlags::ALWAYS_AUTO_RESIZE,
+            flags.intersects(auto | ChildFlags::ALWAYS_AUTO_RESIZE),
+        );
+        if !flags.intersects(ChildFlags::RESIZE_X | ChildFlags::RESIZE_Y) {
+            window_flags |= WindowFlags::NO_RESIZE | WindowFlags::NO_SAVED_SETTINGS;
+        }
+
+        let framed = flags.contains(ChildFlags::FRAME_STYLE);
+        if framed {
+            flags |= ChildFlags::BORDER | ChildFlags::ALWAYS_USE_WINDOW_PADDING;
+        }
+
+        let available = ui.available_size();
+        let default = vec2(
+            if flags.contains(ChildFlags::AUTO_RESIZE_X) {
+                0.0
+            } else {
+                available.x
+            },
+            if flags.contains(ChildFlags::AUTO_RESIZE_Y) {
+                0.0
+            } else {
+                available.y
+            },
+        );
+        request.size = Some((ui.resolve_size(size, default), Cond::Always));
+        request.child = Some((id, flags));
+
+        let begin = |ui: &mut Ui| {
+            let border = if flags.contains(ChildFlags::BORDER) {
+                ui.style.child_border_size
+            } else {
+                0.0
+            };
+            ui.with_style(StyleVar::ChildBorderSize(border), |ui| {
+                ui.begin_window(name, None, window_flags, &request)
+            })
+        };
+        // Only for the window itself, not for what is inside.
+        let visible = if framed {
+            let style = &ui.style;
+            let color = style.colors[Col::FrameBg];
+            let vars = [
+                StyleVar::ChildRounding(style.frame_rounding),
+                StyleVar::ChildBorderSize(style.frame_border_size),
+                StyleVar::WindowPadding(style.frame_padding),
+            ];
+            ui.with_color(Col::ChildBg, color, |ui| ui.with_styles(&vars, begin))
+        } else {
+            begin(ui)
+        };
+
+        let result = visible.then(|| content(ui));
+
+        let child = ui.current_window();
+        let (size, is_first) = {
+            let window = &ui.windows[child];
+            (window.size, window.begin_count == 1)
+        };
+        ui.end_window();
+        if is_first {
+            let rect = Rect::from_min_size(ui.cursor_pos(), size);
+            ui.item_size(size, None);
+            ui.item_add(rect, Some(id));
+            if ui.windows.hovered == Some(child) {
+                ui.items.last.status |= ItemStatus::HOVERED_WINDOW;
+            }
+            ui.windows[child].child_status = ui.items.last.status;
+        } else {
+            // More was added to a child window that is already in the layout.
+            let window = &ui.windows[child];
+            ui.items.last.id = Some(window.child_id);
+            ui.items.last.rect = window.rect();
+            ui.items.last.status = window.child_status;
+        }
+        result
+    }
+}
+
+impl Ui {
+    /// For drawing into the current window, behind items that are submitted later.
+    ///
+    /// ```
+    /// # use ur_gui::Ui;
+    /// # use ur_gui::math::{Color, Rect, vec2};
+    /// # fn example(ui: &mut Ui) {
+    /// let rect = Rect::from_min_size(ui.cursor_pos(), [100.0, 40.0]);
+    /// ui.draw_list().rect(rect).rounding(6.0).fill(Color::hex(0x4296FA));
+    /// ui.dummy(rect.size());
+    /// # }
+    /// ```
+    pub fn draw_list(&mut self) -> Painter<'_> {
+        let current = self.current_window();
+        let window = &mut self.windows[current];
+        window.write_accessed = true;
+        Painter::new(&mut window.draw_list, &mut self.shared)
+    }
+
+    /// For drawing behind all windows.
+    pub fn background_draw_list(&mut self) -> Painter<'_> {
+        Painter::new(&mut self.background, &mut self.shared)
+    }
+
+    /// For drawing in front of all windows.
+    pub fn foreground_draw_list(&mut self) -> Painter<'_> {
+        Painter::new(&mut self.foreground, &mut self.shared)
+    }
+}

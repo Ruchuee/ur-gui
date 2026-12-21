@@ -63,6 +63,30 @@ pub(crate) struct Layout {
     width: F26Dot6,
     metrics: LineMetrics,
     density: f32,
+    /// What this is the layout of, if it has all lines.
+    made_for: Option<LayoutKey>,
+    /// The text that goes with `made_for`.
+    text: String,
+}
+
+/// All of a [`TextRequest`] apart from the text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LayoutKey {
+    font: FontId,
+    size: f32,
+    density: f32,
+    wrap_width: Option<f32>,
+}
+
+impl LayoutKey {
+    fn new(request: &TextRequest<'_>) -> Self {
+        Self {
+            font: request.font,
+            size: request.size,
+            density: request.density,
+            wrap_width: request.wrap_width,
+        }
+    }
 }
 
 impl Layout {
@@ -70,6 +94,16 @@ impl Layout {
     pub fn size(&self) -> Vec2 {
         let height = self.line_count as i32 * self.metrics.height;
         vec2(self.width.ceil() as f32, height as f32) / self.density
+    }
+
+    /// Whether this is the layout of a text, with all lines.
+    pub fn is_of(&self, request: &TextRequest<'_>) -> bool {
+        self.made_for == Some(LayoutKey::new(request)) && self.text == request.text
+    }
+
+    /// Makes the next text get a new layout, even if it is the same one.
+    pub fn forget(&mut self) {
+        self.made_for = None;
     }
 
     fn add_line(&mut self, glyphs: Range<usize>, visible: &Range<usize>) {
@@ -87,13 +121,18 @@ impl Layout {
 
 impl Fonts {
     /// Lays out the lines in `visible`. The others are only counted, and none after them are
-    /// looked at.
+    /// looked at. If `out` already is the layout of this text, it stays as it is, with all
+    /// lines.
     pub(crate) fn layout(
         &mut self,
         request: &TextRequest<'_>,
         visible: Range<usize>,
         out: &mut Layout,
     ) {
+        if out.is_of(request) {
+            return;
+        }
+        out.made_for = None;
         let size = self.physical_size(request.font, request.size, request.density);
         out.glyphs.clear();
         out.lines.clear();
@@ -128,6 +167,31 @@ impl Fonts {
             }
             start += paragraph.len() + 1;
         }
+        if visible == (0..usize::MAX) {
+            out.made_for = Some(LayoutKey::new(request));
+            out.text.clear();
+            out.text.push_str(request.text);
+        }
+    }
+
+    /// How much of the first line fits into a width: where it ends, in bytes, and how wide it is
+    /// in logical pixels.
+    pub(crate) fn fit(&mut self, request: &TextRequest<'_>, width: f32) -> (usize, f32) {
+        let mut layout = std::mem::take(&mut self.layout);
+        self.layout(request, 0..1, &mut layout);
+        let max = F26Dot6::from_f32(width * request.density);
+        let mut used = F26Dot6::ZERO;
+        let line = request.text.find('\n').unwrap_or(request.text.len());
+        let mut end = line;
+        for glyph in &layout.glyphs {
+            if used + glyph.advance > max {
+                end = glyph.cluster as usize;
+                break;
+            }
+            used += glyph.advance;
+        }
+        self.layout = layout;
+        (end, used.to_f32() / request.density)
     }
 
     /// Turns a line of text into glyphs: one for each character, until there is a real shaper.

@@ -1,0 +1,409 @@
+//! Background, border, title bar, scrollbars and resize grips.
+//!
+//! Ported from `RenderWindowDecorations` and `RenderWindowTitleBarContents` in `imgui.cpp`, and
+//! `Scrollbar` in `imgui_widgets.cpp`.
+
+use super::resize::{CORNERS, Grips};
+use super::{WindowFlags, WindowIdx, WindowRequest};
+use crate::Ui;
+use crate::draw::{Corners, Painter};
+use crate::input::{Modifiers, MouseButton};
+use crate::item::ItemFlags;
+use crate::math::{Dir, Rect, Vec2, vec2};
+use crate::style::Col;
+use crate::widgets::ButtonFlags;
+
+/// How the scrollbar is being used since the mouse button was pressed on it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct ScrollbarDrag {
+    /// Not 0: a page at a time in this direction.
+    page_direction: i32,
+    /// From the center of the grab to the mouse, relative to the length of the scrollbar.
+    offset: f32,
+}
+
+impl Ui {
+    fn painter_of(&mut self, idx: WindowIdx) -> Painter<'_> {
+        Painter::new(&mut self.windows[idx].draw_list, &mut self.shared)
+    }
+
+    pub(super) fn draw_window_decorations(
+        &mut self,
+        idx: WindowIdx,
+        gets_focus: bool,
+        grips: &Grips,
+        request: &WindowRequest<'_>,
+    ) {
+        // Drawing them as part of the parent saves a draw call. If child windows overlap that
+        // would be the wrong order.
+        let mut list = idx;
+        if let Some(parent) = self.windows[idx].parent {
+            let siblings = &self.windows[parent].layout.children;
+            let overlaps = siblings.last().is_some_and(|&previous| {
+                self.windows[previous]
+                    .rect()
+                    .overlaps(self.windows[idx].rect())
+            });
+            if !overlaps && !self.windows[parent].draw_list.is_empty() {
+                list = parent;
+            }
+        }
+
+        let window = &self.windows[idx];
+        let (flags, rounding, border) = (window.flags, window.rounding, window.border_size);
+        let rect = window.rect();
+        let title_bar = window.title_bar_rect();
+        let is_child = window.is_child;
+        let is_highlighted = gets_focus || self.windows.focused_root() == Some(window.root);
+        let border_color = self.color(Col::Border);
+
+        if window.collapsed {
+            let color = self.color(if is_highlighted {
+                Col::TitleBgActive
+            } else {
+                Col::TitleBgCollapsed
+            });
+            let mut p = self.painter_of(list);
+            p.rect(title_bar).rounding(rounding).fill(color);
+            if border > 0.0 {
+                p.rect(title_bar)
+                    .rounding(rounding)
+                    .stroke(border_color, border);
+            }
+            return;
+        }
+
+        if !flags.contains(WindowFlags::NO_BACKGROUND) {
+            let mut color = self.color(if is_child {
+                Col::ChildBg
+            } else {
+                Col::WindowBg
+            });
+            if let Some(alpha) = request.background_alpha {
+                color.a = alpha * self.style.alpha;
+            }
+            let below = Rect::new([rect.min.x, title_bar.max.y], rect.max);
+            let corners = if window_has_title(flags) {
+                Corners::BOTTOM
+            } else {
+                Corners::ALL
+            };
+            self.painter_of(list)
+                .rect(below)
+                .rounding(rounding)
+                .corners(corners)
+                .fill(color);
+        }
+        if window_has_title(flags) {
+            let color = self.color(if is_highlighted {
+                Col::TitleBgActive
+            } else {
+                Col::TitleBg
+            });
+            self.painter_of(list)
+                .rect(title_bar)
+                .rounding(rounding)
+                .corners(Corners::TOP)
+                .fill(color);
+        }
+
+        for axis in 0..2 {
+            if self.windows[idx].has_scrollbar[axis] {
+                self.scrollbar(idx, axis, list);
+            }
+        }
+
+        // After the input, so that they are in their new place.
+        let line_height = self.font.line_height;
+        let size = self
+            .grid
+            .floor1((line_height * 1.1).max(rounding + 1.0 + line_height * 0.2));
+        for (corner, color) in CORNERS.iter().zip(grips.0) {
+            let Some(color) = color else {
+                continue;
+            };
+            let rect = self.windows[idx].rect();
+            let pos = rect.min + rect.size() * corner.at;
+            let ends = [vec2(size, border), vec2(border, size)];
+            // Clockwise around the window.
+            let ends = if corner.at.x == 1.0 {
+                ends
+            } else {
+                [ends[1], ends[0]]
+            };
+            let mut p = self.painter_of(list);
+            let mut path = p.path();
+            for end in ends {
+                path.line_to(pos + corner.inward * end);
+            }
+            path.arc_to_fast(
+                pos + corner.inward * (rounding + border),
+                rounding,
+                corner.arc.0,
+                corner.arc.1,
+            );
+            path.fill(color);
+        }
+
+        let has_background = !flags.contains(WindowFlags::NO_BACKGROUND);
+        if border > 0.0 && has_background {
+            let rect = self.windows[idx].rect();
+            self.painter_of(list)
+                .rect(rect)
+                .rounding(rounding)
+                .stroke(border_color, border);
+        }
+        let frame_border = self.style.frame_border_size;
+        if frame_border > 0.0 && window_has_title(flags) {
+            let bar = self.windows[idx].title_bar_rect();
+            self.painter_of(list)
+                .line_h(
+                    bar.min.x + border,
+                    bar.max.x - border,
+                    bar.max.y - frame_border,
+                )
+                .stroke(border_color, frame_border);
+        }
+        self.draw_resize_border(idx);
+    }
+
+    /// Lets the user scroll, and draws the scrollbar.
+    fn scrollbar(&mut self, idx: WindowIdx, axis: usize, list: WindowIdx) {
+        let pick = |v: Vec2| if axis == 0 { v.x } else { v.y };
+        let window = &self.windows[idx];
+        let id = window.id.child(["#SCROLLX", "#SCROLLY"][axis]);
+        let (outer, inner, border) = (window.rect(), window.inner_rect, window.border_size);
+        let sizes = window.scrollbar_sizes;
+        let rect = if axis == 0 {
+            Rect::new(
+                [
+                    inner.min.x + border,
+                    (outer.max.y - border - sizes.y).max(outer.min.y + border),
+                ],
+                [inner.max.x - border, outer.max.y - border],
+            )
+        } else {
+            let top = if window.has_title_bar() { 0.0 } else { border };
+            Rect::new(
+                [
+                    (outer.max.x - border - sizes.x).max(outer.min.x),
+                    inner.min.y + top,
+                ],
+                [outer.max.x - border, inner.max.y - border],
+            )
+        };
+        let (width, height) = (rect.width(), rect.height());
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        // In a very small window, fade out to leave the space to the resize grip.
+        let alpha = if axis == 1 && height < width {
+            (height / (width * 2.0)).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+
+        let padding = self
+            .style
+            .scrollbar_padding
+            .min(self.grid.floor1(width.min(height) * 0.5));
+        let track = rect.expand(Vec2::splat(-padding));
+        let length = pick(track.size());
+        if length < self.grid.pixel() {
+            return;
+        }
+
+        // The grab is as long, in relation to the track, as what can be seen is to all of it.
+        // It never gets too small to be hit.
+        let window = &self.windows[idx];
+        let visible = pick(inner.size());
+        let content = pick(window.content_size + window.padding * 2.0);
+        let max = pick(window.scroll_max);
+        let all = content.max(visible).max(1.0);
+        let shortest = self.style.grab_min_size.min(length);
+        let grab = self
+            .grid
+            .floor1((length * visible / all).clamp(shortest, length));
+        let grab_ratio = grab / length;
+
+        // At the edge of the screen, the mouse can be thrown against it.
+        let mut target = rect;
+        let viewport = self.viewport_rect();
+        let root = self.windows[window.root].rect();
+        if axis == 1 && root.max.x == viewport.max.x && rect.max.x + border >= root.max.x {
+            target.max.x = root.max.x;
+        }
+        if axis == 0 && root.max.y == viewport.max.y && rect.max.y + border >= root.max.y {
+            target.max.y = root.max.y;
+        }
+
+        self.item_add(target, Some(id));
+        let button = self.button_behavior(target, id, ButtonFlags::KEEP_FOCUSED_ITEM);
+        let mut scroll = pick(self.windows[idx].scroll);
+        let grab_start = |scroll: f32| (scroll / max.max(1.0)).clamp(0.0, 1.0) * (1.0 - grab_ratio);
+        if button.held
+            && alpha >= 1.0
+            && grab_ratio < 1.0
+            && let Some(mouse) = self.input.mouse_pos()
+        {
+            let at = ((pick(mouse) - pick(track.min)) / length).clamp(0.0, 1.0);
+            let start = grab_start(scroll);
+            let direction = i32::from(at > start + grab_ratio) - i32::from(at < start);
+            if self.items.active_just_activated {
+                let shift = self.input.modifiers().contains(Modifiers::SHIFT);
+                let by_page = self.config.scrollbar_scrolls_by_page != shift;
+                self.windows.scrollbar = ScrollbarDrag {
+                    page_direction: if by_page { direction } else { 0 },
+                    // A click next to the grab puts it there. Otherwise it stays where it is
+                    // in relation to the mouse.
+                    offset: if direction == 0 {
+                        at - start - grab_ratio * 0.5
+                    } else {
+                        0.0
+                    },
+                };
+            }
+            let drag = self.windows.scrollbar;
+            if drag.page_direction == 0 {
+                let start = at - drag.offset - grab_ratio * 0.5;
+                scroll = (start / (1.0 - grab_ratio)).clamp(0.0, 1.0) * max;
+            } else if self.is_mouse_clicked_or_repeated(MouseButton::Left)
+                && direction == drag.page_direction
+            {
+                scroll = (scroll + drag.page_direction as f32 * visible).clamp(0.0, max);
+            }
+            scroll = self.grid.round1(scroll);
+            let window = &mut self.windows[idx];
+            window.stop_glide(axis);
+            match axis {
+                0 => window.scroll.x = scroll,
+                _ => window.scroll.y = scroll,
+            }
+        }
+
+        let background = self.color(Col::ScrollbarBg);
+        let color = self
+            .color(if button.held {
+                Col::ScrollbarGrabActive
+            } else if button.hovered {
+                Col::ScrollbarGrabHovered
+            } else {
+                Col::ScrollbarGrab
+            })
+            .multiply_alpha(alpha);
+        let corners = Corners::shared_with(rect, outer, border);
+        let rounding = self.windows[idx].rounding;
+        let start = self.grid.round1(grab_start(scroll) * length);
+        let grab_rect = if axis == 0 {
+            Rect::from_min_size([track.min.x + start, track.min.y], [grab, track.height()])
+        } else {
+            Rect::from_min_size([track.min.x, track.min.y + start], [track.width(), grab])
+        };
+        let grab_rounding = self.style.scrollbar_rounding;
+        let mut p = self.painter_of(list);
+        p.rect(rect)
+            .rounding(rounding)
+            .corners(corners)
+            .fill(background);
+        p.rect(grab_rect).rounding(grab_rounding).fill(color);
+    }
+
+    /// The title and the buttons next to it.
+    pub(super) fn draw_title_bar(&mut self, idx: WindowIdx, name: &str, open: Option<&mut bool>) {
+        let window = &self.windows[idx];
+        let flags = window.flags;
+        let bar = window.title_bar_rect();
+        let bar = Rect::new(
+            bar.min + vec2(window.border_size, 0.0),
+            bar.max - vec2(window.border_size, 0.0),
+        );
+        let id = window.id;
+        let style = &self.style;
+        let (padding, inner_spacing) = (style.frame_padding, style.item_inner_spacing.x);
+        let align = style.window_title_align;
+        let button_size = self.font.line_height;
+        let collapse_side = style
+            .window_menu_button_position
+            .filter(|_| !flags.contains(WindowFlags::NO_COLLAPSE));
+
+        // From the outside in.
+        let mut left = bar.min.x + padding.x;
+        let mut right = bar.max.x - padding.x;
+        let top = bar.min.y + padding.y;
+        let step = button_size + inner_spacing;
+        let close_pos = open.is_some().then(|| {
+            right -= step;
+            vec2(right + inner_spacing, top)
+        });
+        let collapse_pos = collapse_side.map(|side| {
+            if side == Dir::Right {
+                right -= step;
+                vec2(right + inner_spacing, top)
+            } else {
+                left += step;
+                vec2(left - step, top)
+            }
+        });
+
+        // What is in the title bar can be used even if the content is not to react.
+        let item_flags = self.items.flags;
+        self.items.flags = ItemFlags::empty();
+        if let Some(pos) = collapse_pos
+            && self.collapse_button(idx, id.child("#COLLAPSE"), pos)
+        {
+            // Not before the next frame, since most of this one is done.
+            self.windows[idx].wants_collapse_toggle = true;
+        }
+        if let Some(pos) = close_pos {
+            self.items.flags = ItemFlags::NO_FOCUS;
+            if self.close_button(id.child("#CLOSE"), pos)
+                && let Some(open) = open
+            {
+                *open = false;
+            }
+        }
+        self.items.flags = item_flags;
+
+        if collapse_side.is_some_and(|side| side != Dir::Right) {
+            left += inner_spacing;
+        }
+        if close_pos.is_some() || collapse_side == Some(Dir::Right) {
+            right -= inner_spacing;
+        }
+        let title = crate::id::visible_label(name);
+        let marker_size = if flags.contains(WindowFlags::UNSAVED_DOCUMENT) {
+            button_size * 0.8
+        } else {
+            0.0
+        };
+        let text_size = self.text_size(title);
+        // A centered title should be in the center of the window, and not only of what the
+        // buttons leave.
+        if align.x > 0.0 && align.x < 1.0 {
+            let centered = 1.0 - (align.x - 0.5).abs() * 2.0;
+            let free = right - left - text_size.x - marker_size;
+            let (pad_left, pad_right) = (left - bar.min.x, bar.max.x - right);
+            let pad = pad_left
+                .max(pad_right)
+                .min(bar.width() - pad_left - pad_right - text_size.x - marker_size)
+                * centered;
+            if free > 0.0 {
+                left = bar.min.x + pad_left.max(pad);
+                right = bar.max.x - pad_right.max(pad);
+            }
+        }
+        let area = Rect::new([left, bar.min.y], [right - marker_size, bar.max.y]);
+        let free = (area.size() - text_size).max(Vec2::ZERO);
+        let pos = self.grid.round(area.min + free * align);
+        let shown = self.draw_text_ellipsis(pos, area.max.x, title, text_size);
+        if marker_size > 0.0 {
+            let color = self.color(Col::UnsavedMarker);
+            let center = vec2(pos.x + shown + marker_size * 0.5, bar.center().y);
+            self.draw_list().bullet(center, button_size, color);
+        }
+    }
+}
+
+fn window_has_title(flags: WindowFlags) -> bool {
+    !flags.contains(WindowFlags::NO_TITLE_BAR)
+}

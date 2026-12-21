@@ -87,7 +87,12 @@ fn hashed_part(label: &str) -> &str {
     rest
 }
 
+#[inline]
 fn find_marker(bytes: &[u8], marker: &[u8]) -> Option<usize> {
+    // Nearly all labels are done here, and this is much faster than looking for all of it.
+    if !bytes.contains(&b'#') {
+        return None;
+    }
     bytes
         .windows(marker.len())
         .position(|window| window == marker)

@@ -16,7 +16,7 @@ use ur_gui_ash::{RenderTarget, Renderer, RendererOptions};
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::Window;
 
-use crate::{Graphics, Next};
+use super::{Graphics, Next};
 
 const FRAMES_IN_FLIGHT: usize = 2;
 

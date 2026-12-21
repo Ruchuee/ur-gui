@@ -12,7 +12,7 @@ pub mod presets;
 use std::ops::{Index, IndexMut};
 
 use crate::draw::{DrawFlags, DrawShared};
-use crate::math::{Color, Dir, Vec2, vec2};
+use crate::math::{Color, Dir, PixelGrid, Vec2, vec2};
 
 macro_rules! colors {
     ($($(#[$doc:meta])* $name:ident,)*) => {
@@ -435,6 +435,29 @@ impl Style {
         }
     }
 
+    /// Rounds everything that is measured in pixels to whole physical ones, so that edges are
+    /// sharp at any scale.
+    pub(crate) fn snap(&mut self, grid: PixelGrid) {
+        macro_rules! snap {
+            ($($field:ident)*) => {
+                $(self.$field = self.$field.snap(grid);)*
+            };
+        }
+        snap! {
+            window_padding window_rounding window_border_size window_border_hover_padding
+            window_min_size child_rounding child_border_size popup_rounding popup_border_size
+            frame_padding frame_rounding frame_border_size item_spacing item_inner_spacing
+            cell_padding touch_extra_padding indent_spacing scrollbar_size scrollbar_rounding
+            scrollbar_padding grab_min_size grab_rounding image_rounding image_border_size
+            tab_rounding tab_border_size tab_bar_border_size tab_bar_overline_size
+            tree_lines_size tree_lines_rounding menu_item_rounding selectable_rounding
+            drag_drop_target_border_size drag_drop_target_padding color_marker_size
+            input_text_cursor_size separator_size separator_text_border_size
+            separator_text_padding display_window_padding display_safe_area_padding
+            docking_separator_size
+        }
+    }
+
     /// Hands the drawing code the settings it takes from the style. They apply to draw lists
     /// from their next [`reset`](crate::draw::DrawList::reset) on.
     pub fn configure(&self, shared: &mut DrawShared) {
@@ -451,8 +474,26 @@ impl Style {
     }
 }
 
+/// A length or a pair of them.
+trait Length {
+    fn snap(self, grid: PixelGrid) -> Self;
+}
+
+impl Length for f32 {
+    fn snap(self, grid: PixelGrid) -> Self {
+        grid.length(self)
+    }
+}
+
+impl Length for Vec2 {
+    fn snap(self, grid: PixelGrid) -> Self {
+        vec2(grid.length(self.x), grid.length(self.y))
+    }
+}
+
+/// `px` marks what is measured in pixels.
 macro_rules! style_vars {
-    ($($name:ident($ty:ty) => $field:ident,)*) => {
+    ($($name:ident($ty:ty) => $field:ident $($px:ident)?,)*) => {
         /// A [`Style`] field that UI code may change for a scope, with its new value.
         ///
         /// Fields that only make sense for the whole UI are missing here; set them on the
@@ -472,55 +513,66 @@ macro_rules! style_vars {
                 }
             }
         }
+
+        impl StyleVar {
+            /// See [`Style::snap`].
+            pub(crate) fn snapped(self, grid: PixelGrid) -> Self {
+                match self {
+                    $(Self::$name(value) => Self::$name(style_vars!(@snap value grid $($px)?)),)*
+                }
+            }
+        }
     };
+    (@snap $value:ident $grid:ident px) => { $value.snap($grid) };
+    (@snap $value:ident $grid:ident) => { $value };
 }
 
 style_vars! {
     Alpha(f32) => alpha,
     DisabledAlpha(f32) => disabled_alpha,
-    WindowPadding(Vec2) => window_padding,
-    WindowRounding(f32) => window_rounding,
-    WindowBorderSize(f32) => window_border_size,
-    WindowMinSize(Vec2) => window_min_size,
+    WindowPadding(Vec2) => window_padding px,
+    WindowRounding(f32) => window_rounding px,
+    WindowBorderSize(f32) => window_border_size px,
+    WindowMinSize(Vec2) => window_min_size px,
     WindowTitleAlign(Vec2) => window_title_align,
-    ChildRounding(f32) => child_rounding,
-    ChildBorderSize(f32) => child_border_size,
-    PopupRounding(f32) => popup_rounding,
-    PopupBorderSize(f32) => popup_border_size,
-    FramePadding(Vec2) => frame_padding,
-    FrameRounding(f32) => frame_rounding,
-    FrameBorderSize(f32) => frame_border_size,
-    ItemSpacing(Vec2) => item_spacing,
-    ItemInnerSpacing(Vec2) => item_inner_spacing,
-    IndentSpacing(f32) => indent_spacing,
-    CellPadding(Vec2) => cell_padding,
-    ScrollbarSize(f32) => scrollbar_size,
-    ScrollbarRounding(f32) => scrollbar_rounding,
-    ScrollbarPadding(f32) => scrollbar_padding,
-    GrabMinSize(f32) => grab_min_size,
-    GrabRounding(f32) => grab_rounding,
-    ImageRounding(f32) => image_rounding,
-    ImageBorderSize(f32) => image_border_size,
-    TabRounding(f32) => tab_rounding,
-    TabBorderSize(f32) => tab_border_size,
+    ChildRounding(f32) => child_rounding px,
+    ChildBorderSize(f32) => child_border_size px,
+    PopupRounding(f32) => popup_rounding px,
+    PopupBorderSize(f32) => popup_border_size px,
+    FramePadding(Vec2) => frame_padding px,
+    FrameRounding(f32) => frame_rounding px,
+    FrameBorderSize(f32) => frame_border_size px,
+    ItemSpacing(Vec2) => item_spacing px,
+    ItemInnerSpacing(Vec2) => item_inner_spacing px,
+    IndentSpacing(f32) => indent_spacing px,
+    CellPadding(Vec2) => cell_padding px,
+    ScrollbarSize(f32) => scrollbar_size px,
+    ScrollbarRounding(f32) => scrollbar_rounding px,
+    ScrollbarPadding(f32) => scrollbar_padding px,
+    GrabMinSize(f32) => grab_min_size px,
+    GrabRounding(f32) => grab_rounding px,
+    ImageRounding(f32) => image_rounding px,
+    ImageBorderSize(f32) => image_border_size px,
+    TabRounding(f32) => tab_rounding px,
+    TabBorderSize(f32) => tab_border_size px,
     TabMinWidthBase(f32) => tab_min_width_base,
     TabMinWidthShrink(f32) => tab_min_width_shrink,
-    TabBarBorderSize(f32) => tab_bar_border_size,
-    TabBarOverlineSize(f32) => tab_bar_overline_size,
+    TabBarBorderSize(f32) => tab_bar_border_size px,
+    TabBarOverlineSize(f32) => tab_bar_overline_size px,
     TableAngledHeadersAngle(f32) => table_angled_headers_angle,
     TableAngledHeadersTextAlign(Vec2) => table_angled_headers_text_align,
-    TreeLinesSize(f32) => tree_lines_size,
-    TreeLinesRounding(f32) => tree_lines_rounding,
-    MenuItemRounding(f32) => menu_item_rounding,
-    SelectableRounding(f32) => selectable_rounding,
+    TreeLinesSize(f32) => tree_lines_size px,
+    TreeLinesRounding(f32) => tree_lines_rounding px,
+    MenuItemRounding(f32) => menu_item_rounding px,
+    SelectableRounding(f32) => selectable_rounding px,
     DragDropTargetRounding(f32) => drag_drop_target_rounding,
     ButtonTextAlign(Vec2) => button_text_align,
     SelectableTextAlign(Vec2) => selectable_text_align,
-    SeparatorSize(f32) => separator_size,
-    SeparatorTextBorderSize(f32) => separator_text_border_size,
+    SeparatorSize(f32) => separator_size px,
+    SeparatorTextBorderSize(f32) => separator_text_border_size px,
     SeparatorTextAlign(Vec2) => separator_text_align,
-    SeparatorTextPadding(Vec2) => separator_text_padding,
-    DockingSeparatorSize(f32) => docking_separator_size,
+    SeparatorTextPadding(Vec2) => separator_text_padding px,
+    DockingSeparatorSize(f32) => docking_separator_size px,
 }
 
 #[cfg(test)]

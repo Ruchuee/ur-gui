@@ -1,21 +1,53 @@
 //! winit platform backend for ur-gui. See `docs/backends.md` for the contract it implements.
 //!
 //! A [`Platform`] goes with one window of the application, which owns the window and the
-//! event loop. It translates [`WindowEvent`]s into [`Event`]s and knows the size and the
-//! scale factor to draw with. Clipboard, cursors, IME position and additional windows follow
-//! once the core asks for them.
+//! event loop. It translates [`WindowEvent`]s into [`Event`]s, tells the [`Context`] the size and
+//! the scale factor, sets the mouse cursor, and lets the event loop sleep for as long as nothing
+//! changes. Clipboard, IME position and additional windows follow once the core asks for them.
+//!
+//! ```no_run
+//! # use std::sync::Arc;
+//! # use ur_gui::Context;
+//! # use ur_gui_winit::Platform;
+//! # use winit::{event::WindowEvent, event_loop::ActiveEventLoop, window::Window};
+//! # struct App { window: Arc<Window>, platform: Platform, ctx: Context }
+//! # impl App {
+//! fn window_event(&mut self, event: WindowEvent) {
+//!     if self.platform.window_event(&event, &mut self.ctx) {
+//!         self.window.request_redraw();
+//!     }
+//!     if event == WindowEvent::RedrawRequested {
+//!         self.platform.begin_frame(&mut self.ctx);
+//!         let output = self.ctx.frame(|ui| ui.text("Hello"));
+//!         self.platform.end_frame(output, &self.window);
+//!         // Draw `output` with the renderer.
+//!     }
+//! }
+//!
+//! fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+//!     event_loop.set_control_flow(self.platform.control_flow(&self.window));
+//! }
+//! # }
+//! ```
+//!
+//! For [`RepaintHandle`](ur_gui::RepaintHandle)s to work, let them wake the event loop with
+//! `ctx.set_waker(move || window.request_redraw())`.
 
 #![forbid(unsafe_code)]
 
 mod keys;
 
+use std::time::{Duration, Instant};
+
 use ur_gui::input::{Event, Key, Modifiers, MouseButton, WheelDelta};
 use ur_gui::math::{Vec2, vec2};
+use ur_gui::{Context, FrameOutput, MouseCursor, Repaint};
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, Ime, KeyEvent, MouseScrollDelta, WindowEvent};
+use winit::event_loop::ControlFlow;
 use winit::keyboard::{ModifiersState, PhysicalKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
-use winit::window::Window;
+use winit::window::{CursorIcon, Window};
 
 /// Connects a winit window to ur-gui.
 #[derive(Clone, Debug)]
@@ -29,6 +61,9 @@ pub struct Platform {
     modifiers: Modifiers,
     /// The mouse has left the window while a button was held.
     left_window: bool,
+    cursor: MouseCursor,
+    /// When the next frame is needed without anything happening.
+    wake_at: Option<Instant>,
 }
 
 impl Platform {
@@ -44,6 +79,8 @@ impl Platform {
             held_buttons: 0,
             modifiers: Modifiers::empty(),
             left_window: false,
+            cursor: MouseCursor::Arrow,
+            wake_at: None,
         }
     }
 
@@ -64,9 +101,57 @@ impl Platform {
         self.scale
     }
 
+    /// Prepares for a frame in the window.
+    pub fn begin_frame(&self, ctx: &mut Context) {
+        ctx.set_display(self.size(), self.scale);
+    }
+
+    /// Does what a frame asks for: sets the mouse cursor, and requests another frame if there
+    /// has to be one right away.
+    pub fn end_frame(&mut self, output: &FrameOutput, window: &Window) {
+        if output.cursor != self.cursor {
+            self.cursor = output.cursor;
+            window.set_cursor_visible(output.cursor != MouseCursor::Hidden);
+            window.set_cursor(translate_cursor(output.cursor));
+        }
+        self.wake_at = wake_time(output.repaint, Instant::now());
+        if output.repaint == Repaint::Now {
+            window.request_redraw();
+        }
+    }
+
+    /// Requests a frame if the time has come for one, and returns how long the event loop may
+    /// sleep. Call it in
+    /// [`about_to_wait`](winit::application::ApplicationHandler::about_to_wait).
+    pub fn control_flow(&mut self, window: &Window) -> ControlFlow {
+        if self.wake_at.is_some_and(|time| time <= Instant::now()) {
+            self.wake_at = None;
+            window.request_redraw();
+        }
+        self.wake_at
+            .map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
+    }
+
+    /// Takes note of a window event and tells ur-gui what it needs to know. Call it with every
+    /// event of the window. Returns whether a frame is needed.
+    pub fn window_event(&mut self, event: &WindowEvent, ctx: &mut Context) -> bool {
+        let mut needs_frame = matches!(
+            event,
+            WindowEvent::Resized(_)
+                | WindowEvent::ScaleFactorChanged { .. }
+                | WindowEvent::Occluded(false)
+        );
+        self.translate(event, |event| {
+            ctx.push_event(event);
+            needs_frame = true;
+        });
+        needs_frame
+    }
+
     /// Takes note of a window event and passes on what it means for ur-gui, which may be
-    /// nothing or several events. Call it with every event of the window.
-    pub fn window_event(&mut self, event: &WindowEvent, mut push: impl FnMut(Event)) {
+    /// nothing or several events. For applications without a [`Context`]; others use
+    /// [`window_event`](Self::window_event).
+    pub fn translate(&mut self, event: &WindowEvent, mut push: impl FnMut(Event)) {
         match event {
             WindowEvent::Resized(size) => self.size = *size,
             // A new size follows if there is one.
@@ -196,6 +281,30 @@ fn push_text(text: &str, mut push: impl FnMut(Event)) {
     }
 }
 
+/// When to wake up for a frame, if nothing else does.
+fn wake_time(repaint: Repaint, now: Instant) -> Option<Instant> {
+    match repaint {
+        Repaint::After(delay) => now.checked_add(delay.max(Duration::from_millis(1))),
+        Repaint::Now | Repaint::Idle => None,
+    }
+}
+
+fn translate_cursor(cursor: MouseCursor) -> CursorIcon {
+    match cursor {
+        MouseCursor::TextInput => CursorIcon::Text,
+        MouseCursor::ResizeAll => CursorIcon::Move,
+        MouseCursor::ResizeVertical => CursorIcon::NsResize,
+        MouseCursor::ResizeHorizontal => CursorIcon::EwResize,
+        MouseCursor::ResizeNesw => CursorIcon::NeswResize,
+        MouseCursor::ResizeNwse => CursorIcon::NwseResize,
+        MouseCursor::Hand => CursorIcon::Pointer,
+        MouseCursor::Wait => CursorIcon::Wait,
+        MouseCursor::Progress => CursorIcon::Progress,
+        MouseCursor::NotAllowed => CursorIcon::NotAllowed,
+        _ => CursorIcon::Default,
+    }
+}
+
 fn translate_button(button: winit::event::MouseButton) -> Option<MouseButton> {
     Some(match button {
         winit::event::MouseButton::Left => MouseButton::Left,
@@ -232,7 +341,7 @@ mod tests {
 
     fn events(platform: &mut Platform, event: WindowEvent) -> Vec<Event> {
         let mut out = Vec::new();
-        platform.window_event(&event, |event| out.push(event));
+        platform.translate(&event, |event| out.push(event));
         out
     }
 
@@ -317,5 +426,35 @@ mod tests {
             [Event::Text("aä".into())]
         );
         assert_eq!(events(&mut platform, commit("\u{8}")), []);
+    }
+
+    #[test]
+    fn events_reach_the_context_and_call_for_a_frame() {
+        let mut platform = platform();
+        let mut ctx = Context::new();
+        platform.begin_frame(&mut ctx);
+        ctx.frame(|ui| assert_eq!(ui.display_size(), vec2(200.0, 100.0)));
+        assert!(platform.window_event(&button(ElementState::Pressed), &mut ctx));
+        assert!(!platform.window_event(&WindowEvent::CloseRequested, &mut ctx));
+        let resized = WindowEvent::Resized(PhysicalSize::new(600, 300));
+        assert!(platform.window_event(&resized, &mut ctx));
+        platform.begin_frame(&mut ctx);
+        ctx.frame(|ui| {
+            assert!(ui.input().is_mouse_clicked(MouseButton::Left));
+            assert_eq!(ui.display_size(), vec2(400.0, 200.0));
+        });
+    }
+
+    #[test]
+    fn the_event_loop_only_wakes_up_when_it_has_to() {
+        let now = Instant::now();
+        assert_eq!(wake_time(Repaint::Idle, now), None);
+        // The frame has already been requested.
+        assert_eq!(wake_time(Repaint::Now, now), None);
+        let delay = Duration::from_secs(3);
+        assert_eq!(wake_time(Repaint::After(delay), now), Some(now + delay));
+        // Never so soon that the loop would spin.
+        assert!(wake_time(Repaint::After(Duration::ZERO), now) > Some(now));
+        assert_eq!(wake_time(Repaint::After(Duration::MAX), now), None);
     }
 }

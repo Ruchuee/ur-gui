@@ -11,7 +11,7 @@ use wgpu::CurrentSurfaceTexture;
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
-use crate::{Graphics, Next};
+use super::{Graphics, Next};
 
 pub struct WebGpu {
     window: Arc<Window>,

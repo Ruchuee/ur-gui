@@ -1,8 +1,16 @@
 //! What a platform backend reports: mouse, keyboard, text and focus.
 //!
 //! Ported from `imgui.h`, "ImGuiKey", "ImGuiMouseButton" and the `Add*Event` functions of
-//! `ImGuiIO`. Upstream has a function for each kind of event, here they are one type. The
-//! queue that spreads them over frames comes with the context.
+//! `ImGuiIO`, and from `imgui.cpp`, "INPUTS". Upstream has a function for each kind of event,
+//! here they are one type. [`Input`] spreads them over frames and answers questions about the
+//! current one; [`Ui::shortcut`](crate::Ui::shortcut) decides who gets a key.
+
+mod routing;
+mod state;
+
+pub use routing::Route;
+pub(crate) use routing::{Owner, RouteContext, Router};
+pub use state::Input;
 
 use crate::math::Vec2;
 
@@ -66,6 +74,10 @@ pub enum MouseButton {
     X2,
 }
 
+impl MouseButton {
+    pub(crate) const ALL: [Self; 5] = [Self::Left, Self::Right, Self::Middle, Self::X1, Self::X2];
+}
+
 bitflags::bitflags! {
     /// Modifier keys that are held.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -75,6 +87,36 @@ bitflags::bitflags! {
         const ALT = 1 << 2;
         /// The Windows key, or Command on macOS.
         const SUPER = 1 << 3;
+        /// The one most shortcuts use: Command on macOS, Ctrl elsewhere.
+        const COMMAND = if cfg!(target_os = "macos") {
+            Self::SUPER.bits()
+        } else {
+            Self::CTRL.bits()
+        };
+    }
+}
+
+/// A key and the modifiers held along with it: `Modifiers::COMMAND + Key::S`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct KeyChord {
+    pub modifiers: Modifiers,
+    pub key: Key,
+}
+
+impl std::ops::Add<Key> for Modifiers {
+    type Output = KeyChord;
+
+    fn add(self, key: Key) -> KeyChord {
+        KeyChord {
+            modifiers: self,
+            key,
+        }
+    }
+}
+
+impl From<Key> for KeyChord {
+    fn from(key: Key) -> Self {
+        Modifiers::empty() + key
     }
 }
 
@@ -111,4 +153,22 @@ pub enum Key {
     AppForward,
     /// The extra key next to the left shift key of keyboards that are not American.
     Oem102,
+}
+
+impl Key {
+    pub(crate) const COUNT: usize = Self::Oem102 as usize + 1;
+
+    /// Whether the key can type something when no modifier that prevents it is held.
+    ///
+    /// Ported from `ImGuiContext::KeysMayBeCharInput`.
+    pub(crate) fn may_type(self) -> bool {
+        use Key::*;
+        let index = self as usize;
+        self == Space
+            || self == Oem102
+            || (Digit0 as usize..=Z as usize).contains(&index)
+            || (Apostrophe as usize..=GraveAccent as usize).contains(&index)
+            || (Keypad0 as usize..=KeypadAdd as usize).contains(&index)
+            || self == KeypadEqual
+    }
 }

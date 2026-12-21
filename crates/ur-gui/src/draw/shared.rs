@@ -3,7 +3,7 @@ use super::baked::{self, BakedUvs};
 use super::triangulate::Triangulator;
 use super::{DrawFlags, RendererCapabilities};
 use crate::math::{Rect, Vec2};
-use crate::text::{Atlas, Fonts, Layout};
+use crate::text::{Atlas, DEFAULT_FONT_SIZE, FontId, Fonts};
 use crate::texture::{TextureId, TextureRequest};
 
 /// Radii below this have their segment count precomputed.
@@ -21,6 +21,8 @@ pub struct DrawShared {
     pub(super) initial_flags: DrawFlags,
     /// The clip rectangle of a list before any is pushed.
     pub(super) full_clip_rect: Rect,
+    /// What [`Painter::text`](super::Painter::text) uses unless told otherwise.
+    pub(super) default_text: (FontId, f32),
 
     /// In physical pixels.
     pub(super) curve_max_error: f32,
@@ -38,7 +40,6 @@ pub struct DrawShared {
     pub(super) normals: Vec<Vec2>,
     pub(super) lengths_sq: Vec<f32>,
     pub(super) triangulator: Triangulator,
-    pub(super) layout: Layout,
 }
 
 impl Default for DrawShared {
@@ -61,6 +62,7 @@ impl DrawShared {
             uvs,
             initial_flags: DrawFlags::default(),
             full_clip_rect: Rect::new([-8192.0, -8192.0], [8192.0, 8192.0]),
+            default_text: (FontId::DEFAULT, DEFAULT_FONT_SIZE),
             curve_max_error: 1.12,
             circle_max_error: 0.0,
             arc_points: std::array::from_fn(|i| {
@@ -72,7 +74,6 @@ impl DrawShared {
             normals: Vec::new(),
             lengths_sq: Vec::new(),
             triangulator: Triangulator::default(),
-            layout: Layout::default(),
         };
         shared.set_circle_tessellation_max_error(baked::CIRCLE_MAX_ERROR);
         shared
@@ -136,6 +137,12 @@ impl DrawShared {
     /// The clip rectangle draw lists start out with, normally the whole viewport.
     pub fn set_full_clip_rect(&mut self, rect: Rect) {
         self.full_clip_rect = rect;
+    }
+
+    /// Chooses the font and the size of text for which none are given. In a
+    /// [`Ui`](crate::Ui), these are the current ones.
+    pub fn set_default_text(&mut self, font: FontId, size: f32) {
+        self.default_text = (font, size);
     }
 
     /// How far a tessellated curve may be from the real one, in physical pixels.
