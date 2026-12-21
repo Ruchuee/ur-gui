@@ -24,7 +24,7 @@ use crate::input::{Event, Input, Router};
 use crate::item::Items;
 use crate::math::{PixelGrid, Rect, Vec2, vec2};
 use crate::style::Style;
-use crate::text::{Atlas, FontId, Fonts};
+use crate::text::{Atlas, FontId, Fonts, TextStyle};
 use crate::window::{WindowIdx, Windows};
 
 /// Everything a user interface consists of: its windows, fonts, style and input. Applications
@@ -97,6 +97,7 @@ impl Context {
                 cursor: MouseCursor::Arrow,
                 mouse_available: true,
                 scratch: String::new(),
+                shortened: String::new(),
                 frame_count: 0,
                 time: 0.0,
                 delta_time: 0.0,
@@ -301,6 +302,8 @@ pub struct Ui {
     pub(crate) mouse_available: bool,
     /// For formatting text without allocating.
     pub(crate) scratch: String,
+    /// For text that ends with an ellipsis.
+    pub(crate) shortened: String,
     pub(crate) frame_count: u64,
     /// In seconds.
     pub(crate) time: f64,
@@ -313,6 +316,7 @@ pub struct Ui {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct CurrentFont {
     pub id: FontId,
+    pub style: TextStyle,
     /// The size asked for, before the global scale.
     pub base_size: f32,
     /// The em size in logical pixels.
@@ -332,8 +336,10 @@ impl Ui {
         let size = base_size * self.style.font_scale;
         let density = self.grid.density();
         let metrics = self.shared.fonts_mut().metrics(id, size, density);
+        let style = self.font.style;
         self.font = CurrentFont {
             id,
+            style,
             base_size,
             size,
             ascent: metrics.ascent,
@@ -341,6 +347,12 @@ impl Ui {
             line_height: metrics.line_height,
         };
         self.shared.set_default_text(id, size);
+        self.shared.set_default_style(style);
+    }
+
+    pub(crate) fn set_font_style(&mut self, style: TextStyle) {
+        self.font.style = style;
+        self.shared.set_default_style(style);
     }
 
     /// The window that widgets are being added to.

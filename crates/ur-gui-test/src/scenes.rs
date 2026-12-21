@@ -7,10 +7,10 @@ use ur_gui::draw::{
     Corners, DrawData, DrawFlags, DrawList, DrawShared, Painter, StrokePosition, Vertex,
 };
 use ur_gui::math::{Color, Rect, Vec2, vec2};
-use ur_gui::text::{Font, HintEngine, Hinting};
+use ur_gui::text::{Font, FontEntry, HintEngine, Hinting};
 use ur_gui::texture::{TextureFormat, TextureId, TextureKind, TextureRequest};
 
-use crate::fonts::{DEJAVU, HEROS, INTER, load_fonts};
+use crate::fonts::{DEJAVU, HEROS, INTER, INTER_VARIABLE, SCRIPTS, load_fonts};
 
 /// Something to draw.
 #[derive(Clone, Copy, Debug)]
@@ -159,6 +159,21 @@ impl Scene {
             name: "text_large",
             size: [220.0, 160.0],
             draw: text_large,
+        },
+        Self {
+            name: "text_styles",
+            size: [330.0, 150.0],
+            draw: text_styles,
+        },
+        Self {
+            name: "text_scripts",
+            size: [330.0, 190.0],
+            draw: text_scripts,
+        },
+        Self {
+            name: "text_options",
+            size: [330.0, 150.0],
+            draw: text_options,
         },
     ];
 
@@ -737,4 +752,104 @@ fn text_colors(p: &mut Painter<'_>) {
 fn text_large(p: &mut Painter<'_>) {
     p.text([-60.0, -290.0], "ag").size(520.0).fill(GLASS);
     p.text([4.0, 60.0], "Large").size(80.0).fill(WHITE);
+}
+
+/// Bold and italic text, made by the family, by the axes of a variable font, or from what there is.
+fn text_styles(p: &mut Painter<'_>) {
+    let mut y = 4.0;
+    for family in [INTER, DEJAVU, HEROS, INTER_VARIABLE] {
+        let font = p.fonts().add(Font::new([family]));
+        let mut x = 4.0;
+        for (weight, italic) in [(400, false), (700, false), (400, true), (700, true)] {
+            p.text([x, y], "Bag 135&")
+                .font(font)
+                .weight(weight)
+                .italic(italic)
+                .fill(WHITE);
+            x += 82.0;
+        }
+        y += 20.0;
+    }
+    // Every weight there is.
+    let font = p.fonts().add(Font::new([INTER_VARIABLE]).weight(100));
+    p.text([4.0, y], "100").font(font).fill(ORANGE);
+    for i in 2..10 {
+        let x = 4.0 + (i - 1) as f32 * 30.0;
+        let weight = format!("{i}00");
+        p.text([x, y], &weight)
+            .font(font)
+            .weight(i * 100)
+            .fill(ORANGE);
+    }
+    // Large enough to grow upward.
+    for (i, family) in [INTER, HEROS].into_iter().enumerate() {
+        let font = p.fonts().add(Font::new([family]).weight(700).italic());
+        let x = 4.0 + i as f32 * 160.0;
+        p.text([x, y + 16.0], "Rag&8")
+            .font(font)
+            .size(36.0)
+            .fill(WHITE);
+    }
+}
+
+/// Scripts whose letters join, change places, stack up or run from right to left.
+fn text_scripts(p: &mut Painter<'_>) {
+    let families = SCRIPTS.map(|(family, _)| family);
+    let font = Font::new([INTER]);
+    let font = families
+        .into_iter()
+        .fold(font, |font, family| font.or(family));
+    let font = p.fonts().add(font);
+    let mut y = 4.0;
+    for (_, text) in SCRIPTS {
+        p.text([4.0, y], text).font(font).size(16.0).fill(WHITE);
+        y += 24.0;
+    }
+    y += 10.0;
+    let mixed = "In English שלום means السلام (123).";
+    p.text([4.0, y], mixed).font(font).fill(ORANGE);
+    p.text([4.0, y + 22.0], "שלום, English (عليكم) 45!")
+        .font(font)
+        .fill(ORANGE);
+
+    // Lines that start at the right.
+    let text = "السلام عليكم 123 السلام Hello عليكم.\nEnglish";
+    let area = Rect::from_min_size([170.0, 4.0], [150.0, 60.0]);
+    p.rect(area).fill(BLUE.with_alpha(0.3));
+    p.text(area.min, text)
+        .font(font)
+        .size(16.0)
+        .wrap_width(150.0)
+        .fill(WHITE);
+    let text = "日本語の文字、日本語の「文字」。";
+    p.text([170.0, 70.0], text)
+        .font(font)
+        .size(16.0)
+        .wrap_width(100.0)
+        .fill(WHITE);
+}
+
+fn text_options(p: &mut Painter<'_>) {
+    let digits = FontEntry::new(DEJAVU)
+        .range('0'..='9')
+        .scale(1.4)
+        .offset([0.0, 0.1]);
+    let fonts = [
+        Font::new([FontEntry::new(INTER).letter_spacing(0.2)]),
+        Font::new([digits]).or(INTER),
+        Font::new([FontEntry::new(INTER).min_advance(0.8).max_advance(0.8)]),
+        Font::new([INTER_VARIABLE]),
+        Font::new([INTER_VARIABLE]).feature(b"tnum", 1),
+        Font::new([INTER_VARIABLE]).feature(b"kern", 0),
+        Font::new([INTER_VARIABLE]).axis(b"opsz", 32.0),
+    ];
+    let mut y = 4.0;
+    for font in fonts {
+        let font = p.fonts().add(font);
+        p.text([4.0, y], "AVATAR 11:17 Tomorrow, 1,234")
+            .font(font)
+            .size(13.0)
+            .fill(WHITE);
+        y += 20.0;
+    }
 }

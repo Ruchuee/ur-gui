@@ -108,6 +108,23 @@ fn mix(a: u64, b: u64) -> u64 {
     product as u64 ^ (product >> 64) as u64
 }
 
+/// Up to eight bytes as a number, as if followed by zeros. Copying them into an array first would
+/// make the processor wait for that.
+#[inline]
+pub(crate) fn short_to_u64(bytes: &[u8]) -> u64 {
+    let len = bytes.len();
+    if let (Some(first), Some(last)) = (bytes.first_chunk::<4>(), bytes.last_chunk::<4>()) {
+        // The two overlap, where they agree.
+        let [first, last] = [first, last].map(|part| u64::from(u32::from_le_bytes(*part)));
+        first | last << ((len - 4) * 8)
+    } else if len > 0 {
+        let at = |i: usize| u64::from(bytes[i]) << (i * 8);
+        at(0) | at(len / 2) | at(len - 1)
+    } else {
+        0
+    }
+}
+
 #[inline]
 fn hash_bytes(seed: u64, bytes: &[u8]) -> u64 {
     // The length keeps inputs apart that only differ in trailing zeros.
@@ -117,9 +134,7 @@ fn hash_bytes(seed: u64, bytes: &[u8]) -> u64 {
         hash = mix(hash ^ u64::from_le_bytes(*chunk), MIX);
     }
     if !tail.is_empty() {
-        let mut last = [0; 8];
-        last[..tail.len()].copy_from_slice(tail);
-        hash = mix(hash ^ u64::from_le_bytes(last), MIX);
+        hash = mix(hash ^ short_to_u64(tail), MIX);
     }
     mix(hash, 0xA076_1D64_78BD_642F)
 }
@@ -246,6 +261,16 @@ impl<T> Extend<(Id, T)> for Storage<T> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn short_strings_are_read_whole() {
+        let bytes = [1, 2, 3, 4, 5, 6, 7, 8];
+        for len in 0..=8 {
+            let mut padded = [0; 8];
+            padded[..len].copy_from_slice(&bytes[..len]);
+            assert_eq!(short_to_u64(&bytes[..len]), u64::from_le_bytes(padded));
+        }
+    }
 
     #[test]
     fn labels_follow_the_marker_rules() {

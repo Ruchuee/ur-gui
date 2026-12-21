@@ -5,10 +5,11 @@ use skrifa::MetadataProvider;
 use skrifa::outline::{
     DrawSettings, Engine, HintingInstance, HintingOptions, OutlinePen, SmoothMode, Target,
 };
-use skrifa::prelude::{LocationRef, Size};
+use skrifa::prelude::Size;
 use zeno::{Command, Mask, Placement, Scratch, Vector};
 
-use super::font::{Face, HintEngine, Hinting};
+use super::face::Face;
+use super::font::{HintEngine, Hinting};
 use super::table::Table;
 use super::{Atlas, AtlasId};
 use crate::math::F26Dot6;
@@ -49,8 +50,8 @@ pub(super) struct Strike {
     pub stretch: f32,
     size: Size,
     hinter: Option<HintingInstance>,
-    /// By glyph ID.
-    advances: Table<F26Dot6>,
+    /// By glyph ID, the widths after hinting.
+    advances: Table<Option<F26Dot6>>,
     /// By glyph ID times [`SUBPIXEL_BINS`], plus the bin. `None` for glyphs without a shape,
     /// such as spaces.
     glyphs: Table<Option<Glyph>>,
@@ -64,13 +65,7 @@ impl Strike {
         let hinter = options.and_then(|options| {
             let outlines = face.font();
             // Broken instructions are no reason to not show any text.
-            HintingInstance::new(
-                &outlines.outline_glyphs(),
-                ppem,
-                LocationRef::default(),
-                options,
-            )
-            .ok()
+            HintingInstance::new(&outlines.outline_glyphs(), ppem, face.location(), options).ok()
         });
         Self {
             key,
@@ -83,36 +78,25 @@ impl Strike {
         }
     }
 
-    /// How far a glyph moves the pen, in physical pixels.
-    #[inline]
-    pub fn advance(&mut self, id: GlyphId, face: &Face, rasterizer: &mut Rasterizer) -> F26Dot6 {
-        match self.advances.get(id.to_u32()) {
-            Some(advance) => advance,
-            None => self.find_advance(id, face, rasterizer),
+    /// How far a glyph moves the pen after hinting, in physical pixels. `None` if hinting has
+    /// nothing to say about it.
+    pub fn hinted_advance(
+        &mut self,
+        id: GlyphId,
+        face: &Face,
+        rasterizer: &mut Rasterizer,
+    ) -> Option<F26Dot6> {
+        if let Some(advance) = self.advances.get(id.to_u32()) {
+            return advance;
         }
-    }
-
-    #[cold]
-    fn find_advance(&mut self, id: GlyphId, face: &Face, rasterizer: &mut Rasterizer) -> F26Dot6 {
+        let hinter = self.hinter.as_ref()?;
         let font = face.font();
-        let hinted = match &self.hinter {
-            // Horizontal hinting changes how wide glyphs are.
-            Some(hinter) if self.key.hinting == Hinting::Full => {
-                font.outline_glyphs().get(id).and_then(|outline| {
-                    rasterizer.path.0.clear();
-                    let metrics = outline.draw(hinter, &mut rasterizer.path).ok()?;
-                    metrics.advance_width
-                })
-            }
-            _ => None,
-        };
-        let advance = hinted
-            .or_else(|| {
-                font.glyph_metrics(self.size, LocationRef::default())
-                    .advance_width(id)
-            })
-            .unwrap_or(0.0);
-        let advance = F26Dot6::from_f32(advance * self.stretch);
+        let advance = font.outline_glyphs().get(id).and_then(|outline| {
+            rasterizer.path.commands.clear();
+            let metrics = outline.draw(hinter, &mut rasterizer.path).ok()?;
+            metrics.advance_width
+        });
+        let advance = advance.map(|advance| F26Dot6::from_f32(advance * self.stretch));
         self.advances.insert(id.to_u32(), advance);
         advance
     }
@@ -146,16 +130,21 @@ impl Strike {
         atlas: &mut Atlas,
     ) -> Option<Glyph> {
         let outline = face.font().outline_glyphs().get(id)?;
-        let unhinted = DrawSettings::unhinted(self.size, LocationRef::default());
+        let unhinted = DrawSettings::unhinted(self.size, face.location());
         let path = &mut rasterizer.path;
-        path.0.clear();
+        path.commands.clear();
         let hinted = self
             .hinter
             .as_ref()
             .is_some_and(|hinter| outline.draw(hinter, path).is_ok());
         if !hinted {
-            path.0.clear();
+            path.commands.clear();
             outline.draw(unhinted, path).ok()?;
+        }
+        path.slant(face.slope());
+        let extra = face.extra_weight(self.size.ppem().unwrap_or_default());
+        if extra > 0.0 {
+            path.embolden(extra, hinted);
         }
 
         let offset = Vector::new(bin as f32 / SUBPIXEL_BINS as f32, 0.0);
@@ -165,7 +154,7 @@ impl Strike {
             mask,
         } = rasterizer;
         let mut size = [0; 2];
-        let mut builder = Mask::with_scratch(&path.0[..], scratch);
+        let mut builder = Mask::with_scratch(&path.commands[..], scratch);
         // The first moves the bounds and the second what is drawn into them.
         builder
             .offset(offset)
@@ -236,24 +225,118 @@ pub(super) struct Rasterizer {
 
 /// An outline with y pointing down.
 #[derive(Default)]
-struct Path(Vec<Command>);
+struct Path {
+    commands: Vec<Command>,
+    /// The points of one contour, for making it bold.
+    points: Vec<Vector>,
+}
+
+impl Path {
+    /// Makes an italic font from an upright one. `slope` is how far it leans to the right per unit
+    /// of height.
+    fn slant(&mut self, slope: f32) {
+        if slope != 0.0 {
+            for point in self.commands.iter_mut().flat_map(points_of) {
+                point.x -= point.y * slope;
+            }
+        }
+    }
+
+    /// Makes a bold font from a normal one, by moving all edges outward by half of `extra`. Then
+    /// letters begin where they did before, and are wider by `extra`.
+    fn embolden(&mut self, extra: f32, is_hinted: bool) {
+        // Horizontal edges are on the pixel grid if there was hinting, and have to stay there.
+        // Letters grow upward from the baseline.
+        let extra = Vector::new(extra, if is_hinted { extra.floor() } else { extra });
+        let half = extra * 0.5;
+        let shift = Vector::new(half.x, -half.y);
+        let Self { commands, points } = self;
+
+        // Outer contours turn one way and holes the other, but which it is depends on the format.
+        let mut area = 0.0;
+        let contours = || commands.split_inclusive(|c| matches!(c, Command::Close));
+        for contour in contours() {
+            let mut previous = None;
+            let mut first = None;
+            for &command in contour {
+                let mut command = command;
+                for &mut point in points_of(&mut command) {
+                    first.get_or_insert(point);
+                    if let Some(previous) = previous.replace(point) {
+                        area += cross(previous, point);
+                    }
+                }
+            }
+            if let (Some(last), Some(first)) = (previous, first) {
+                area += cross(last, first);
+            }
+        }
+        let outward = if area >= 0.0 { 1.0 } else { -1.0 };
+
+        for contour in commands.split_inclusive_mut(|c| matches!(c, Command::Close)) {
+            points.clear();
+            points.extend(contour.iter_mut().flat_map(points_of).map(|point| *point));
+            let count = points.len();
+            let mut moved = contour.iter_mut().flat_map(points_of);
+            for (i, &point) in points.iter().enumerate() {
+                // The directions of the edges at this point, without those of no length.
+                let edge = |steps: &mut dyn Iterator<Item = usize>| {
+                    steps
+                        .map(|step| points[(i + step) % count] - point)
+                        .find(|edge| edge.length() > 1e-3)
+                        .map(|edge| edge * (1.0 / edge.length()))
+                };
+                let next = edge(&mut (1..count));
+                let previous = edge(&mut (1..count).rev());
+                let Some(target) = moved.next() else {
+                    break;
+                };
+                let (Some(next), Some(previous)) = (next, previous) else {
+                    *target = point + shift;
+                    continue;
+                };
+                let previous = previous * -1.0;
+                // Both edges move by the same distance. Where they meet is further out the sharper
+                // the corner is, which must not get out of hand.
+                let normals = Vector::new(previous.y + next.y, -previous.x - next.x) * outward;
+                let scale = 1.0 / (1.0 + previous.dot(next)).max(0.25);
+                let offset = normals * scale;
+                *target = point + Vector::new(offset.x * half.x, offset.y * half.y) + shift;
+            }
+        }
+    }
+}
+
+fn points_of(command: &mut Command) -> impl Iterator<Item = &mut Vector> {
+    let points = match command {
+        Command::MoveTo(a) | Command::LineTo(a) => [Some(a), None, None],
+        Command::QuadTo(a, b) => [Some(a), Some(b), None],
+        Command::CurveTo(a, b, c) => [Some(a), Some(b), Some(c)],
+        Command::Close => [None, None, None],
+    };
+    points.into_iter().flatten()
+}
+
+fn cross(a: Vector, b: Vector) -> f32 {
+    a.x * b.y - a.y * b.x
+}
 
 impl OutlinePen for Path {
     fn move_to(&mut self, x: f32, y: f32) {
-        self.0.push(Command::MoveTo(Vector::new(x, -y)));
+        self.commands.push(Command::MoveTo(Vector::new(x, -y)));
     }
 
     fn line_to(&mut self, x: f32, y: f32) {
-        self.0.push(Command::LineTo(Vector::new(x, -y)));
+        self.commands.push(Command::LineTo(Vector::new(x, -y)));
     }
 
     fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
-        self.0
+        self.commands
             .push(Command::QuadTo(Vector::new(cx, -cy), Vector::new(x, -y)));
     }
 
     fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
-        self.0.push(Command::CurveTo(
+        self.commands.push(Command::CurveTo(
             Vector::new(cx0, -cy0),
             Vector::new(cx1, -cy1),
             Vector::new(x, -y),
@@ -261,6 +344,62 @@ impl OutlinePen for Path {
     }
 
     fn close(&mut self) {
-        self.0.push(Command::Close);
+        self.commands.push(Command::Close);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A ring with a square hole. `turn` goes around the outer edge in the other direction.
+    fn ring(turn: bool) -> Path {
+        let mut path = Path::default();
+        for (min, max, turn) in [(0.0, 10.0, turn), (3.0, 7.0, !turn)] {
+            let mut points = [[min, min], [min, max], [max, max], [max, min]];
+            if turn {
+                points.reverse();
+            }
+            path.move_to(points[0][0], points[0][1]);
+            points[1..].iter().for_each(|p| path.line_to(p[0], p[1]));
+            path.close();
+        }
+        path
+    }
+
+    /// Left, right, top and bottom of a contour.
+    fn bounds(path: &mut Path, contour: usize) -> [f32; 4] {
+        let points = path.commands.iter_mut().flat_map(points_of);
+        let points: Vec<_> = points.skip(contour * 4).take(4).collect();
+        let xs = || points.iter().map(|p| p.x);
+        let ys = || points.iter().map(|p| p.y);
+        [
+            xs().fold(f32::MAX, f32::min),
+            xs().fold(f32::MIN, f32::max),
+            ys().fold(f32::MAX, f32::min),
+            ys().fold(f32::MIN, f32::max),
+        ]
+    }
+
+    #[test]
+    fn bold_shapes_grow_and_their_holes_shrink() {
+        for turn in [false, true] {
+            let mut path = ring(turn);
+            path.embolden(1.0, false);
+            assert_eq!(bounds(&mut path, 0), [0.0, 11.0, -11.0, 0.0]);
+            assert_eq!(bounds(&mut path, 1), [4.0, 7.0, -7.0, -4.0]);
+            // Horizontal edges stay on the pixel grid.
+            let mut path = ring(turn);
+            path.embolden(0.5, true);
+            assert_eq!(bounds(&mut path, 0), [0.0, 10.5, -10.0, 0.0]);
+            assert_eq!(bounds(&mut path, 1), [3.5, 7.0, -7.0, -3.0]);
+        }
+    }
+
+    #[test]
+    fn slanted_shapes_lean_to_the_right() {
+        let mut path = ring(false);
+        path.slant(0.5);
+        assert_eq!(bounds(&mut path, 0), [0.0, 15.0, -10.0, 0.0]);
     }
 }

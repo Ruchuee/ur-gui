@@ -16,10 +16,17 @@ bytemuck = ["dep:bytemuck"]
 [dependencies]
 bitflags = "2.13"
 bytemuck = { version = "1.25", features = ["derive"], optional = true }
-# The text stack. skrifa and fontique share `read-fonts`; bump them together.
+# The text stack. skrifa, harfrust and fontique share `read-fonts`; bump them together.
 fontique = { version = "0.14", features = ["fontconfig-dlopen"] }
+harfrust = "0.16"
 skrifa = "0.50"
 zeno = "0.3"
+# What the Unicode standard says about text.
+unicode-bidi = "0.3"
+unicode-linebreak = "0.1"
+unicode-segmentation = "1.13"
+# The language of the user.
+sys-locale = "0.3"
 
 [dev-dependencies]
 # Compiles the shader for Vulkan. A test checks that the result in the repository is current.

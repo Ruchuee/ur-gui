@@ -1160,3 +1160,30 @@ fn everything_stays_on_the_pixel_grid() {
         assert_eq!(ui.ctx.output().repaint, Repaint::Idle);
     }
 }
+
+#[test]
+fn text_styles_apply_to_what_is_inside() {
+    let mut ui = Harness::new([800.0, 600.0], 1.0);
+    ui.frame(|ui| {
+        ui.window("w").show(|ui| {
+            let text = "Some text of some length";
+            let font_size = ui.font_size();
+            let normal = ui.text_size(text);
+            ui.with_bold(|ui| {
+                let bold = ui.text_size(text);
+                assert!(bold.x > normal.x);
+                assert_eq!(bold.y, normal.y);
+                // Another size or font is bold too, and what widgets draw is what was measured.
+                ui.with_font_size(font_size * 2.0, |ui| {
+                    assert!(ui.text_size(text).x > normal.x * 2.0);
+                });
+                ui.with_italic(|ui| assert_eq!(ui.text_size(text), bold));
+                assert_eq!(ui.text_size(text), bold);
+                assert_eq!(ui.draw_list().text([0.0; 2], text).measure(), bold);
+                ui.with_font_weight(400, |ui| assert_eq!(ui.text_size(text), normal));
+            });
+            assert_eq!(ui.text_size(text), normal);
+            assert_eq!(ui.draw_list().text([0.0; 2], text).measure(), normal);
+        });
+    });
+}

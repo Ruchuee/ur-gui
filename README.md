@@ -17,8 +17,9 @@ to sleep when nothing changes, and to look modern out of the box.
 
 **Status: early.** Windows, child windows, scrolling, layout and the basic widgets
 work with the mouse, on winit with either wgpu or Vulkan. Sliders, text inputs, menus,
-tables, docking and keyboard navigation are still missing, and text is not shaped yet,
-which complex scripts need. The design is written down in [`docs/`](docs/) and the port follows the milestones in
+tables, docking and keyboard navigation are still missing. Text in any language works, with
+the fonts of the system. Emoji are not in color yet. The design is written down in
+[`docs/`](docs/) and the port follows the milestones in
 [`docs/porting.md`](docs/porting.md).
 
 ## What it will look like

@@ -1,14 +1,9 @@
-use std::fmt;
-use std::sync::Arc;
+//! What an application says about the fonts it wants.
 
-use fontique::{
-    Blob, Collection, CollectionOptions, FamilyId, GenericFamily, QueryStatus, SourceCache,
-};
-use skrifa::charmap::MappingIndex;
-use skrifa::outline::GlyphStyles;
-use skrifa::prelude::{FontRef, LocationRef, Size};
-use skrifa::raw::TableProvider;
-use skrifa::{GlyphId, MetadataProvider};
+use std::fmt;
+use std::ops::RangeInclusive;
+
+use crate::math::Vec2;
 
 /// The size of text when none is chosen, in logical pixels.
 pub const DEFAULT_FONT_SIZE: f32 = 14.0;
@@ -54,6 +49,133 @@ impl From<String> for Family {
     }
 }
 
+/// How heavy letters are, from 1 to 1000. Wherever one is expected, a number will do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Weight(u16);
+
+impl Weight {
+    pub const THIN: Self = Self(100);
+    pub const EXTRA_LIGHT: Self = Self(200);
+    pub const LIGHT: Self = Self(300);
+    pub const NORMAL: Self = Self(400);
+    pub const MEDIUM: Self = Self(500);
+    pub const SEMI_BOLD: Self = Self(600);
+    pub const BOLD: Self = Self(700);
+    pub const EXTRA_BOLD: Self = Self(800);
+    pub const BLACK: Self = Self(900);
+
+    pub fn new(weight: u16) -> Self {
+        Self(weight.clamp(1, 1000))
+    }
+
+    pub fn get(self) -> u16 {
+        self.0
+    }
+}
+
+impl Default for Weight {
+    fn default() -> Self {
+        Self::NORMAL
+    }
+}
+
+impl From<u16> for Weight {
+    fn from(weight: u16) -> Self {
+        Self::new(weight)
+    }
+}
+
+/// What is different from the font as it was described, such as in bold text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct TextStyle {
+    pub weight: Option<Weight>,
+    pub italic: Option<bool>,
+}
+
+/// A family in a [`Font`], with changes to its glyphs. Those are mainly for fonts of icons, which
+/// have to be made to go with the letters around them.
+///
+/// ```
+/// # use ur_gui::text::{Family, Font, FontEntry, Fonts};
+/// # let mut fonts = Fonts::new();
+/// let icons = FontEntry::new("My Icons")
+///     .range('\u{e000}'..='\u{f8ff}')
+///     .scale(1.2)
+///     .offset([0.0, 0.15]);
+/// let font = fonts.add(Font::new([Family::SystemUi]).or(icons));
+/// ```
+#[must_use = "an entry has to be made part of a `Font`"]
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontEntry {
+    pub(super) family: Family,
+    pub(super) ranges: Vec<RangeInclusive<char>>,
+    pub(super) scale: f32,
+    pub(super) offset: Vec2,
+    pub(super) advance: [f32; 2],
+    pub(super) letter_spacing: f32,
+}
+
+impl FontEntry {
+    pub fn new(family: impl Into<Family>) -> Self {
+        Self {
+            family: family.into(),
+            ranges: Vec::new(),
+            scale: 1.0,
+            offset: Vec2::ZERO,
+            advance: [0.0, f32::INFINITY],
+            letter_spacing: 0.0,
+        }
+    }
+
+    /// Uses the family for these characters only. Can be called several times to add more.
+    pub fn range(mut self, characters: RangeInclusive<char>) -> Self {
+        self.ranges.push(characters);
+        self
+    }
+
+    /// Makes glyphs larger or smaller than those of the other families.
+    pub fn scale(mut self, scale: f32) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    /// Moves glyphs to the right and down, by a multiple of the font size.
+    pub fn offset(mut self, offset: impl Into<Vec2>) -> Self {
+        self.offset = offset.into();
+        self
+    }
+
+    /// Makes all characters at least this wide, and centers those that are not. A multiple of the
+    /// font size.
+    pub fn min_advance(mut self, advance: f32) -> Self {
+        self.advance[0] = advance;
+        self
+    }
+
+    /// Lets no character take up more space than this. A multiple of the font size.
+    pub fn max_advance(mut self, advance: f32) -> Self {
+        self.advance[1] = advance;
+        self
+    }
+
+    /// Adds space after each character, a multiple of the font size. There are no ligatures
+    /// then.
+    pub fn letter_spacing(mut self, spacing: f32) -> Self {
+        self.letter_spacing = spacing;
+        self
+    }
+
+    pub(super) fn has(&self, c: char) -> bool {
+        self.ranges.is_empty() || self.ranges.iter().any(|range| range.contains(&c))
+    }
+}
+
+impl<F: Into<Family>> From<F> for FontEntry {
+    fn from(family: F) -> Self {
+        Self::new(family)
+    }
+}
+
 /// How outlines are fitted to the pixel grid.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Hinting {
@@ -80,21 +202,32 @@ pub enum HintEngine {
     Autohinter,
 }
 
-/// A description of a font: families in order of preference, and how to rasterize them.
+/// A description of a font: families in order of preference, their style, and how to rasterize
+/// them.
 ///
-/// Each character comes from the first family that has it. The size is not part of it but
-/// chosen whenever text is drawn.
+/// Each character comes from the first family that has it. If none does, the fonts of the system
+/// are searched, so any language can be shown without preparing for it.
+///
+/// The size is not part of a font but chosen whenever text is drawn. The same goes for
+/// [bold](crate::Ui::with_bold) and [italic](crate::Ui::with_italic) text, although a font can
+/// be bold to begin with. A family without a bold or italic font gets one made from what it has.
 ///
 /// ```
 /// # use ur_gui::text::{Family, Font, Fonts, Hinting};
 /// # let mut fonts = Fonts::new();
 /// let body = fonts.add(Font::new(["Inter", "Segoe UI"]).or(Family::SystemUi));
 /// let code = fonts.add(Font::new([Family::Monospace]).crisp());
+/// let title = fonts.add(Font::new([Family::SystemUi]).weight(600));
 /// ```
 #[must_use = "a font has to be added to `Fonts`"]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Font {
-    pub(super) families: Vec<Family>,
+    pub(super) entries: Vec<FontEntry>,
+    pub(super) weight: Weight,
+    pub(super) italic: bool,
+    pub(super) width: f32,
+    pub(super) axes: Vec<([u8; 4], f32)>,
+    pub(super) features: Vec<([u8; 4], u32)>,
     pub(super) hinting: Hinting,
     pub(super) hint_engine: HintEngine,
     pub(super) round_size: bool,
@@ -103,9 +236,14 @@ pub struct Font {
 
 impl Font {
     /// Smooth text: hinted vertically, and spaced as designed.
-    pub fn new<F: Into<Family>>(families: impl IntoIterator<Item = F>) -> Self {
+    pub fn new<F: Into<FontEntry>>(families: impl IntoIterator<Item = F>) -> Self {
         Self {
-            families: families.into_iter().map(Into::into).collect(),
+            entries: families.into_iter().map(Into::into).collect(),
+            weight: Weight::NORMAL,
+            italic: false,
+            width: 100.0,
+            axes: Vec::new(),
+            features: Vec::new(),
             hinting: Hinting::default(),
             hint_engine: HintEngine::default(),
             round_size: false,
@@ -114,8 +252,40 @@ impl Font {
     }
 
     /// Adds another family, for characters that those before do not have.
-    pub fn or(mut self, family: impl Into<Family>) -> Self {
-        self.families.push(family.into());
+    pub fn or(mut self, family: impl Into<FontEntry>) -> Self {
+        self.entries.push(family.into());
+        self
+    }
+
+    /// How heavy text is unless something else is asked for.
+    pub fn weight(mut self, weight: impl Into<Weight>) -> Self {
+        self.weight = weight.into();
+        self
+    }
+
+    /// Makes text italic unless something else is asked for.
+    pub fn italic(mut self) -> Self {
+        self.italic = true;
+        self
+    }
+
+    /// Prefers a condensed or an expanded font, in percent of the normal width. Only for families
+    /// that have one.
+    pub fn width(mut self, percent: f32) -> Self {
+        self.width = percent;
+        self
+    }
+
+    /// Sets an axis of variable fonts by its tag, for example `b"GRAD"`. Weight, width, slant and
+    /// optical size are taken care of without this.
+    pub fn axis(mut self, tag: &[u8; 4], value: f32) -> Self {
+        self.axes.push((*tag, value));
+        self
+    }
+
+    /// Turns an OpenType feature on or off, for example `b"tnum"` for digits of equal width.
+    pub fn feature(mut self, tag: &[u8; 4], value: u32) -> Self {
+        self.features.push((*tag, value));
         self
     }
 
@@ -187,158 +357,5 @@ impl std::error::Error for FontError {
 impl From<std::io::Error> for FontError {
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)
-    }
-}
-
-/// The fonts of the application and of the system.
-pub(super) struct Library {
-    collection: Collection,
-    sources: SourceCache,
-    /// Looking for the system's fonts takes a while, so that is only done when needed.
-    has_system_fonts: bool,
-}
-
-impl Library {
-    pub fn new() -> Self {
-        Self {
-            collection: Collection::new(CollectionOptions {
-                shared: false,
-                system_fonts: false,
-            }),
-            sources: SourceCache::default(),
-            has_system_fonts: false,
-        }
-    }
-
-    /// Adds the application's own fonts and returns the names of their families.
-    pub fn load(
-        &mut self,
-        data: impl AsRef<[u8]> + Send + Sync + 'static,
-    ) -> Result<Vec<String>, FontError> {
-        let families = self
-            .collection
-            .register_fonts(Blob::new(Arc::new(data)), None);
-        let names: Vec<String> = families
-            .iter()
-            .filter_map(|&(id, _)| self.collection.family_name(id).map(str::to_owned))
-            .collect();
-        if names.is_empty() {
-            return Err(FontError::NoFont);
-        }
-        Ok(names)
-    }
-
-    /// Finds the regular face of a family. Large fonts can be split into several, with
-    /// different characters each.
-    pub fn find(&mut self, family: &Family) -> Vec<Face> {
-        let generic = match family {
-            Family::Named(name) => {
-                if !self.has_system_fonts && self.collection.family_id(name).is_none() {
-                    self.load_system_fonts();
-                }
-                let id = self.collection.family_id(name);
-                return id.map_or_else(Vec::new, |id| self.regular_faces(id));
-            }
-            // fontconfig knows a "system-ui" too, but not many systems configure it, and then
-            // it can be a font for any script. The font that users choose is "sans-serif".
-            Family::SystemUi if cfg!(not(any(windows, target_vendor = "apple"))) => {
-                GenericFamily::SansSerif
-            }
-            Family::SystemUi => GenericFamily::SystemUi,
-            Family::Monospace => GenericFamily::Monospace,
-        };
-        if !self.has_system_fonts {
-            self.load_system_fonts();
-        }
-        // There can be a hundred candidates, best first.
-        let families: Vec<_> = self.collection.generic_families(generic).collect();
-        families
-            .into_iter()
-            .map(|id| self.regular_faces(id))
-            .find(|faces| !faces.is_empty())
-            .unwrap_or_default()
-    }
-
-    fn regular_faces(&mut self, family: FamilyId) -> Vec<Face> {
-        let mut faces = Vec::new();
-        let mut query = self.collection.query(&mut self.sources);
-        query.set_families([family]);
-        query.matches_with(|font| {
-            faces.extend(Face::new(font.blob.clone(), font.index));
-            QueryStatus::Continue
-        });
-        faces
-    }
-
-    fn load_system_fonts(&mut self) {
-        self.collection.load_system_fonts();
-        self.has_system_fonts = true;
-    }
-}
-
-/// One font of a file, ready to be used.
-pub(super) struct Face {
-    data: Blob<u8>,
-    index: u32,
-    charmap: MappingIndex,
-    /// Distances from the baseline and the gap between lines, relative to the font size and
-    /// all positive.
-    pub ascent: f32,
-    pub descent: f32,
-    pub leading: f32,
-    /// Whether the font's own instructions are good enough to be preferred.
-    pub has_instructions: bool,
-    /// Whether those instructions work at sizes that are not whole numbers.
-    pub hints_any_size: bool,
-    /// What the automatic hinter needs to know about each glyph. It takes a while to find
-    /// out, so it is kept.
-    styles: Option<GlyphStyles>,
-}
-
-impl Face {
-    /// `None` if the data cannot be used.
-    fn new(data: Blob<u8>, index: u32) -> Option<Self> {
-        let font = FontRef::from_index(data.data(), index).ok()?;
-        if font.head().ok()?.units_per_em() == 0 {
-            return None;
-        }
-        let metrics = font.metrics(Size::new(1.0), LocationRef::default());
-        let outlines = font.outline_glyphs();
-        Some(Self {
-            charmap: MappingIndex::new(&font),
-            ascent: metrics.ascent,
-            descent: -metrics.descent,
-            leading: metrics.leading.max(0.0),
-            has_instructions: outlines.prefer_interpreter(),
-            hints_any_size: outlines.fractional_size_hinting(),
-            styles: None,
-            data,
-            index,
-        })
-    }
-
-    pub fn is_same(&self, other: &Self) -> bool {
-        self.data.id() == other.data.id() && self.index == other.index
-    }
-
-    pub fn font(&self) -> FontRef<'_> {
-        // It has been parsed successfully before.
-        FontRef::from_index(self.data.data(), self.index).expect("the font data is valid")
-    }
-
-    pub fn glyph(&self, c: char) -> Option<GlyphId> {
-        self.charmap
-            .charmap(&self.font())
-            .map(c)
-            .filter(|&id| id != GlyphId::NOTDEF)
-    }
-
-    /// See [`styles`](Self#structfield.styles).
-    pub fn glyph_styles(&mut self) -> GlyphStyles {
-        if let Some(styles) = &self.styles {
-            return styles.clone();
-        }
-        let styles = GlyphStyles::new(&self.font().outline_glyphs());
-        self.styles.insert(styles).clone()
     }
 }

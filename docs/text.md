@@ -33,8 +33,13 @@ together.
 | `harfrust` | 0.16 | Text shaping (a Rust port of HarfBuzz) |
 | `fontique` | 0.14 | System font enumeration, family lookup, per-script fallback. Built with `fontconfig-dlopen` so Linux builds need no system library. Sets the minimum Rust version (1.96). |
 
-Bidirectional text, grapheme segmentation and PNG decoding (for bitmap emoji)
-need one small crate each, chosen when their stage starts.
+| `unicode-bidi` | 0.3 | The direction of each part of a text |
+| `unicode-linebreak` | 0.1 | Where lines may end |
+| `unicode-segmentation` | 1.13 | What readers see as one character |
+| `sys-locale` | 0.3 | The language of the user |
+
+Scripts of characters come from harfrust. PNG decoding (for bitmap emoji) needs one
+more small crate, chosen when its stage starts.
 
 ## Pipeline
 
@@ -45,8 +50,8 @@ string ─► itemize ─► shape ─► position ─► rasterize ─► atlas
           direction)  advances) bin)        coverage)
 ```
 
-Shaping results and rasterized glyphs are both cached, so a string that is
-shown every frame costs a hash lookup and a quad per glyph.
+Shaping results, the positions of glyphs and their images are all cached, so a string
+that is shown every frame costs a hash lookup and a quad per glyph.
 
 ## Fonts
 
@@ -60,15 +65,50 @@ places:
 
 If the application sets no font, the stack is `[SystemUi]`.
 
-**Fallback.** When no family in the stack has a glyph for a cluster, the system
-fallback for that cluster's script is used, then the emoji family. This
-replaces ImGui's merge mode and hand-written glyph ranges: CJK, emoji and
-symbols work without configuration. A stack entry can still be restricted to a
-codepoint range, which is how icon fonts are mixed in.
+**Fallback.** When no family in the stack has a glyph for a cluster, the fonts of the
+system are searched, one after the other:
 
-**Variable fonts.** Weight, width, slant and optical size map onto variation
-axes when the font has them; other axes can be set by tag. When a family has
-neither a matching static face nor an axis, bold and oblique are synthesized.
+- On Windows and macOS, first the one that the system recommends for the script of the
+  cluster, then families known for their symbols, then what the interface of the system
+  uses.
+- With fontconfig, the families in the order that the user prefers them for
+  `sans-serif`, then for `serif`. Asking it for a script is of little use: it answers
+  with the font that has the most of its characters, which can be a bitmap font.
+  Families that are known to have a bit of everything (GNU FreeFont, Unifont) come last.
+- Chinese characters are looked up by language in both cases.
+
+This replaces ImGui's merge mode and hand-written glyph ranges: other scripts and symbols
+work without configuration. The search happens once per character. The first one can take
+some 70 ms if there are hundreds of fonts, because each has to be opened.
+`Fonts::use_system_fonts(false)` keeps an application to the fonts it brings.
+
+Glyphs that only exist in color are passed over until color glyphs can be drawn. Emoji
+come from fonts that have them as outlines, if there are any.
+
+**Options per entry.** An entry of the stack (`FontEntry`) can be restricted to ranges of
+characters, which is how icon fonts are mixed in, and can scale, move and space its
+glyphs.
+
+**Styles.** Bold and italic are not fonts to be added up front, but asked for when text is
+drawn: `ui.with_bold`, `ui.with_italic`, `ui.with_font_weight(600, ..)`, or `.weight(..)`
+and `.italic(..)` on `Painter::text`. A `Font` can have another weight as its normal one.
+For each style, the best match of the family is used. Lines are as high as in the normal
+style, whatever is in them.
+
+**Variable fonts.** Weight, width and slant map onto variation axes when the font has them;
+other axes can be set by tag. The optical size follows the font size in whole logical
+pixels.
+
+**Synthesized styles.** When a family has neither a matching static face nor an axis, bold
+is made by moving the edges of the outline apart, and italic by slanting it. Both happen
+after hinting. Bold letters only grow by whole pixels vertically if they are hinted, so
+their horizontal edges stay sharp, and they take up more space unless the font is
+monospaced.
+
+**Language.** Some characters look different depending on the language, above all Chinese
+ones in Chinese, Japanese and Korean. By default it is the language of the system, and
+`Fonts::set_language` changes it. If that is none of these three, kana or hangul in the
+same paragraph decide, and otherwise it is simplified Chinese.
 
 The system font is the one of the user interface on Windows and macOS. On other
 systems it is fontconfig's `sans-serif`, which is what users configure.
@@ -102,20 +142,27 @@ Sizes are 26.6 fixed point: units of 1/64 px.
 ## Shaping
 
 Every run is shaped with harfrust: kerning, ligatures, mark positioning,
-contextual forms, complex scripts.
+contextual forms, complex scripts. `Font::feature` turns OpenType features on and off.
 
-- **Itemizing** splits a string into runs of one font, one direction and one
-  script, applying fallback per cluster.
-- **Cache.** Shaped runs are cached by (text, font stack, size, features).
-  Measuring and drawing a string in the same frame shapes it once. Entries
-  unused for a few frames are dropped.
+- **Itemizing** splits a paragraph into runs of one font, one direction and one
+  script, applying fallback per grapheme cluster. A space stays in the run before it.
+- **Cache.** A paragraph, which is the text between two line breaks, is cached by its text,
+  font, style, size and pixel density, along with its lines and the images of its glyphs.
+  Measuring and drawing it shapes it once. Entries unused for 8 frames are dropped, and
+  their memory goes to the next ones. Another wrapping width only breaks the lines anew.
 - **Clusters** are kept alongside the glyphs so hit testing, selection and the
   text cursor work on what the user sees as characters. Text input moves by
   grapheme cluster.
-- **Wrapping** uses the shaped advances and breaks between clusters at word
-  boundaries, as upstream does, extended to the wider Unicode break rules.
-- **Bidirectional text** (Arabic, Hebrew) is the last stage: runs are reordered
-  for display and the cursor follows logical order.
+- **Wrapping** uses the shaped advances and breaks where Unicode allows it (UAX #14):
+  after spaces and hyphens, between Chinese characters, but not inside of "file.txt".
+  Upstream breaks after any punctuation. A word that is too long for a line is cut between
+  clusters. Letters keep the shape they have in the whole word then, as in CSS. Thai and
+  other scripts without spaces would need a dictionary to break between words, and are cut
+  like a long word.
+- **Bidirectional text** (Arabic, Hebrew) is reordered line by line (UAX #9). The first
+  letter with a direction decides about that of a paragraph. One that runs from right to
+  left is aligned to the right edge of the text. The cursor and selection in such text
+  are the last stage.
 
 ## Positioning
 
@@ -250,8 +297,8 @@ order they will land:
 - **On demand.** Glyphs are rasterized the first time they are drawn. Nothing
   is built up front and there are no glyph ranges to declare.
 - **Key.** A cached glyph is identified by face, glyph id, size (26.6), subpixel
-  bin and hinting, and later by variation coordinates, antialiasing mode and
-  synthesis. Glyph ids, not codepoints, because shaping produces glyph ids.
+  bin and hinting, and later by antialiasing mode. A face includes variation coordinates
+  and synthesis. Glyph ids, not codepoints, because shaping produces glyph ids.
 - **Pages.** Coverage pages hold greyscale and LCD masks (RGBA8 when LCD can be
   used, R8 otherwise). Color pages hold color glyphs. A page grows until it
   reaches the renderer's maximum texture size, then another is added.
@@ -292,9 +339,9 @@ Text lands in this order. Each stage leaves text usable.
    greyscale rasterizing with vertical hinting; 26.6 sizes; subpixel bins; the
    atlas and texture updates; layout and wrapping with one glyph per codepoint.
 2. *Done.* Gamma correction; full hinting; whole-pixel size and advance options.
-3. Shaping and its cache; fallback for scripts that no family in the stack has;
+3. *Done.* Shaping and its cache; fallback for scripts that no family in the stack has;
    weight, width and slant, with variable fonts and synthesized styles; the
-   options per stack entry; Unicode line breaking.
+   options per stack entry; Unicode line breaking; right-to-left text on display.
 4. LCD antialiasing; antialiasing off.
 5. Color glyphs.
-6. Bidirectional text and grapheme-aware editing.
+6. The cursor and selection in right-to-left text, and grapheme-aware editing.

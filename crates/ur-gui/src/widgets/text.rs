@@ -27,6 +27,7 @@ impl Ui {
         TextRequest {
             text,
             font: self.font.id,
+            style: self.font.style,
             size: self.font.size,
             density: self.grid.density(),
             wrap_width,
@@ -74,17 +75,21 @@ impl Ui {
             return text_size.x;
         }
         let ellipsis = "…";
-        let ellipsis_width = self.text_size(ellipsis).x;
-        let available = max_x - pos.x - ellipsis_width;
+        let available = max_x - pos.x - self.text_size(ellipsis).x;
         if available <= 0.0 {
             return 0.0;
         }
         let request = self.text_request(text, None);
-        let (end, width) = self.shared.fonts_mut().fit(&request, available);
-        let mut p = self.draw_list();
-        p.text(pos, &text[..end]).fill(color);
-        p.text(pos + vec2(width, 0.0), ellipsis).fill(color);
-        width + ellipsis_width
+        let end = self.shared.fonts_mut().fit(&request, available);
+        // As one text, so that the ellipsis is at the left if the text ends there.
+        let mut shortened = std::mem::take(&mut self.shortened);
+        shortened.clear();
+        shortened.push_str(text[..end].trim_end());
+        shortened.push_str(ellipsis);
+        let width = self.text_size(&shortened).x;
+        self.draw_list().text(pos, &shortened).fill(color);
+        self.shortened = shortened;
+        width
     }
 
     /// Text, with a line break wherever it has one.

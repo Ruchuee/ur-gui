@@ -32,10 +32,6 @@ impl<T: Copy> Table<T> {
         page[index % PAGE] = Some(value);
     }
 
-    pub fn clear(&mut self) {
-        self.pages.clear();
-    }
-
     pub fn values(&self) -> impl Iterator<Item = &T> {
         self.pages
             .iter()

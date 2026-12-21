@@ -1,5 +1,7 @@
 use std::hash::{BuildHasherDefault, Hasher};
 
+use crate::id::short_to_u64;
+
 /// A map for the small keys that are looked up for every character: far faster than the
 /// standard library's default, which defends against keys chosen by an attacker.
 pub(crate) type FastMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<FastHasher>>;
@@ -25,10 +27,12 @@ impl Hasher for FastHasher {
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        for chunk in bytes.chunks(8) {
-            let mut value = [0; 8];
-            value[..chunk.len()].copy_from_slice(chunk);
-            self.write_u64(u64::from_le_bytes(value));
+        let (chunks, tail) = bytes.as_chunks::<8>();
+        for chunk in chunks {
+            self.write_u64(u64::from_le_bytes(*chunk));
+        }
+        if !tail.is_empty() {
+            self.write_u64(short_to_u64(tail));
         }
     }
 

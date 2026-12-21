@@ -13,7 +13,7 @@ use crate::input::{Owner, RouteContext};
 use crate::item::ItemFlags;
 use crate::math::{Color, Rect, Vec2};
 use crate::style::{Col, Style, StyleVar};
-use crate::text::FontId;
+use crate::text::{FontId, TextStyle, Weight};
 
 impl Ui {
     fn id_scope(&self) -> Id {
@@ -128,11 +128,54 @@ impl Ui {
         let result = content(self);
         self.font = previous;
         self.shared.set_default_text(previous.id, previous.size);
+        self.shared.set_default_style(previous.style);
         result
     }
 
     pub fn with_font_size<R>(&mut self, size: f32, content: impl FnOnce(&mut Self) -> R) -> R {
         self.with_font(self.font.id, size, content)
+    }
+
+    /// Bold text, in whatever font is the current one.
+    ///
+    /// ```
+    /// # fn example(ui: &mut ur_gui::Ui) {
+    /// ui.with_bold(|ui| ui.text("Important"));
+    /// # }
+    /// ```
+    pub fn with_bold<R>(&mut self, content: impl FnOnce(&mut Self) -> R) -> R {
+        self.with_font_weight(Weight::BOLD, content)
+    }
+
+    /// Text as heavy as this, for example 600. If a font does not come in that weight, it is the
+    /// closest one.
+    pub fn with_font_weight<R>(
+        &mut self,
+        weight: impl Into<Weight>,
+        content: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let style = TextStyle {
+            weight: Some(weight.into()),
+            ..self.font.style
+        };
+        self.with_text_style(style, content)
+    }
+
+    /// Italic text, in whatever font is the current one.
+    pub fn with_italic<R>(&mut self, content: impl FnOnce(&mut Self) -> R) -> R {
+        let style = TextStyle {
+            italic: Some(true),
+            ..self.font.style
+        };
+        self.with_text_style(style, content)
+    }
+
+    fn with_text_style<R>(&mut self, style: TextStyle, content: impl FnOnce(&mut Self) -> R) -> R {
+        let previous = self.font.style;
+        self.set_font_style(style);
+        let result = content(self);
+        self.set_font_style(previous);
+        result
     }
 
     /// The size of the current font, for asking for a larger or smaller one with

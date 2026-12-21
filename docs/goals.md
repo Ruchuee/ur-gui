@@ -50,6 +50,9 @@ this table and the document it points to.
 | Glyph positioning | Horizontal subpixel offsets, cached per offset bin. |
 | Gamma | Luminance-aware coverage correction with gamma and contrast controls. |
 | Text extras | Shaping (kerning, ligatures, complex scripts), color emoji, variable fonts, system font lookup and fallback. |
+| Bold and italic | Scopes that apply to whatever font is current, not fonts of their own. |
+| Right-to-left text | Displayed in the right order from milestone 6. The cursor in it comes last. |
+| Language of Chinese characters | That of the system, unless the application sets one. |
 | Default font | The system UI font, when the application loads none. No font data is embedded. |
 | Looks | ImGui's style system and presets, a new default theme, plus shadows, gradients and animation. |
 | Performance | Low CPU per frame, lean GPU output, idle when nothing changes. Dirty-region rendering is a later optimization, not a requirement. |

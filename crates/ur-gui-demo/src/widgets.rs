@@ -4,6 +4,14 @@ use ur_gui::math::{Color, Dir};
 use ur_gui::style::{Col, StyleVar};
 use ur_gui::{Button, ItemFlags, ProgressBar, Ui};
 
+const LANGUAGES: [&str; 5] = [
+    "السلام عليكم",
+    "שלום עולם",
+    "नमस्ते दुनिया",
+    "สวัสดีชาวโลก",
+    "日本語の文字",
+];
+
 #[derive(Debug, Default)]
 pub struct Widgets {
     clicks: u32,
@@ -112,6 +120,26 @@ impl Widgets {
             ui.same_line();
             ui.with_font_size(size, |ui| ui.text("baseline"));
         }
+        ui.text("Normal,");
+        ui.same_line();
+        ui.with_bold(|ui| ui.text("bold,"));
+        ui.same_line();
+        ui.with_italic(|ui| ui.text("italic"));
+        ui.same_line();
+        ui.with_bold(|ui| ui.with_italic(|ui| ui.text("and both")));
+
+        // From fonts of the system, if there are any for them.
+        ui.separator_text("Languages");
+        for (i, text) in LANGUAGES.into_iter().enumerate() {
+            if i % 3 > 0 {
+                ui.same_line();
+            }
+            ui.button(text);
+        }
+        ui.text_wrapped(
+            "Text can mix them: שלום is Hebrew, السلام عليكم is Arabic, and both are read from \
+             right to left.",
+        );
     }
 
     fn states(&mut self, ui: &mut Ui) {

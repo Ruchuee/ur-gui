@@ -161,17 +161,16 @@ Each milestone ends with something that runs.
 | 3 | Text I | Text stages 1 and 2: fonts, the system default, rasterizing, hinting, subpixel bins, the atlas, texture updates, gamma. | Done. |
 | 4 | Vulkan | `ur-gui-ash`. A second renderer proves the backend contract before more is built on it. | Done. |
 | 5 | Window core | `Context` and the frame lifecycle, the input queue, windows, child windows, scrolling, layout and item submission, IDs, hover and active logic, basic widgets, style scopes, settings, idle mode, animation state. Benchmarks and the allocation test start here. | Done. |
-| 6 | Text II | Text stage 3: shaping and its cache, fallback, variable fonts, synthesized styles. | Mixed-script text renders correctly with the system fonts. |
+| 6 | Text II | Text stage 3: shaping and its cache, fallback, variable fonts, synthesized styles, right-to-left text on display. | Done. |
 | 7 | Widgets | Everything in `imgui_widgets.cpp`, popups, tooltips, menus, keyboard navigation, drag and drop, multi-select, the clipper and text filter. | The matching demo sections work. |
 | 8 | Tables | `tables`. | The tables demo works. |
 | 9 | Docking | `docking`. | The dockspace demo works and layouts persist. |
 | 10 | Multi-viewport | `viewport`, and viewport support in winit, wgpu and ash. | Windows can be dragged out of the main window on Windows, X11 and macOS. |
 | 11 | Looks | Text stages 4 and 5 (LCD, color glyphs), shadows, gradients, animated widgets, the default theme. | The demo in the default theme, with LCD text on an opaque window and greyscale on a transparent one. |
-| 12 | Completion | Text stage 6 (bidirectional text), debug tools, the rest of the demo, and optionally dirty-region rendering. | Feature parity with the pinned upstream. |
+| 12 | Completion | Text stage 6 (the cursor in right-to-left text), debug tools, the rest of the demo, and optionally dirty-region rendering. | Feature parity with the pinned upstream. |
 
-The text API is built around shaped runs and clusters from stage 1, with a
-trivial shaper until stage 3, so widgets written in milestone 5 do not change
-when real shaping arrives.
+The text API is built around shaped runs and clusters from stage 1, so widgets written
+in milestone 5 did not change when real shaping arrived.
 
 ## Testing
 

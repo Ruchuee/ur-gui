@@ -2,36 +2,53 @@
 //! `docs/text.md`.
 //!
 //! - [`Fonts`] finds and loads fonts. A [`Font`] describes one: families in order of
-//!   preference, and how to rasterize them.
+//!   preference, their style, and how to rasterize them.
 //! - The [`Atlas`] holds rasterized glyphs, and whatever else the application puts there.
 //! - [`Painter::text`](crate::draw::Painter::text) draws.
 //!
 //! Nothing has to be prepared: a glyph is rasterized when it is first drawn, in exactly the
 //! size it is needed. Sizes are the em size of a font in logical pixels, as in CSS.
 //!
+//! Text goes through these steps, and the result is kept for as long as the text is shown:
+//!
+//! 1. `itemize` splits it into parts with one font, script and direction each.
+//! 2. `shape` turns these into glyphs.
+//! 3. `layout` breaks lines and puts the glyphs in order.
+//! 4. `raster` draws glyphs that are not in the atlas yet.
+//!
 //! Takes the place of "ImFontAtlas" and "ImFont" in `imgui_draw.cpp`.
 
 mod atlas;
+mod cache;
+mod face;
 mod font;
 mod hash;
+mod itemize;
 mod layout;
+mod library;
 mod raster;
+mod shape;
 mod skyline;
 mod table;
 
 use std::path::Path;
 
 pub use atlas::{Atlas, AtlasId, AtlasRect};
-pub use font::{DEFAULT_FONT_SIZE, Family, Font, FontError, FontId, HintEngine, Hinting};
-use layout::Layout;
-pub(crate) use layout::TextRequest;
-
-use crate::math::{F26Dot6, Vec2};
-use font::{Face, Library};
+pub(crate) use font::TextStyle;
+pub use font::{
+    DEFAULT_FONT_SIZE, Family, Font, FontEntry, FontError, FontId, HintEngine, Hinting, Weight,
+};
 pub(crate) use hash::FastMap;
-use layout::LineMetrics;
+pub(crate) use layout::{GlyphQuad, TextRequest};
+
+use crate::math::F26Dot6;
+use cache::ParagraphCache;
+use face::Face;
+use itemize::{Cjk, Stack};
+use layout::{LineMetrics, Part};
+use library::Library;
 use raster::{Rasterizer, SUBPIXEL_BINS, Strike, StrikeKey};
-use table::Table;
+use shape::Shaper;
 
 /// Sizes that have not been used for this many frames may be dropped.
 const UNUSED_FRAMES: u64 = 2;
@@ -51,25 +68,22 @@ pub struct FontMetrics {
 /// A font as the application described it, and what became of it.
 struct Slot {
     font: Font,
-    /// Which of [`Fonts::faces`] it uses. `None` until that is needed.
-    faces: Option<Vec<u32>>,
-    /// Where characters that have been used come from.
-    glyphs: Table<(u32, u32)>,
+    /// The faces for each style that has been used.
+    stacks: Vec<Stack>,
 }
 
 impl Slot {
     fn new(font: Font) -> Self {
         Self {
             font,
-            faces: None,
-            glyphs: Table::default(),
+            stacks: Vec::new(),
         }
     }
 }
 
 /// What to draw for a glyph, in physical pixels.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct GlyphImage {
+struct GlyphImage {
     pub place: AtlasRect,
     pub left: f32,
     /// Relative to the baseline.
@@ -83,13 +97,23 @@ pub struct Fonts {
     library: Library,
     slots: Vec<Slot>,
     faces: Vec<Face>,
+    /// By face and optical size, the faces with the shapes for that.
+    optical_faces: FastMap<(u32, u32), u32>,
+    /// The language of the user, once somebody has asked.
+    language: Option<Option<String>>,
     strikes: Vec<Strike>,
     strike_index: FastMap<StrikeKey, usize>,
     /// The one asked for last, which is nearly always the next one too.
     last_strike: Option<(StrikeKey, usize)>,
     rasterizer: Rasterizer,
-    /// The text laid out last. Text is often measured right before it is drawn.
-    pub(crate) layout: Layout,
+    /// What was asked for last, which is nearly always the font of the whole user interface.
+    last_metrics: Option<((FontId, f32, f32), LineMetrics)>,
+    shaper: Shaper,
+    cache: ParagraphCache,
+    /// For putting text in order without allocating.
+    parts: Vec<Part>,
+    /// Changes when glyphs move in the atlas or are dropped from it.
+    epoch: u64,
     frame: u64,
 }
 
@@ -117,11 +141,17 @@ impl Fonts {
             library: Library::new(),
             slots: vec![Slot::new(Font::new([Family::SystemUi]))],
             faces: Vec::new(),
+            optical_faces: FastMap::default(),
+            language: None,
             strikes: Vec::new(),
             strike_index: FastMap::default(),
             last_strike: None,
             rasterizer: Rasterizer::default(),
-            layout: Layout::default(),
+            last_metrics: None,
+            shaper: Shaper::default(),
+            cache: ParagraphCache::default(),
+            parts: Vec::new(),
+            epoch: 0,
             frame: 0,
         }
     }
@@ -146,12 +176,17 @@ impl Fonts {
     ) -> Result<Vec<String>, FontError> {
         let families = self.library.load(data)?;
         // Fonts may have been waiting for these.
-        self.layout.forget();
-        for slot in &mut self.slots {
-            slot.faces = None;
-            slot.glyphs.clear();
-        }
+        self.look_again();
         Ok(families)
+    }
+
+    /// Finds the faces of all fonts anew when they are needed next.
+    fn look_again(&mut self) {
+        self.cache.clear();
+        self.last_metrics = None;
+        for slot in &mut self.slots {
+            slot.stacks.clear();
+        }
     }
 
     /// Like [`load`](Self::load), for a file.
@@ -167,8 +202,31 @@ impl Fonts {
     /// Changes a font. Use it with [`FontId::DEFAULT`] to choose the font of the whole user
     /// interface.
     pub fn set(&mut self, id: FontId, font: Font) {
-        self.layout.forget();
+        self.cache.clear();
+        self.last_metrics = None;
         self.slots[id.0 as usize] = Slot::new(font);
+    }
+
+    /// Whether the fonts that are installed may be used, which is so to begin with. Without them,
+    /// text looks the same on all computers, and characters that the fonts of the application do
+    /// not have are replaced by a placeholder.
+    pub fn use_system_fonts(&mut self, allow: bool) {
+        self.library.use_system_fonts = allow;
+        self.look_again();
+    }
+
+    /// Tells which language text is in, for example `"ja"` or `"zh-TW"`. Unless this is called, it
+    /// is the language of the system.
+    ///
+    /// It decides between the forms that a character has in different languages. That matters
+    /// most for Chinese characters, which are also used in Japanese and Korean.
+    pub fn set_language(&mut self, language: &str) {
+        self.language = Some(Some(language.to_owned()).filter(|language| !language.is_empty()));
+        self.look_again();
+    }
+
+    fn language(&self) -> Option<&str> {
+        self.language.as_ref()?.as_deref()
     }
 
     /// The description of a font.
@@ -176,17 +234,20 @@ impl Fonts {
         &self.slots[id.0 as usize].font
     }
 
-    /// Whether a font has a glyph for a character. Without one, a placeholder is drawn.
+    /// Whether there is a glyph for a character in a font, or in one that takes its place.
+    /// Without one, a placeholder is drawn.
     pub fn has_glyph(&mut self, font: FontId, c: char) -> bool {
-        self.find_glyph(font, c)
-            .is_some_and(|(_, id)| id != skrifa::GlyphId::NOTDEF.to_u32())
+        self.find_language();
+        let stack = self.stack(font, TextStyle::default());
+        let script = itemize::script_of(c);
+        self.find_candidate(font, stack, c, script, Cjk::default())
+            .is_some()
     }
 
     /// The metrics of a font at a size in logical pixels, on a display with `density`
     /// physical pixels per logical one.
     pub fn metrics(&mut self, font: FontId, size: f32, density: f32) -> FontMetrics {
-        let size = self.physical_size(font, size, density);
-        let metrics = self.line_metrics(font, size);
+        let metrics = self.line_metrics(font, size, density);
         FontMetrics {
             ascent: metrics.ascent as f32 / density,
             descent: metrics.descent as f32 / density,
@@ -194,19 +255,8 @@ impl Fonts {
         }
     }
 
-    pub(crate) fn measure(&mut self, request: &TextRequest<'_>) -> Vec2 {
-        if self.layout.is_of(request) {
-            return self.layout.size();
-        }
-        let mut layout = std::mem::take(&mut self.layout);
-        self.layout(request, 0..usize::MAX, &mut layout);
-        let size = layout.size();
-        self.layout = layout;
-        size
-    }
-
     /// Converts a size to physical pixels per em.
-    pub(crate) fn physical_size(&self, font: FontId, size: f32, density: f32) -> F26Dot6 {
+    fn physical_size(&self, font: FontId, size: f32, density: f32) -> F26Dot6 {
         let size = F26Dot6::from_f32(size * density);
         if self.font(font).round_size {
             F26Dot6::from_int(size.round().max(1))
@@ -216,41 +266,29 @@ impl Fonts {
         }
     }
 
-    /// The faces a font consists of, best first. Empty only if there is no font at all.
-    fn resolve(&mut self, font: FontId) -> &[u32] {
-        let slot = &mut self.slots[font.0 as usize];
-        let faces = slot.faces.take().unwrap_or_else(|| {
-            let mut found: Vec<Face> = slot
-                .font
-                .families
-                .iter()
-                .flat_map(|family| self.library.find(family))
-                .collect();
-            if found.is_empty() {
-                // Text in the wrong font is better than none.
-                found = self.library.find(&Family::SystemUi);
+    /// The distances between lines. They are the same for all styles and languages, so that lines
+    /// do not move apart when something in them is bold.
+    #[inline]
+    pub(crate) fn line_metrics(&mut self, font: FontId, size: f32, density: f32) -> LineMetrics {
+        let key = (font, size, density);
+        match self.last_metrics {
+            Some((last, metrics)) if last == key => metrics,
+            _ => {
+                let metrics = self.find_line_metrics(font, size, density);
+                self.last_metrics = Some((key, metrics));
+                metrics
             }
-            let mut faces = Vec::new();
-            for face in found {
-                let known = self.faces.iter().position(|other| other.is_same(&face));
-                let index = known.unwrap_or_else(|| {
-                    self.faces.push(face);
-                    self.faces.len() - 1
-                }) as u32;
-                if !faces.contains(&index) {
-                    faces.push(index);
-                }
-            }
-            faces
-        });
-        slot.faces.insert(faces)
+        }
     }
 
-    pub(crate) fn line_metrics(&mut self, font: FontId, size: F26Dot6) -> LineMetrics {
+    fn find_line_metrics(&mut self, font: FontId, size: f32, density: f32) -> LineMetrics {
+        let size = self.physical_size(font, size, density);
+        let stack = self.stack(font, TextStyle::default());
         // Typical proportions keep a layout intact when there is no font.
-        let (ascent, descent, leading) = match self.resolve(font).first() {
-            Some(&face) => {
-                let face = &self.faces[face as usize];
+        let first = self.slots[font.0 as usize].stacks[stack].candidates.first();
+        let (ascent, descent, leading) = match first {
+            Some(candidate) => {
+                let face = &self.faces[candidate.face as usize];
                 (face.ascent, face.descent, face.leading)
             }
             None => (0.95, 0.25, 0.0),
@@ -264,33 +302,14 @@ impl Fonts {
         }
     }
 
-    /// The face and the glyph for a character. Falls back to the placeholder of the first
-    /// face, and to nothing only if there is no font.
-    #[inline]
-    fn find_glyph(&mut self, font: FontId, c: char) -> Option<(u32, u32)> {
-        match self.slots[font.0 as usize].glyphs.get(c.into()) {
-            Some(found) => Some(found),
-            None => self.look_for_glyph(font, c),
-        }
-    }
-
-    #[cold]
-    fn look_for_glyph(&mut self, font: FontId, c: char) -> Option<(u32, u32)> {
-        let first = *self.resolve(font).first()?;
-        let slot = &mut self.slots[font.0 as usize];
-        let found = slot
-            .faces
-            .iter()
-            .flatten()
-            .find_map(|&face| Some((face, self.faces[face as usize].glyph(c)?.to_u32())))
-            .unwrap_or((first, skrifa::GlyphId::NOTDEF.to_u32()));
-        slot.glyphs.insert(c.into(), found);
-        Some(found)
+    /// Asks the system for the language of the user, if nobody has said what it is.
+    fn find_language(&mut self) {
+        self.language.get_or_insert_with(sys_locale::get_locale);
     }
 
     /// The glyphs of a face for a font at a physical size. The index stays the same until the
     /// next frame.
-    pub(crate) fn strike(&mut self, font: FontId, face: u32, size: F26Dot6) -> usize {
+    fn strike(&mut self, font: FontId, face: u32, size: F26Dot6) -> usize {
         let font = self.font(font);
         let key = StrikeKey {
             face,
@@ -315,7 +334,7 @@ impl Fonts {
 
     /// The glyph to draw with the pen at `x`. `None` if there is nothing to see.
     #[inline]
-    pub(crate) fn glyph(
+    fn glyph(
         &mut self,
         strike: usize,
         id: u32,
@@ -344,6 +363,7 @@ impl Fonts {
         self.frame += 1;
         // The next use has to be noted as one of this frame.
         self.last_strike = None;
+        self.cache.begin_frame(self.frame);
         if !atlas.is_tight() {
             return;
         }
@@ -364,5 +384,6 @@ impl Fonts {
         self.strike_index
             .extend(self.strikes.iter().enumerate().map(|(i, s)| (s.key, i)));
         atlas.repack();
+        self.epoch += 1;
     }
 }

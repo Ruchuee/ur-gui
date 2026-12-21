@@ -30,7 +30,8 @@ ui.window("Settings").default_size([400.0, 300.0]).show(|ui| {
 - Push/pop pairs become `with_*`: `ui.with_id(key, |ui| ...)`,
   `ui.with_color(Col::Text, color, |ui| ...)`,
   `ui.with_style(StyleVar::FramePadding(p), |ui| ...)`,
-  `ui.with_font(font, size, |ui| ...)`, `ui.with_item_width(w, |ui| ...)`.
+  `ui.with_font(font, size, |ui| ...)`, `ui.with_bold(|ui| ...)`,
+  `ui.with_item_width(w, |ui| ...)`.
 
 ## Window options
 

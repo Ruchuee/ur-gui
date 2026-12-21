@@ -25,8 +25,8 @@ what matters.
   is sized and then skipped, and the list clipper avoids submitting off-screen
   rows at all.
 - **Cache text.** Shaping is the one thing ur-gui does per string that ImGui
-  does not. The shape cache makes a repeated string a hash lookup, and
-  measuring and drawing share the entry ([text.md](text.md)).
+  does not. The cache of paragraphs makes a repeated string a hash lookup and a copy
+  of its quads, and measuring and drawing share the entry ([text.md](text.md)).
 - **Compact, index-linked state.** Windows, dock nodes and tables sit in arenas
   and refer to each other by index. Per-frame layout state is kept apart from
   rarely touched fields.
@@ -140,18 +140,19 @@ Constraints that are already reflected in the design:
 
 ### Results
 
-After milestone 5, in microseconds per frame on one core of a
-notebook processor:
+After milestone 6, in microseconds per frame on one core of a
+notebook processor, and what it was after milestone 5:
 
-| Scene | Dear ImGui | ur-gui | Ratio |
-| --- | ---: | ---: | ---: |
-| 240 visible widgets | 32 | 61 | 1.9 |
-| 100 windows | 79 | 118 | 1.5 |
-| 5000 buttons, most out of sight | 147 | 171 | 1.2 |
-| 4800 characters of text | 26 | 66 | 2.5 |
+| Scene | Dear ImGui | ur-gui | Ratio | Before |
+| --- | ---: | ---: | ---: | ---: |
+| 240 visible widgets | 31 | 45 | 1.4 | 61 |
+| 100 windows | 79 | 93 | 1.2 | 118 |
+| 5000 buttons, most out of sight | 144 | 156 | 1.1 | 171 |
+| 4800 characters of text | 25 | 21 | 0.9 | 66 |
 
-Goal 1 is not reached yet. The number of vertices and draw commands is the same;
-what costs more is text, which is laid out from scratch in every frame and makes up
-the larger part of all scenes. So far only the last text is remembered, for widgets
-that measure their label right before they draw it. The cache that comes with
-shaping in milestone 6 is where most of the difference has to go away.
+Text is faster than in Dear ImGui now, although it is shaped. Goal 1 is not reached yet for
+the rest: the number of vertices and draw commands is the same, but smooth shapes, above
+all circles and rounded corners, take longer to compute.
+
+Text that was not there in the last frames has to be shaped first. That takes about 0.1 µs
+per character for Latin letters and 0.4 µs for Arabic ones.

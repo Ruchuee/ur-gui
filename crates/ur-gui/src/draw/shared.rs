@@ -3,7 +3,7 @@ use super::baked::{self, BakedUvs};
 use super::triangulate::Triangulator;
 use super::{DrawFlags, RendererCapabilities};
 use crate::math::{Rect, Vec2};
-use crate::text::{Atlas, DEFAULT_FONT_SIZE, FontId, Fonts};
+use crate::text::{Atlas, DEFAULT_FONT_SIZE, FontId, Fonts, TextStyle};
 use crate::texture::{TextureId, TextureRequest};
 
 /// Radii below this have their segment count precomputed.
@@ -22,7 +22,7 @@ pub struct DrawShared {
     /// The clip rectangle of a list before any is pushed.
     pub(super) full_clip_rect: Rect,
     /// What [`Painter::text`](super::Painter::text) uses unless told otherwise.
-    pub(super) default_text: (FontId, f32),
+    pub(super) default_text: (FontId, TextStyle, f32),
 
     /// In physical pixels.
     pub(super) curve_max_error: f32,
@@ -62,7 +62,7 @@ impl DrawShared {
             uvs,
             initial_flags: DrawFlags::default(),
             full_clip_rect: Rect::new([-8192.0, -8192.0], [8192.0, 8192.0]),
-            default_text: (FontId::DEFAULT, DEFAULT_FONT_SIZE),
+            default_text: (FontId::DEFAULT, TextStyle::default(), DEFAULT_FONT_SIZE),
             curve_max_error: 1.12,
             circle_max_error: 0.0,
             arc_points: std::array::from_fn(|i| {
@@ -142,7 +142,11 @@ impl DrawShared {
     /// Chooses the font and the size of text for which none are given. In a
     /// [`Ui`](crate::Ui), these are the current ones.
     pub fn set_default_text(&mut self, font: FontId, size: f32) {
-        self.default_text = (font, size);
+        self.default_text = (font, TextStyle::default(), size);
+    }
+
+    pub(crate) fn set_default_style(&mut self, style: TextStyle) {
+        self.default_text.1 = style;
     }
 
     /// How far a tessellated curve may be from the real one, in physical pixels.

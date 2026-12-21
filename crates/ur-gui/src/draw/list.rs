@@ -4,6 +4,7 @@ use std::sync::Arc;
 use super::splitter::Splitter;
 use super::{DrawBuffers, DrawFlags, DrawShared};
 use crate::math::{Rect, Vec2, vec2};
+use crate::text::GlyphQuad;
 use crate::texture::TextureId;
 
 /// Vertices one index can tell apart.
@@ -331,6 +332,38 @@ impl DrawList {
             color,
         });
         self.buffers.vertices.extend_from_slice(&vertices);
+    }
+
+    /// Glyphs, moved by `offset`, which is in physical pixels like themselves.
+    pub(super) fn prim_glyphs(&mut self, quads: &[GlyphQuad], offset: Vec2, color: [u8; 4]) {
+        let pixel = self.fringe;
+        for quads in quads.chunk_by(|a, b| a.texture == b.texture) {
+            if quads[0].texture != self.header.texture {
+                self.set_texture(quads[0].texture);
+            }
+            // All at once, because most of what is drawn is text.
+            for quads in quads.chunks(MAX_VERTICES_PER_CMD / 4) {
+                let base = self.reserve(quads.len() * 6, quads.len() * 4);
+                let indices = &mut self.buffers.indices;
+                indices.extend((0..quads.len() as u32).flat_map(|i| {
+                    let base = base + i * 4;
+                    [base, base + 1, base + 2, base, base + 2, base + 3].map(|index| index as u16)
+                }));
+                self.buffers.vertices.extend(quads.iter().flat_map(|quad| {
+                    let points = [quad.rect.min, quad.rect.max].map(|p| (p + offset) * pixel);
+                    let points = Rect {
+                        min: points[0],
+                        max: points[1],
+                    };
+                    let (points, uvs) = (points.corners(), quad.uv.corners());
+                    std::array::from_fn::<_, 4, _>(|i| Vertex {
+                        pos: points[i],
+                        uv: uvs[i],
+                        color,
+                    })
+                }));
+            }
+        }
     }
 
     /// Whether coordinates or lengths are whole numbers of physical pixels.

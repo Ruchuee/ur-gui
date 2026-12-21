@@ -1,6 +1,6 @@
 use super::{Fill, Painter};
 use crate::math::{F26Dot6, Rect, Vec2, vec2};
-use crate::text::{FontId, TextRequest};
+use crate::text::{FontId, TextRequest, TextStyle, Weight};
 
 /// Text about to be drawn. Finish it with [`fill`](Self::fill), or ask for its size with
 /// [`measure`](Self::measure).
@@ -13,6 +13,7 @@ pub struct Text<'p, 'a, 't> {
     pos: Vec2,
     text: &'t str,
     font: FontId,
+    style: TextStyle,
     size: f32,
     wrap_width: Option<f32>,
     clip_rect: Option<Rect>,
@@ -20,12 +21,13 @@ pub struct Text<'p, 'a, 't> {
 
 impl<'p, 'a, 't> Text<'p, 'a, 't> {
     pub(super) fn new(painter: &'p mut Painter<'a>, pos: Vec2, text: &'t str) -> Self {
-        let (font, size) = painter.shared.default_text;
+        let (font, style, size) = painter.shared.default_text;
         Self {
             painter,
             pos,
             text,
             font,
+            style,
             size,
             wrap_width: None,
             clip_rect: None,
@@ -34,6 +36,17 @@ impl<'p, 'a, 't> Text<'p, 'a, 't> {
 
     pub fn font(mut self, font: FontId) -> Self {
         self.font = font;
+        self
+    }
+
+    /// How heavy the letters are, for example [`Weight::BOLD`] or 600.
+    pub fn weight(mut self, weight: impl Into<Weight>) -> Self {
+        self.style.weight = Some(weight.into());
+        self
+    }
+
+    pub fn italic(mut self, italic: bool) -> Self {
+        self.style.italic = Some(italic);
         self
     }
 
@@ -60,6 +73,7 @@ impl<'p, 'a, 't> Text<'p, 'a, 't> {
         TextRequest {
             text: self.text,
             font: self.font,
+            style: self.style,
             size: self.size,
             density: self.painter.list.density,
             wrap_width: self.wrap_width,
@@ -87,8 +101,7 @@ impl<'p, 'a, 't> Text<'p, 'a, 't> {
         // what hinting assumes; horizontally there are finer steps.
         let origin = self.pos * density;
         let (left, top) = (F26Dot6::from_f32(origin.x), origin.y.round() as i32);
-        let size = fonts.physical_size(self.font, self.size, density);
-        let metrics = fonts.line_metrics(self.font, size);
+        let metrics = fonts.line_metrics(self.font, self.size, density);
 
         // What is out of sight can be skipped, unless it is about to be moved.
         let clip = if list.in_transform {
@@ -96,77 +109,80 @@ impl<'p, 'a, 't> Text<'p, 'a, 't> {
         } else {
             list.header.clip_rect
         };
-        let line_at = |y: f32| (y * density - top as f32) / metrics.height as f32;
         // One more on either side, as glyphs may be higher than their line.
+        let line_at = |y: f32| (y * density - top as f32) / metrics.height as f32;
         let first = (line_at(clip.min.y).floor() - 1.0).max(0.0) as usize;
         let end = (line_at(clip.max.y).ceil() + 1.0).max(0.0) as usize;
-        if first >= end {
-            return;
-        }
 
-        let mut layout = std::mem::take(&mut fonts.layout);
-        fonts.layout(&request, first..end, &mut layout);
-        // No glyph is wider than this, apart from ornaments.
-        let reach = 4.0 * size.to_f32() * pixel;
         let texture = list.header.texture;
-        let mut current = None;
-        for line in &layout.lines {
-            if line.number < first || line.number >= end {
-                continue;
+        let mut number = 0;
+        // Of the whole text. Lines that start at the right need to know.
+        let mut width = None;
+        for text in request.paragraphs() {
+            if number >= end {
+                break;
             }
-            let baseline = top + line.number as i32 * metrics.height + metrics.ascent;
-            let mut x = left;
-            for glyph in &layout.glyphs[line.glyphs.clone()] {
-                let pen = x;
-                x += glyph.advance;
-                let Some(id) = glyph.id else {
-                    continue;
+            if number < first {
+                // Without wrapping, there is no need to look at a line to know that it is one.
+                let lines = match request.wrap_width {
+                    Some(_) => fonts.paragraph(&request, text).lines.len(),
+                    None => 1,
                 };
-                let strike = match current {
-                    Some((face, strike)) if face == glyph.face => strike,
-                    _ => {
-                        let strike = fonts.strike(self.font, glyph.face, size);
-                        current = Some((glyph.face, strike));
-                        strike
+                if number + lines <= first {
+                    number += lines;
+                    continue;
+                }
+            }
+            let mut paragraph = fonts.drawable_paragraph(&request, text, left.fract(), atlas);
+            if paragraph.is_rtl && width.is_none() {
+                width = Some((fonts.measure(&request).x * density).round() as i32);
+                paragraph = fonts.drawable_paragraph(&request, text, left.fract(), atlas);
+            }
+            for line in &paragraph.lines {
+                let baseline = top + number as i32 * metrics.height + metrics.ascent;
+                let mut x = left.floor();
+                if let (true, Some(width)) = (paragraph.is_rtl, width) {
+                    x += width - line.width.ceil();
+                }
+                number += 1;
+                let offset = vec2(x as f32, baseline as f32);
+                let to_logical = |rect: Rect| Rect {
+                    min: (rect.min + offset) * pixel,
+                    max: (rect.max + offset) * pixel,
+                };
+                let bounds = to_logical(line.bounds);
+                let quads = &paragraph.quads[line.quads.clone()];
+                if quads.is_empty() || !bounds.overlaps(clip) {
+                    continue;
+                }
+                let is_cut = self
+                    .clip_rect
+                    .is_some_and(|clip| !clip.contains_rect(bounds));
+                if !is_cut && clip.contains_rect(bounds) {
+                    list.prim_glyphs(quads, offset, color);
+                    continue;
+                }
+                for quad in quads {
+                    let mut rect = to_logical(quad.rect);
+                    let mut uv = quad.uv;
+                    if !rect.overlaps(clip) {
+                        continue;
                     }
-                };
-                let pen_x = pen.to_f32() * pixel;
-                if pen_x - reach > clip.max.x || pen_x + reach < clip.min.x {
-                    continue;
+                    if let Some(clip) = self.clip_rect
+                        && !cut(&mut rect, &mut uv, clip)
+                    {
+                        continue;
+                    }
+                    if quad.texture != list.header.texture {
+                        list.set_texture(quad.texture);
+                    }
+                    list.prim_rect_uv(rect, uv, color);
                 }
-                let Some(image) = fonts.glyph(strike, id, pen, atlas) else {
-                    continue;
-                };
-                let min = vec2(image.left, baseline as f32 + image.top);
-                let uv = image.place.uv();
-                let extent = uv.size() * image.stretch;
-                let mut rect = Rect {
-                    min: min * pixel,
-                    max: (min + extent) * pixel,
-                };
-                if !rect.overlaps(clip) {
-                    continue;
-                }
-                // Negative coordinates tell the shader that this is text.
-                let mut uv = Rect {
-                    min: -uv.min,
-                    max: -uv.max,
-                };
-                if let Some(clip) = self.clip_rect
-                    && !cut(&mut rect, &mut uv, clip)
-                {
-                    continue;
-                }
-                if image.place.texture != list.header.texture {
-                    list.set_texture(image.place.texture);
-                }
-                list.prim_rect_uv(rect, uv, color);
             }
         }
         if list.header.texture != texture {
             list.set_texture(texture);
         }
-        fonts.layout = layout;
     }
 }
 

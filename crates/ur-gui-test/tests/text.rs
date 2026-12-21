@@ -2,9 +2,11 @@
 
 use ur_gui::draw::{DrawData, DrawList, DrawShared, Painter, TextGamma};
 use ur_gui::math::{Color, Rect, Vec2, vec2};
-use ur_gui::text::{Font, FontError, FontId, Fonts, Hinting};
+use ur_gui::text::{Font, FontEntry, FontError, FontId, Fonts, Hinting};
 use ur_gui::texture::TextureRequest;
-use ur_gui_test::fonts::{DEJAVU, HEROS, INTER, load_fonts};
+use ur_gui_test::fonts::{
+    ARABIC, DEJAVU, DEVANAGARI, HEBREW, HEROS, INTER, INTER_VARIABLE, SCRIPTS, load_fonts,
+};
 use ur_gui_test::{Image, SoftwareRenderer};
 
 const SIZE: [f32; 2] = [400.0, 300.0];
@@ -309,4 +311,205 @@ fn another_font_changes_the_size_of_a_text() {
     assert_ne!(ui.measure(text, 1000.0), before);
     // Nor another width.
     assert!(ui.measure(text, 40.0).y > before.y);
+}
+
+/// Draws a text and returns the image and the number of glyphs.
+fn draw(font: Font, text: &str) -> (Image, usize) {
+    let mut ui = Ui::new();
+    let font = ui.shared.fonts_mut().add(font);
+    let (image, _) = ui.frame(|p| p.text([20.0, 20.0], text).font(font).fill(Color::WHITE));
+    (image, ui.data.total_vertices() / 4)
+}
+
+fn width(font: Font, text: &str) -> f32 {
+    let mut ui = Ui::new();
+    let font = ui.shared.fonts_mut().add(font);
+    let mut p = Painter::new(&mut ui.list, &mut ui.shared);
+    p.text([0.0, 0.0], text).font(font).size(100.0).measure().x
+}
+
+#[test]
+fn letters_are_kerned() {
+    let font = || Font::new([INTER]);
+    let apart = width(font(), "A") + width(font(), "V");
+    assert!(width(font(), "AV") < apart - 3.0);
+    let unkerned = width(font().feature(b"kern", 0), "AV");
+    assert!((unkerned - apart).abs() <= 2.0);
+}
+
+#[test]
+fn letters_join_and_combine() {
+    // The vowel sign goes before the consonants, which make up one glyph.
+    let font = || Font::new([DEVANAGARI]);
+    assert_eq!(draw(font(), "क्षि").1, 2);
+    // A letter looks different when another one follows, or would if it was in this font.
+    let font = || Font::new([ARABIC]).or(INTER);
+    let alone = width(font(), "س");
+    assert!(width(font(), "سس") < 1.8 * alone);
+    assert!(width(font(), "س\u{200d}") < 0.8 * alone);
+}
+
+#[test]
+fn right_to_left_text_is_reordered() {
+    // Without kerning, which depends on the direction.
+    let font = || Font::new([HEBREW]).or(INTER).feature(b"kern", 0);
+    // An override makes letters go from left to right.
+    let (expected, _) = draw(font(), "\u{202d}םולש abc");
+    assert!(draw(font(), "\u{202a}שלום abc").0 == expected);
+    // Without, the text is Hebrew as a whole, as is where it ends.
+    let (expected, _) = draw(font(), "\u{202d}!abc,םולש");
+    assert!(draw(font(), "שלום,abc!").0 == expected);
+}
+
+#[test]
+fn right_to_left_lines_end_at_the_same_place() {
+    let mut ui = Ui::new();
+    let font = ui.shared.fonts_mut().add(Font::new([HEBREW]));
+    // The first line is shorter, by one letter.
+    let text = "לום שלום";
+    let line = |p: &mut Painter<'_>, x: f32, text: &str| {
+        p.text([x, 20.0], text).font(font).fill(Color::WHITE);
+    };
+    let measure = |p: &mut Painter<'_>, text| p.text([0.0; 2], text).font(font).measure();
+    let mut widths = [0.0; 2];
+    let (wrapped, _) = ui.frame(|p| {
+        widths = ["לום", "שלום"].map(|text| measure(p, text).x);
+        let text = p.text([20.0, 20.0], text).font(font);
+        text.wrap_width(widths[1]).fill(Color::WHITE);
+    });
+    let (expected, _) = ui.frame(|p| {
+        line(p, 20.0 + widths[1] - widths[0], "לום");
+        let height = measure(p, "לום").y;
+        p.text([20.0, 20.0 + height], "שלום")
+            .font(font)
+            .fill(Color::WHITE);
+    });
+    assert!(wrapped == expected);
+}
+
+#[test]
+fn styles() {
+    for family in [INTER, DEJAVU, HEROS, INTER_VARIABLE] {
+        let font = || Font::new([family]);
+        let normal = width(font(), "nnnn");
+        assert!(width(font().weight(700), "nnnn") > normal + 4.0, "{family}");
+        assert!(draw(font().italic(), "nn").0 != draw(font(), "nn").0);
+
+        // Lines do not move when something in them is bold.
+        let mut ui = Ui::new();
+        let id = ui.shared.fonts_mut().add(font());
+        let mut p = Painter::new(&mut ui.list, &mut ui.shared);
+        let height = p.text([0.0; 2], "x").font(id).measure().y;
+        let bold = p.text([0.0; 2], "x").font(id).weight(700).italic(true);
+        assert_eq!(bold.measure().y, height);
+        // One that is bold already can be made normal.
+        let heavy = p.fonts().add(font().weight(700));
+        let light = p.text([0.0; 2], "nnnn").font(heavy).weight(400).size(100.0);
+        assert_eq!(light.measure().x, normal, "{family}");
+    }
+}
+
+#[test]
+fn large_and_small_text_can_have_different_shapes() {
+    let mut ui = Ui::new();
+    let fonts = ui.shared.fonts_mut();
+    let auto = fonts.add(Font::new([INTER_VARIABLE]));
+    let small = fonts.add(Font::new([INTER_VARIABLE]).axis(b"opsz", 14.0));
+    let mut p = Painter::new(&mut ui.list, &mut ui.shared);
+    let mut width = |font, size| {
+        let text = p.text([0.0; 2], "Large and small letters").font(font);
+        text.size(size).measure().x
+    };
+    assert_eq!(width(auto, 14.0), width(small, 14.0));
+    assert!(width(auto, 32.0) < width(small, 32.0));
+}
+
+#[test]
+fn options_of_a_family() {
+    let entry = || FontEntry::new(DEJAVU);
+    let normal = width(Font::new([entry()]), "ii");
+    let spaced = width(Font::new([entry().letter_spacing(0.1)]), "ii");
+    assert_eq!(spaced, normal + 20.0);
+    assert_eq!(width(Font::new([entry().min_advance(1.0)]), "ii"), 200.0);
+    assert_eq!(width(Font::new([entry().max_advance(0.5)]), "MM"), 100.0);
+    let double = width(Font::new([entry().scale(2.0)]), "ii");
+    assert!((double - 2.0 * normal).abs() <= 1.0);
+    // Only the letter in the range is from the first family.
+    let mixed = Font::new([entry().range('i'..='i')]).or(INTER);
+    let expected = width(Font::new([entry()]), "i") + width(Font::new([INTER]), "M");
+    assert!((width(mixed, "iM") - expected).abs() <= 2.0);
+}
+
+#[test]
+fn a_character_is_from_one_font_with_its_accents() {
+    // Whether it is written as one or as two.
+    let font = || Font::new([INTER]).or(DEJAVU);
+    assert!(draw(font(), "e\u{301}").0 == draw(font(), "\u{e9}").0);
+}
+
+#[test]
+fn only_fonts_of_the_application() {
+    let mut fonts = Fonts::new();
+    load_fonts(&mut fonts);
+    for (family, text) in SCRIPTS {
+        let without = fonts.add(Font::new([INTER]));
+        let with = fonts.add(Font::new([INTER]).or(family));
+        for c in text.chars().filter(|c| *c != ' ') {
+            assert!(!fonts.has_glyph(without, c));
+            assert!(fonts.has_glyph(with, c), "{c} in {family}");
+        }
+    }
+}
+
+/// What can be found depends on what is installed, so this only checks what has to be the case
+/// anywhere.
+#[test]
+fn fonts_of_the_system() {
+    let mut fonts = Fonts::new();
+    load_fonts(&mut fonts);
+    let font = fonts.add(Font::new([DEVANAGARI]));
+    assert!(!fonts.has_glyph(font, 'a'));
+    fonts.use_system_fonts(true);
+    let has_fonts = Fonts::new().has_glyph(FontId::DEFAULT, 'a');
+    assert_eq!(fonts.has_glyph(font, 'a'), has_fonts);
+    // Not a character, so nothing has it.
+    assert!(!fonts.has_glyph(font, '\u{10fffe}'));
+    fonts.use_system_fonts(false);
+    assert!(!fonts.has_glyph(font, 'a'));
+}
+
+#[test]
+fn broken_and_unusual_text() {
+    let mut ui = Ui::new();
+    let fonts = ui.shared.fonts_mut();
+    let families = SCRIPTS.map(|(family, _)| family);
+    let font = fonts.add(Font::new(families).or(INTER));
+    let nothing = fonts.add(Font::new(["There is no such font"]));
+    for text in [
+        "\u{301}",
+        "\u{200d}\u{fe0f}",
+        "\u{202e}",
+        "\u{202e}\u{2066}abc\u{202c}",
+        "\t\t",
+        "\r",
+        "a\0b\u{7}",
+        "ि",
+        "سل\tشל\t日",
+        "\u{feff}x",
+        "\u{e000}\u{10ffff}",
+        "🏳\u{fe0f}\u{200d}🌈",
+        "   ",
+        "שלום   ",
+        "\n\n",
+    ] {
+        for font in [font, nothing] {
+            for width in [0.0, 1.0, 30.0, 1000.0] {
+                ui.frame(|p| {
+                    let text = p.text([200.0, 20.0], text).font(font);
+                    text.wrap_width(width).fill(Color::WHITE);
+                });
+            }
+            ui.frame(|p| p.text([200.0, 20.0], text).font(font).fill(Color::WHITE));
+        }
+    }
 }

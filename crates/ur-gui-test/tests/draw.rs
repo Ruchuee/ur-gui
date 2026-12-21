@@ -73,4 +73,7 @@ golden_tests! {
     text_layout
     text_colors
     text_large
+    text_styles
+    text_scripts
+    text_options
 }

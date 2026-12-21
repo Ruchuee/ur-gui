@@ -92,6 +92,12 @@ fn build(ui: &mut Ui) {
 #[test]
 fn a_steady_frame_does_not_allocate() {
     let mut ui = Harness::new([800.0, 600.0], 1.0);
+    // Scrolls through everything and back, because a glyph that is new does need memory.
+    for i in 0..200 {
+        ui.move_mouse([100.0, 280.0]);
+        ui.wheel([0.0, if i < 100 { -1.0 } else { 1.0 }]);
+        ui.frame(build);
+    }
     let mut count = |what: &str, frames: usize, act: &mut dyn FnMut(&mut Harness, usize)| {
         // All buffers get to their size, and all glyphs are drawn once.
         for i in 0..frames {
