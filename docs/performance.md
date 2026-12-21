@@ -42,7 +42,7 @@ what matters.
   ([rendering.md](rendering.md)).
 - **Small buffers.** 20-byte vertices and 16-bit indices with a base vertex.
 - **Partial texture updates.** New glyphs upload as rectangles. The atlas is
-  never re-uploaded whole.
+  only uploaded whole when it grows or is repacked.
 
 ## Idle
 

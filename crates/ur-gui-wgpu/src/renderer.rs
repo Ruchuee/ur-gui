@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::mem::size_of;
 
 use ur_gui::draw::{
-    DrawBuffers, DrawCallback, DrawData, RendererCapabilities, ScissorRect, Vertex, shader,
+    DrawBuffers, DrawCallback, DrawData, RendererCapabilities, ScissorRect, Vertex,
+    shader::{self, TextureInfo},
 };
 use ur_gui::texture::{TextureFormat, TextureId, TextureKind, TextureRequest};
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
@@ -44,6 +45,9 @@ impl RendererOptions {
 struct Viewport {
     scale: [f32; 2],
     offset: [f32; 2],
+    gamma: f32,
+    contrast: f32,
+    padding: [f32; 2],
 }
 
 impl Viewport {
@@ -54,6 +58,9 @@ impl Viewport {
         Self {
             scale,
             offset: [-1.0 - data.pos.x * scale[0], 1.0 - data.pos.y * scale[1]],
+            gamma: data.text_gamma.gamma,
+            contrast: data.text_gamma.contrast,
+            padding: [0.0; 2],
         }
     }
 }
@@ -125,8 +132,6 @@ pub struct Renderer {
     viewport_buffer: wgpu::Buffer,
     viewport_group: wgpu::BindGroup,
     texture_layout: wgpu::BindGroupLayout,
-    /// The shader's `TextureInfo` for each kind of texture.
-    texture_infos: [wgpu::Buffer; 3],
 
     vertices: GrowingBuffer,
     indices: GrowingBuffer,
@@ -173,7 +178,11 @@ impl Renderer {
         let viewport_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ur-gui viewport"),
             entries: &[
-                uniform(0, wgpu::ShaderStages::VERTEX, size_of::<Viewport>() as u64),
+                uniform(
+                    0,
+                    wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    size_of::<Viewport>() as u64,
+                ),
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -195,7 +204,11 @@ impl Renderer {
                     },
                     count: None,
                 },
-                uniform(1, wgpu::ShaderStages::FRAGMENT, 16),
+                uniform(
+                    1,
+                    wgpu::ShaderStages::FRAGMENT,
+                    size_of::<TextureInfo>() as u64,
+                ),
             ],
         });
 
@@ -227,13 +240,6 @@ impl Renderer {
                 },
             ],
         });
-        let texture_infos = [0u32, 1, 2].map(|kind| {
-            device.create_buffer_init(&BufferInitDescriptor {
-                label: Some("ur-gui texture kind"),
-                contents: bytemuck::cast_slice(&[kind, 0, 0, 0]),
-                usage: wgpu::BufferUsages::UNIFORM,
-            })
-        });
 
         let pipeline = create_pipeline(
             device,
@@ -252,7 +258,6 @@ impl Renderer {
             viewport_buffer,
             viewport_group,
             texture_layout,
-            texture_infos,
             vertices: GrowingBuffer::new("ur-gui vertices", wgpu::BufferUsages::VERTEX),
             indices: GrowingBuffer::new("ur-gui indices", wgpu::BufferUsages::INDEX),
             textures: HashMap::new(),
@@ -295,7 +300,8 @@ impl Renderer {
                 });
                 self.write_texture(&texture, *format, [0, 0], *size, pixels);
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                let bind_group = self.bind_texture(&view, shader::shader_kind(*format, *kind));
+                let bind_group =
+                    self.bind_texture(&view, TextureInfo::new(*id, *size, *format, *kind));
                 let entry = Texture {
                     texture: Some((texture, *format)),
                     bind_group,
@@ -342,7 +348,12 @@ impl Renderer {
         );
     }
 
-    fn bind_texture(&self, view: &wgpu::TextureView, shader_kind: u32) -> wgpu::BindGroup {
+    fn bind_texture(&self, view: &wgpu::TextureView, info: TextureInfo) -> wgpu::BindGroup {
+        let info = self.device.create_buffer_init(&BufferInitDescriptor {
+            label: Some("ur-gui texture info"),
+            contents: bytemuck::bytes_of(&info),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ur-gui texture"),
             layout: &self.texture_layout,
@@ -353,7 +364,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: self.texture_infos[shader_kind as usize].as_entire_binding(),
+                    resource: info.as_entire_binding(),
                 },
             ],
         })
@@ -404,7 +415,7 @@ impl Renderer {
         };
         let entry = Texture {
             texture: None,
-            bind_group: self.bind_texture(view, shader::shader_kind(format, kind)),
+            bind_group: self.bind_texture(view, TextureInfo::new(id, [1, 1], format, kind)),
         };
         self.textures.insert(id, entry);
     }

@@ -41,7 +41,8 @@ this table and the document it points to.
 | Colors | One `Color` type of four `f32`, packed to 8 bits per channel in vertices. |
 | Font rasterizer | Pure Rust: skrifa (outlines, hinting) and zeno (coverage). No FreeType, no stb_truetype. One built-in implementation, not a plug-in interface. |
 | Text antialiasing | LCD subpixel on opaque targets, greyscale on transparent ones, chosen automatically. |
-| Font sizes | Quantized to 1/64 px. Glyph advances kept in 1/64 px. A per-font option rounds both to whole pixels. |
+| Font size | The em size, as in CSS, not the line height as in ImGui. 14 px by default. |
+| Size precision | Quantized to 1/64 px. Glyph advances kept in 1/64 px. A per-font option rounds both to whole pixels. |
 | Glyph positioning | Horizontal subpixel offsets, cached per offset bin. |
 | Gamma | Luminance-aware coverage correction with gamma and contrast controls. |
 | Text extras | Shaping (kerning, ligatures, complex scripts), color emoji, variable fonts, system font lookup and fallback. |

@@ -158,7 +158,7 @@ Each milestone ends with something that runs.
 | 0 | Groundwork | Decisions, design docs, workspace, upstream pin. | Done. |
 | 1 | Foundations and draw lists | `math`, `id`, `texture`, style data, the flags and enums of these modules, the complete `DrawList` except text, `DrawData`, and a software reference renderer for tests. | Done. |
 | 2 | First pixels | `ur-gui-wgpu` and `ur-gui-winit` for a single viewport, the input event types, and an example that draws with `DrawList` directly. | Done. |
-| 3 | Text I | Text stages 1 and 2: fonts, the system default, rasterizing, hinting, subpixel bins, the atlas, texture updates, gamma. | The example shows text at several sizes and scale factors. |
+| 3 | Text I | Text stages 1 and 2: fonts, the system default, rasterizing, hinting, subpixel bins, the atlas, texture updates, gamma. | Done. |
 | 4 | Vulkan | `ur-gui-ash`. A second renderer proves the backend contract before more is built on it. | The example runs on both renderers with matching output. |
 | 5 | Window core | `Context` and the frame lifecycle, the input queue, windows, child windows, scrolling, layout and item submission, IDs, hover and active logic, basic widgets, style scopes, settings, idle mode, animation state. Benchmarks and the allocation test start here. | A multi-window example works with the mouse, sleeps when untouched, and allocates nothing in a steady frame. |
 | 6 | Text II | Text stage 3: shaping and its cache, fallback, variable fonts, synthesized styles. | Mixed-script text renders correctly with the system fonts. |
@@ -185,7 +185,8 @@ There is no comparison against C++ output. ur-gui is tested on its own terms.
 - **Golden images.** A software renderer in `crates/ur-gui-test` draws
   `DrawData` exactly as [rendering.md](rendering.md) specifies. Draw
   primitives, glyphs and whole UI scenes are compared against stored images, at
-  several scale factors. `UPDATE_GOLDEN=1 cargo test -p ur-gui-test` rewrites
+  several scale factors. Text uses the fonts in `crates/ur-gui-test/fonts`, never
+  those of the system. `UPDATE_GOLDEN=1 cargo test -p ur-gui-test` rewrites
   them; look at every changed image before committing it. On a mismatch, the
   image and its differences are in `target/golden`.
 - **Backend conformance.** Each renderer backend draws the same scenes

@@ -55,7 +55,8 @@ pub(super) const SIZE: [u32; 2] = {
     size
 };
 
-/// Texture coordinates of a prerendered line's cross section.
+/// Texture coordinates of a prerendered line's cross section. Like all others here, they are
+/// in texels.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct LineUv {
     /// The transparent edge on either side.
@@ -111,8 +112,6 @@ pub(super) const fn corner_size(radius: usize, thickness: usize) -> usize {
 
 /// Renders the block at `origin` into a single-channel texture.
 pub(super) fn bake(texture: &mut TextureData, origin: [u32; 2]) -> BakedUvs {
-    let [width, height] = texture.size();
-    let scale = vec2(1.0 / width as f32, 1.0 / height as f32);
     let mut uvs = BakedUvs {
         white: Vec2::ZERO,
         lines: [LineUv::default(); DETAILED_LINES + WIDE_LINES],
@@ -142,7 +141,7 @@ pub(super) fn bake(texture: &mut TextureData, origin: [u32; 2]) -> BakedUvs {
                 }
             });
             let min = vec2((x + 1) as f32, (y + 1) as f32);
-            *corner = Rect::new(min * scale, (min + Vec2::splat(size as f32)) * scale);
+            *corner = Rect::new(min, min + Vec2::splat(size as f32));
             x += cell.width;
             row_height = cell.height;
         }
@@ -156,8 +155,7 @@ pub(super) fn bake(texture: &mut TextureData, origin: [u32; 2]) -> BakedUvs {
         height: WHITE_SIZE,
     };
     texture.write_rows(white, |_, texels| texels.fill(255));
-    uvs.white =
-        (vec2(white.x as f32, white.y as f32) + Vec2::splat(WHITE_SIZE as f32 * 0.5)) * scale;
+    uvs.white = vec2(white.x as f32, white.y as f32) + Vec2::splat(WHITE_SIZE as f32 * 0.5);
 
     let area = TextureRect {
         x: left + WHITE_SIZE,
@@ -196,9 +194,9 @@ pub(super) fn bake(texture: &mut TextureData, origin: [u32; 2]) -> BakedUvs {
             inv_width = 1.0 / line_width as f32;
         }
         uvs.lines[row] = LineUv {
-            u: u.map(|u| (area.x as f32 + u) * scale.x),
+            u: u.map(|u| area.x as f32 + u),
             // The middle of the row, so that neighboring rows are never sampled.
-            v: (area.y as f32 + row as f32 + 0.5) * scale.y,
+            v: area.y as f32 + row as f32 + 0.5,
             inv_width,
         };
     });
@@ -287,9 +285,7 @@ mod tests {
 
     /// The texel containing a texture coordinate.
     fn texel(texture: &TextureData, u: f32, v: f32) -> u8 {
-        let [w, h] = texture.size();
-        let (x, y) = ((u * w as f32) as usize, (v * h as f32) as usize);
-        texture.pixels()[y * w as usize + x]
+        texture.pixels()[v as usize * texture.size()[0] as usize + u as usize]
     }
 
     #[test]
@@ -326,10 +322,7 @@ mod tests {
     #[test]
     fn corners_are_covered_where_they_meet_the_edges() {
         let (texture, uvs) = baked();
-        let half = vec2(
-            0.5 / texture.size()[0] as f32,
-            0.5 / texture.size()[1] as f32,
-        );
+        let half = Vec2::splat(0.5);
         for radius in 1..=MAX_CORNER_RADIUS {
             let filled = uvs.corner(radius, 0);
             let inner = filled.max - half;

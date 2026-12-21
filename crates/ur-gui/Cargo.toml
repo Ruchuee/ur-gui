@@ -16,3 +16,7 @@ bytemuck = ["dep:bytemuck"]
 [dependencies]
 bitflags = "2.13"
 bytemuck = { version = "1.25", features = ["derive"], optional = true }
+# The text stack. skrifa and fontique share `read-fonts`; bump them together.
+fontique = { version = "0.14", features = ["fontconfig-dlopen"] }
+skrifa = "0.50"
+zeno = "0.3"

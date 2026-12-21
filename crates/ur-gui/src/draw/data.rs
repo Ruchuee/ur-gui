@@ -27,6 +27,35 @@ pub struct RendererCapabilities {
     pub max_texture_size: u32,
 }
 
+/// How the coverage of text is adjusted to its color, so that it looks equally heavy in light
+/// and dark. See `docs/text.md`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextGamma {
+    /// The exponent of the display that is corrected for. 1 turns the correction off.
+    pub gamma: f32,
+    /// Extra weight for dark text, from 0 to 1.
+    pub contrast: f32,
+}
+
+impl TextGamma {
+    /// Uses coverage as it is.
+    pub const OFF: Self = Self {
+        gamma: 1.0,
+        contrast: 0.0,
+    };
+}
+
+impl Default for TextGamma {
+    /// Text on a dark background gets a little heavier, and dark text stays as heavy as it is
+    /// without correction.
+    fn default() -> Self {
+        Self {
+            gamma: 1.4,
+            contrast: 0.5,
+        }
+    }
+}
+
 /// A clip rectangle in physical pixels, relative to the render target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScissorRect {
@@ -50,6 +79,8 @@ pub struct DrawData {
     pub size: Vec2,
     /// Physical pixels per logical pixel.
     pub scale: f32,
+    /// Stays as it is from frame to frame.
+    pub text_gamma: TextGamma,
     /// Back to front.
     lists: Vec<DrawBuffers>,
     /// Buffers of earlier frames, the first list's on top.

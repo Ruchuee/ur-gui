@@ -68,4 +68,9 @@ golden_tests! {
     channels
     flags
     gradient_transform
+    text
+    text_hinting
+    text_layout
+    text_colors
+    text_large
 }

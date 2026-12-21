@@ -1,11 +1,13 @@
-//! Draws with `DrawList` directly, in a winit window, with wgpu.
+//! Draws shapes and text with `DrawList` directly, in a winit window, with wgpu.
 //!
 //! ```sh
 //! cargo run -p ur-gui-demo --example draw_list
 //! ```
 //!
+//! - Tab switches between shapes and text.
 //! - Drag with the left mouse button to draw on the canvas, click the right one to undo.
-//! - The mouse wheel changes the thickness of lines.
+//! - The mouse wheel changes the thickness of lines, or the size of text.
+//! - Plus and minus change the scale factor.
 //! - Space starts and stops the animation; without it the example sleeps.
 //! - 1, 2 and 3 choose the dark, light and classic colors.
 //!
@@ -13,6 +15,7 @@
 //! `WGPU_POWER_PREF=low`.
 
 mod scene;
+mod text_page;
 
 use std::error::Error;
 use std::sync::Arc;
@@ -20,6 +23,7 @@ use std::time::Instant;
 
 use scene::Scene;
 use ur_gui::draw::{DrawData, DrawList, DrawShared, Painter};
+use ur_gui::input::Event;
 use ur_gui::texture::TextureRequest;
 use ur_gui_wgpu::{Renderer, RendererOptions};
 use ur_gui_winit::Platform;
@@ -143,7 +147,8 @@ impl State {
         surface.configure(&device, &config);
 
         let renderer = Renderer::new(&device, &queue, RendererOptions::new(config.format));
-        let shared = DrawShared::new();
+        let mut shared = DrawShared::new();
+        shared.set_renderer(renderer.capabilities());
         window.request_redraw();
         Ok(Self {
             list: DrawList::new(&shared, platform.scale()),
@@ -154,7 +159,7 @@ impl State {
             device,
             queue,
             renderer,
-            scene: Scene::new(),
+            scene: Scene::new(shared.fonts_mut()),
             last_frame: Instant::now(),
             shared,
             data: DrawData::default(),
@@ -170,6 +175,12 @@ impl State {
                 | WindowEvent::Occluded(false)
         );
         self.platform.window_event(event, |event| {
+            let event = match event {
+                Event::MouseMove { pos } => Event::MouseMove {
+                    pos: pos / self.scene.zoom(),
+                },
+                event => event,
+            };
             self.scene.event(&event);
             redraw = true;
         });
@@ -217,7 +228,9 @@ impl State {
         if self.scene.advance(seconds) {
             self.window.request_redraw();
         }
-        let (size, scale) = (self.platform.size(), self.platform.scale());
+        let zoom = self.scene.zoom();
+        let (size, scale) = (self.platform.size() / zoom, self.platform.scale() * zoom);
+        self.shared.begin_frame();
         self.list.reset(&self.shared, scale);
         let mut painter = Painter::new(&mut self.list, &mut self.shared);
         self.scene.draw(&mut painter, size);
@@ -225,7 +238,7 @@ impl State {
         self.data.add_list(&mut self.list);
 
         // Draw it.
-        self.shared.texture().take_requests(&mut self.requests);
+        self.shared.take_texture_requests(&mut self.requests);
         for request in self.requests.drain(..) {
             self.renderer.apply(&request);
         }

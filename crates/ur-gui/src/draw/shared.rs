@@ -1,20 +1,22 @@
-use super::DrawFlags;
 use super::arc::{ARC_SAMPLES, auto_segment_count, radius_for_segment_count};
 use super::baked::{self, BakedUvs};
 use super::triangulate::Triangulator;
+use super::{DrawFlags, RendererCapabilities};
 use crate::math::{Rect, Vec2};
-use crate::texture::{TextureData, TextureFormat, TextureId, TextureKind};
+use crate::text::{Atlas, Fonts, Layout};
+use crate::texture::{TextureId, TextureRequest};
 
 /// Radii below this have their segment count precomputed.
 const CACHED_RADII: usize = 64;
 
 /// What all draw lists of a context have in common: lookup tables, tessellation tolerances,
-/// scratch buffers and the texture with prerendered lines and corners.
+/// scratch buffers, the fonts, and the atlas with glyphs and prerendered lines and corners.
 ///
 /// Ported from `ImDrawListSharedData`.
 #[derive(Debug)]
 pub struct DrawShared {
-    pub(super) texture: TextureData,
+    pub(super) fonts: Fonts,
+    pub(super) atlas: Atlas,
     pub(super) uvs: BakedUvs,
     pub(super) initial_flags: DrawFlags,
     /// The clip rectangle of a list before any is pushed.
@@ -36,6 +38,7 @@ pub struct DrawShared {
     pub(super) normals: Vec<Vec2>,
     pub(super) lengths_sq: Vec<f32>,
     pub(super) triangulator: Triangulator,
+    pub(super) layout: Layout,
 }
 
 impl Default for DrawShared {
@@ -46,15 +49,15 @@ impl Default for DrawShared {
 
 impl DrawShared {
     pub fn new() -> Self {
-        let mut texture = TextureData::new(
-            TextureId::Managed(0),
-            baked::SIZE,
-            TextureFormat::R8,
-            TextureKind::Coverage,
-        );
-        let uvs = baked::bake(&mut texture, [0, 0]);
+        let mut atlas = Atlas::new();
+        // The first rectangle always stays where it is, and with it the coordinates.
+        let [width, height] = baked::SIZE;
+        let place = atlas.insert(width, height).map(|id| atlas.rect(id).rect);
+        let origin = place.map_or([0, 0], |rect| [rect.x, rect.y]);
+        let uvs = baked::bake(atlas.page_mut(0), origin);
         let mut shared = Self {
-            texture,
+            fonts: Fonts::new(),
+            atlas,
             uvs,
             initial_flags: DrawFlags::default(),
             full_clip_rect: Rect::new([-8192.0, -8192.0], [8192.0, 8192.0]),
@@ -69,17 +72,54 @@ impl DrawShared {
             normals: Vec::new(),
             lengths_sq: Vec::new(),
             triangulator: Triangulator::default(),
+            layout: Layout::default(),
         };
         shared.set_circle_tessellation_max_error(baked::CIRCLE_MAX_ERROR);
         shared
     }
 
-    /// The texture shapes are drawn with. Its requests have to reach the renderer.
-    pub fn texture(&mut self) -> &mut TextureData {
-        &mut self.texture
+    /// Tells what the renderer can do. Without it, nothing is asked of it that only some can.
+    pub fn set_renderer(&mut self, capabilities: RendererCapabilities) {
+        self.atlas
+            .set_max_texture_size(capabilities.max_texture_size);
     }
 
-    /// Where in [`texture`](Self::texture) to find full coverage, for custom geometry.
+    /// Starts a frame, before anything is drawn: the atlas may be rearranged, after which draw
+    /// lists of earlier frames can no longer be drawn or added to.
+    pub fn begin_frame(&mut self) {
+        self.fonts.begin_frame(&mut self.atlas);
+    }
+
+    /// Appends what the renderer has to do to its textures before it draws what has been drawn
+    /// up to now.
+    pub fn take_texture_requests(&mut self, out: &mut Vec<TextureRequest>) {
+        self.atlas.take_requests(out);
+    }
+
+    pub fn fonts(&self) -> &Fonts {
+        &self.fonts
+    }
+
+    pub fn fonts_mut(&mut self) -> &mut Fonts {
+        &mut self.fonts
+    }
+
+    pub fn atlas(&self) -> &Atlas {
+        &self.atlas
+    }
+
+    /// For adding images of coverage that are drawn along with shapes and text.
+    pub fn atlas_mut(&mut self) -> &mut Atlas {
+        &mut self.atlas
+    }
+
+    /// The texture shapes are drawn with.
+    pub(super) fn shape_texture(&self) -> TextureId {
+        self.atlas.page(0).id()
+    }
+
+    /// Where in the first page of the [`atlas`](Self::atlas) to find full coverage, for custom
+    /// geometry.
     pub fn white_uv(&self) -> Vec2 {
         self.uvs.white
     }

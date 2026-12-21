@@ -602,6 +602,18 @@ fn stroke_path(s: StrokeArgs<'_, '_>) {
     s.painter.recycle_path(points);
 }
 
+/// The texture coordinates of an entire texture.
+fn whole_texture(painter: &Painter<'_>, texture: TextureId) -> Rect {
+    let max = match painter.shared.atlas.texture_size(texture) {
+        Some([width, height]) => vec2(width as f32, height as f32),
+        None => Vec2::ONE,
+    };
+    Rect {
+        min: Vec2::ZERO,
+        max,
+    }
+}
+
 /// An image about to be drawn. Finish it with [`draw`](Self::draw).
 #[must_use = "an image is not drawn until `draw` is called"]
 #[derive(Debug)]
@@ -617,14 +629,12 @@ pub struct Image<'p, 'a> {
 
 impl<'p, 'a> Image<'p, 'a> {
     pub(super) fn new(painter: &'p mut Painter<'a>, texture: TextureId, rect: Rect) -> Self {
+        let uv = whole_texture(painter, texture);
         Self {
             painter,
             texture,
             rect,
-            uv: Rect {
-                min: Vec2::ZERO,
-                max: Vec2::ONE,
-            },
+            uv,
             tint: Color::WHITE,
             rounding: 0.0,
             corners: Corners::ALL,
@@ -632,7 +642,8 @@ impl<'p, 'a> Image<'p, 'a> {
     }
 
     /// The part of the texture to show. `(0, 0)` is its upper-left corner, `(1, 1)` its
-    /// lower-right; swapped coordinates flip the image.
+    /// lower-right; swapped coordinates flip the image. In textures of the
+    /// [`Atlas`](crate::text::Atlas), coordinates are counted in texels.
     pub fn uv(mut self, uv: impl Into<Rect>) -> Self {
         self.uv = uv.into();
         self
@@ -703,11 +714,7 @@ pub struct ImageQuad<'p, 'a> {
 
 impl<'p, 'a> ImageQuad<'p, 'a> {
     pub(super) fn new(painter: &'p mut Painter<'a>, texture: TextureId, points: [Vec2; 4]) -> Self {
-        let uvs = Rect {
-            min: Vec2::ZERO,
-            max: Vec2::ONE,
-        }
-        .corners();
+        let uvs = whole_texture(painter, texture).corners();
         Self {
             painter,
             texture,

@@ -213,7 +213,7 @@ fn scenes() {
 fn offset_viewport_and_transparent_target() {
     let mut shared = DrawShared::new();
     let mut requests = Vec::new();
-    shared.texture().take_requests(&mut requests);
+    shared.take_texture_requests(&mut requests);
     let mut list = DrawList::new(&shared, 1.25);
     let mut p = Painter::new(&mut list, &mut shared);
     p.circle([330.0, -170.0], 25.0)
@@ -246,7 +246,7 @@ fn coverage_per_channel_and_updates() {
     let pixels: Vec<u8> = (0..16 * 16 * 4).map(|i| (i * 37 % 256) as u8).collect();
     let mut shared = DrawShared::new();
     let mut requests = Vec::new();
-    shared.texture().take_requests(&mut requests);
+    shared.take_texture_requests(&mut requests);
     requests.push(TextureRequest::Create {
         id,
         size: [16, 16],
@@ -395,7 +395,7 @@ fn callbacks() {
         });
         let mut renderer = Renderer::new(&gpu.device, &gpu.queue, RendererOptions::new(FORMAT));
         let mut requests = Vec::new();
-        shared.texture().take_requests(&mut requests);
+        shared.take_texture_requests(&mut requests);
         requests.iter().for_each(|r| renderer.apply(r));
         let image = gpu.render(&mut renderer, &data, [0; 4]);
         for (x, color) in [

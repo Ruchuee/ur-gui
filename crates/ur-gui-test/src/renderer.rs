@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use ur_gui::draw::{DrawData, ScissorRect, Vertex};
+use ur_gui::draw::{DrawData, ScissorRect, TextGamma, Vertex};
 use ur_gui::math::{Vec2, vec2};
 use ur_gui::texture::{TextureFormat, TextureId, TextureKind, TextureRequest};
 
@@ -16,6 +16,8 @@ struct Texture {
     format: TextureFormat,
     kind: TextureKind,
     pixels: Vec<u8>,
+    /// Belongs to ur-gui: texture coordinates are in texels, and negated for text.
+    managed: bool,
 }
 
 /// Draws [`DrawData`] on the CPU, as specified in `docs/rendering.md`.
@@ -61,6 +63,7 @@ impl SoftwareRenderer {
                     format: *format,
                     kind: *kind,
                     pixels: pixels.to_vec(),
+                    managed: matches!(id, TextureId::Managed(_)),
                 };
                 let previous = self.textures.insert(*id, texture);
                 assert!(previous.is_none(), "{id:?} already exists");
@@ -121,7 +124,7 @@ impl SoftwareRenderer {
                             pos: (v.pos - data.pos) * data.scale,
                             ..v
                         });
-                    draw_triangle(target, scissor, texture, vertices);
+                    draw_triangle(target, scissor, texture, vertices, data.text_gamma);
                 }
             }
             assert_eq!(
@@ -133,7 +136,13 @@ impl SoftwareRenderer {
     }
 }
 
-fn draw_triangle(target: &mut Image, scissor: ScissorRect, texture: &Texture, v: [Vertex; 3]) {
+fn draw_triangle(
+    target: &mut Image,
+    scissor: ScissorRect,
+    texture: &Texture,
+    v: [Vertex; 3],
+    gamma: TextGamma,
+) {
     let mut v = v;
     assert!(
         v.iter().all(|v| v.pos.x.is_finite() && v.pos.y.is_finite()),
@@ -204,7 +213,7 @@ fn draw_triangle(target: &mut Image, scissor: ScissorRect, texture: &Texture, v:
                 mix(|v| f32::from(v.color[3])),
             ]
             .map(|c| c / 255.0);
-            let (source, mask) = shade(texture, uv, color);
+            let (source, mask) = shade(texture, uv, color, gamma);
             target.set(x, y, blend(target.get(x, y), source, mask));
         }
     }
@@ -212,11 +221,20 @@ fn draw_triangle(target: &mut Image, scissor: ScissorRect, texture: &Texture, v:
 
 /// The fragment shader: what to add to the target, and how much of the target to remove, per
 /// channel. The fourth component is for the target's alpha.
-fn shade(texture: &Texture, uv: Vec2, [r, g, b, a]: [f32; 4]) -> ([f32; 4], [f32; 4]) {
-    let texel = sample(texture, uv);
+fn shade(
+    texture: &Texture,
+    uv: Vec2,
+    [r, g, b, a]: [f32; 4],
+    gamma: TextGamma,
+) -> ([f32; 4], [f32; 4]) {
+    let is_text = texture.managed && uv.x < 0.0;
+    let texel = sample(texture, if is_text { -uv } else { uv });
     match texture.kind {
         TextureKind::Coverage => {
-            let coverage = [texel[0], texel[1], texel[2]].map(correct);
+            let mut coverage = [texel[0], texel[1], texel[2]];
+            if is_text {
+                coverage = coverage.map(|c| correct(c, [r, g, b], gamma));
+            }
             let mask = coverage.map(|c| c * a);
             let alpha = mask[1];
             (
@@ -234,10 +252,19 @@ fn shade(texture: &Texture, uv: Vec2, [r, g, b, a]: [f32; 4]) -> ([f32; 4], [f32
     }
 }
 
-/// The gamma correction of coverage. It arrives with text; until then coverage is used as it
-/// is.
-fn correct(coverage: f32) -> f32 {
-    coverage
+/// Adjusts the coverage of text so that blending it in the encoding of the target looks like
+/// blending in linear light, on a background that is the opposite of the text.
+fn correct(coverage: f32, [r, g, b]: [f32; 3], TextGamma { gamma, contrast }: TextGamma) -> f32 {
+    let text = r * 0.2126 + g * 0.7152 + b * 0.0722;
+    let behind = (1.0 - text).max(0.0);
+    let (linear_text, linear_behind) = (text.powf(gamma), behind.powf(gamma));
+    let c = coverage + coverage * (1.0 - coverage) * contrast * linear_behind;
+    let difference = text - behind;
+    if difference.abs() < 0.02 {
+        return c;
+    }
+    let blended = (linear_behind + (linear_text - linear_behind) * c).powf(1.0 / gamma);
+    ((blended - behind) / difference).clamp(0.0, 1.0)
 }
 
 fn blend(target: [u8; 4], source: [f32; 4], mask: [f32; 4]) -> [u8; 4] {
@@ -250,7 +277,7 @@ fn blend(target: [u8; 4], source: [f32; 4], mask: [f32; 4]) -> [u8; 4] {
 /// Bilinear filtering, with coordinates outside the texture clamped to its edge.
 fn sample(texture: &Texture, uv: Vec2) -> [f32; 4] {
     let size = vec2(texture.size[0] as f32, texture.size[1] as f32);
-    let p = uv * size - Vec2::splat(0.5);
+    let p = if texture.managed { uv } else { uv * size } - Vec2::splat(0.5);
     let (base, t) = (p.floor(), p - p.floor());
     let texel = |dx: f32, dy: f32| -> [f32; 4] {
         let x = (base.x + dx).clamp(0.0, size.x - 1.0) as usize;

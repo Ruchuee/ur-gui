@@ -17,6 +17,9 @@ pub(super) const MAX_VERTICES_PER_CMD: usize = 1 << 16;
 pub struct Vertex {
     /// In logical pixels.
     pub pos: Vec2,
+    /// Where to sample the texture. For textures of ur-gui
+    /// ([`TextureId::Managed`]) this is in texels, and negated for text; for those of the
+    /// application, `(1, 1)` is the lower-right corner. The shader takes care of both.
     pub uv: Vec2,
     /// Red, green, blue and straight alpha.
     pub color: [u8; 4],
@@ -97,6 +100,9 @@ pub struct DrawList {
     pub(super) fringe: f32,
     /// What is being drawn will be moved off the pixel grid afterwards.
     pub(super) transformed: bool,
+    /// What is being drawn will be moved afterwards, so its place does not tell whether it can
+    /// be seen.
+    pub(super) in_transform: bool,
     pub(super) path: Vec<Vec2>,
     /// Splitters not in use. More than one only when channels are nested.
     pub(super) splitters: Vec<Splitter>,
@@ -109,13 +115,14 @@ impl DrawList {
             buffers: DrawBuffers::default(),
             header: CmdHeader {
                 clip_rect: shared.full_clip_rect,
-                texture: shared.texture.id(),
+                texture: shared.shape_texture(),
                 base_vertex: 0,
             },
             flags: shared.initial_flags,
             density: 1.0,
             fringe: 1.0,
             transformed: false,
+            in_transform: false,
             path: Vec::new(),
             splitters: Vec::new(),
         };
@@ -134,8 +141,9 @@ impl DrawList {
         self.fringe = 1.0 / density;
         self.flags = shared.initial_flags;
         self.header.clip_rect = shared.full_clip_rect;
-        self.header.texture = shared.texture.id();
+        self.header.texture = shared.shape_texture();
         self.transformed = false;
+        self.in_transform = false;
         self.path.clear();
         self.clear_buffers();
     }

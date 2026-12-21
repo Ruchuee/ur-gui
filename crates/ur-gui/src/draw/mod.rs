@@ -5,8 +5,8 @@
 //! "ImFontAtlasBuilder"). The design is described in `docs/rendering.md`.
 //!
 //! - A [`DrawList`] is what a renderer consumes: vertices, indices and draw commands.
-//! - [`DrawShared`] holds what all lists have in common: lookup tables, tolerances and the
-//!   texture with prerendered lines and corners.
+//! - [`DrawShared`] holds what all lists have in common: lookup tables, tolerances, the fonts
+//!   and the atlas with glyphs and prerendered lines and corners.
 //! - A [`Painter`] borrows one of each and has the drawing methods.
 //! - [`DrawData`] collects the finished lists of a viewport.
 //!
@@ -22,6 +22,7 @@
 //! p.rect(rect).rounding(4.0).fill(Color::hex(0x4296FA));
 //! p.rect(rect).rounding(4.0).stroke(Color::WHITE, 1.0);
 //! p.line([10.0, 60.0], [110.0, 60.0]).stroke(Color::WHITE, 2.0);
+//! p.text([16.0, 12.0], "Hello").size(16.0).fill(Color::WHITE);
 //!
 //! let mut data = DrawData::default();
 //! data.begin([0.0, 0.0], [200.0, 100.0], 1.0);
@@ -41,14 +42,16 @@ mod shapes;
 mod shared;
 mod splitter;
 mod stroke;
+mod text;
 mod triangulate;
 
-pub use data::{DrawBuffers, DrawData, RendererCapabilities, ScissorRect};
+pub use data::{DrawBuffers, DrawData, RendererCapabilities, ScissorRect, TextGamma};
 pub use list::{DrawCallback, DrawCmd, DrawList, Vertex};
 pub use painter::{Channels, Painter};
 pub use path::Path;
 pub use shapes::{Image, ImageQuad, Shape};
 pub use shared::DrawShared;
+pub use text::Text;
 
 use crate::math::Color;
 

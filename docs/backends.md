@@ -43,7 +43,10 @@ Each `FrameOutput` lists texture requests, to be applied before drawing:
 - **Update** a list of rectangles with new pixels.
 - **Destroy** a texture.
 
-The core never asks for a whole-texture upload after creation. Applications
+Requests are applied in order. When the atlas changes its size, a texture is
+destroyed and another one created with the same ID; everything drawn in that
+frame is meant for the new one. Apart from that, the core never asks for a
+whole-texture upload after creation. Applications
 register their own images with the renderer and get a `TextureId` back.
 
 ### 3. Draw
@@ -62,6 +65,10 @@ For each viewport's `DrawData`:
 Textures are sampled with bilinear filtering and clamped to their edge. The
 renderer never converts between linear and sRGB: neither in textures nor in the
 target.
+
+UVs are in texels for textures of the core and from 0 to 1 for those of the
+application, and negated for text. `draw::shader::TextureInfo` holds what the
+shader needs to know about a texture to deal with that.
 
 The vertex layout, the blend state and the fragment shader are specified in
 [rendering.md](rendering.md). ur-gui provides the shader in `draw::shader`,

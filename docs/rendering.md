@@ -8,7 +8,9 @@ triangles.
 
 - **`DrawList`**: one per window, plus background and foreground lists. Holds a
   vertex buffer, an index buffer and a list of draw commands.
-- **Vertex**: position (2 × `f32`), UV (2 × `f32`), color (RGBA8). 20 bytes.
+- **Vertex**: position (2 × `f32`), UV (2 × `f32`), color (RGBA8). 20 bytes. UVs
+  into the atlas are in texels, and negative for text; UVs into the application's
+  textures go from 0 to 1.
 - **Index**: `u16`, with a base vertex per command so a list can exceed 65k
   vertices.
 - **`DrawCmd`**: an index range, a clip rectangle, a texture, or a callback. Consecutive
@@ -38,6 +40,8 @@ p.rect(rect).rounding(4.0).fill(color);
 p.rect(rect).rounding(4.0).corners(Corners::TOP).outside().stroke(color, 1.0);
 p.circle(center, 10.0).stroke(color, 2.0);
 p.path().line_to(a).arc_to(center, 20.0, 0.0, PI).closed().stroke(color, 1.0);
+p.text(pos, "Title").font(font).size(20.0).wrap_width(200.0).fill(color);
+let size = p.text(pos, "Title").measure();
 ```
 
 Everything `ImDrawList` offers is ported: lines, rectangles (rounded, per
@@ -84,7 +88,8 @@ application registers.
 For a vertex color `V` (straight alpha) and texel `T`:
 
 ```
-coverage:  c    = correct(T.rgb, luminance(V.rgb))     // gamma, see text.md
+coverage:  c    = T.rgb, and for text correct(T.rgb, luminance(V.rgb))
+                                                       // gamma, see text.md
            src  = V.rgb * V.a * c
            mask = V.a * c                              // one factor per channel
 
@@ -100,9 +105,8 @@ state uses the second as the destination factor. One pipeline state then covers
 shapes, greyscale text, LCD text and images: the shader reads a texture's kind
 from a uniform that is bound together with it.
 
-`correct` leaves 0 and 1 unchanged, so solid shapes, which sample the white
-pixel, are unaffected. Only partially covered texels, glyph edges and
-antialiased lines, are adjusted.
+`correct` leaves 0 and 1 unchanged and only applies to text, which has negative
+UVs. That way shapes and text can still share a draw call.
 
 Where dual-source blending is unavailable the backend uses ordinary
 premultiplied blending with `mask.g` as alpha, and the core rasterizes

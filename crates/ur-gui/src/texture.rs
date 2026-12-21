@@ -53,6 +53,9 @@ pub struct TextureRect {
 }
 
 /// Something a renderer has to do before it draws the frame.
+///
+/// The order matters: a texture that changes its size is destroyed and created again with the
+/// same ID.
 #[derive(Clone, Debug)]
 pub enum TextureRequest {
     /// Create a texture. `pixels` holds tightly packed rows, top to bottom.
@@ -69,7 +72,7 @@ pub enum TextureRequest {
         rect: TextureRect,
         pixels: Arc<[u8]>,
     },
-    /// Free a texture. No command of this frame uses it.
+    /// Free a texture. No command of this frame uses it, unless it is created again.
     Destroy { id: TextureId },
 }
 
@@ -81,9 +84,18 @@ pub struct TextureData {
     format: TextureFormat,
     kind: TextureKind,
     pixels: Vec<u8>,
-    /// The renderer has been asked to create it.
-    created: bool,
+    status: Status,
     updates: Vec<TextureRect>,
+}
+
+/// What the renderer has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Status {
+    Nothing,
+    /// A texture with this ID that has to be replaced.
+    Outdated,
+    /// This texture, except for the queued updates.
+    Created,
 }
 
 impl TextureData {
@@ -96,7 +108,7 @@ impl TextureData {
             format,
             kind,
             pixels: vec![0; len],
-            created: false,
+            status: Status::Nothing,
             updates: Vec::new(),
         }
     }
@@ -142,15 +154,61 @@ impl TextureData {
             write(row, &mut self.pixels[range]);
         }
         // Before creation there is nothing to update: `Create` carries every pixel.
-        if self.created {
+        if self.status == Status::Created {
             self.updates.push(rect);
+        }
+    }
+
+    /// One row of a rectangle.
+    pub(crate) fn row(&self, rect: TextureRect, row: u32) -> &[u8] {
+        &self.pixels[self.row_range(rect, row)]
+    }
+
+    /// Adds empty space on the right and at the bottom.
+    pub(crate) fn grow(&mut self, size: [u32; 2]) {
+        debug_assert!(size[0] >= self.size[0] && size[1] >= self.size[1]);
+        let bpp = self.format.bytes_per_pixel();
+        let (old_len, new_len) = (self.size[0] as usize * bpp, size[0] as usize * bpp);
+        if old_len == new_len {
+            self.pixels.resize(new_len * size[1] as usize, 0);
+        } else {
+            let mut pixels = vec![0; new_len * size[1] as usize];
+            let rows = pixels.chunks_exact_mut(new_len);
+            for (new, old) in rows.zip(self.pixels.chunks_exact(old_len)) {
+                new[..old_len].copy_from_slice(old);
+            }
+            self.pixels = pixels;
+        }
+        self.size = size;
+        self.outdate();
+    }
+
+    /// Whether the renderer has a texture with this ID.
+    pub(crate) fn is_created(&self) -> bool {
+        self.status != Status::Nothing
+    }
+
+    /// Replaces a texture with the same ID that the renderer may have.
+    pub(crate) fn take_place_of(&mut self, old: &Self) {
+        debug_assert_eq!(self.id, old.id);
+        self.status = old.status;
+        self.outdate();
+    }
+
+    fn outdate(&mut self) {
+        self.updates.clear();
+        if self.status == Status::Created {
+            self.status = Status::Outdated;
         }
     }
 
     /// Appends what the renderer has to do to catch up with this texture.
     pub fn take_requests(&mut self, out: &mut Vec<TextureRequest>) {
-        if !self.created {
-            self.created = true;
+        if self.status != Status::Created {
+            if self.status == Status::Outdated {
+                out.push(TextureRequest::Destroy { id: self.id });
+            }
+            self.status = Status::Created;
             out.push(TextureRequest::Create {
                 id: self.id,
                 size: self.size,
@@ -165,7 +223,7 @@ impl TextureData {
             let len = rect.width as usize * self.format.bytes_per_pixel() * rect.height as usize;
             let mut pixels = Vec::with_capacity(len);
             for row in 0..rect.height {
-                pixels.extend_from_slice(&self.pixels[self.row_range(rect, row)]);
+                pixels.extend_from_slice(self.row(rect, row));
             }
             out.push(TextureRequest::Update {
                 id: self.id,

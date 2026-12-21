@@ -7,7 +7,10 @@ use ur_gui::draw::{
     Corners, DrawData, DrawFlags, DrawList, DrawShared, Painter, StrokePosition, Vertex,
 };
 use ur_gui::math::{Color, Rect, Vec2, vec2};
+use ur_gui::text::{Font, HintEngine, Hinting};
 use ur_gui::texture::{TextureFormat, TextureId, TextureKind, TextureRequest};
+
+use crate::fonts::{DEJAVU, HEROS, INTER, load_fonts};
 
 /// Something to draw.
 #[derive(Clone, Copy, Debug)]
@@ -132,19 +135,45 @@ impl Scene {
             size: [130.0, 60.0],
             draw: gradient_transform,
         },
+        Self {
+            name: "text",
+            size: [330.0, 190.0],
+            draw: text,
+        },
+        Self {
+            name: "text_hinting",
+            size: [330.0, 215.0],
+            draw: text_hinting,
+        },
+        Self {
+            name: "text_layout",
+            size: [330.0, 170.0],
+            draw: text_layout,
+        },
+        Self {
+            name: "text_colors",
+            size: [330.0, 110.0],
+            draw: text_colors,
+        },
+        Self {
+            name: "text_large",
+            size: [220.0, 160.0],
+            draw: text_large,
+        },
     ];
 
     /// Everything a renderer needs to draw the scene.
     pub fn build(&self, density: f32) -> (Vec<TextureRequest>, DrawData) {
         let mut shared = DrawShared::new();
+        load_fonts(shared.fonts_mut());
         let mut requests = vec![picture()];
-        shared.texture().take_requests(&mut requests);
-
         let mut list = DrawList::new(&shared, density);
         (self.draw)(&mut Painter::new(&mut list, &mut shared));
         let mut data = DrawData::default();
         data.begin([0.0, 0.0], self.size, density);
         data.add_list(&mut list);
+        // Only now it is known which glyphs there have to be.
+        shared.take_texture_requests(&mut requests);
         (requests, data)
     }
 }
@@ -611,4 +640,101 @@ fn gradient_transform(p: &mut Painter<'_>) {
             .rounding(6.0)
             .stroke(WHITE, 1.0);
     });
+}
+
+const PANGRAM: &str = "The quick brown fox jumps over the lazy dog";
+
+/// Each kind of outline at several sizes, among them some that are not whole.
+fn text(p: &mut Painter<'_>) {
+    let mut y = 4.0;
+    for family in [INTER, DEJAVU, HEROS] {
+        let font = p.fonts().add(Font::new([family]));
+        for size in [9.0, 12.5, 14.0] {
+            p.text([4.0, y], PANGRAM).font(font).size(size).fill(WHITE);
+            y += p
+                .text([0.0, 0.0], PANGRAM)
+                .font(font)
+                .size(size)
+                .measure()
+                .y;
+        }
+    }
+    // Every position within a pixel.
+    for i in 0..9 {
+        let x = 4.0 + i as f32 * 20.125;
+        p.text([x, y], "lit").fill(ORANGE);
+    }
+}
+
+fn text_hinting(p: &mut Painter<'_>) {
+    let mut y = 4.0;
+    for family in [INTER, DEJAVU] {
+        for font in [
+            Font::new([family]).hinting(Hinting::None),
+            Font::new([family]).hinting(Hinting::Vertical),
+            Font::new([family]).hint_engine(HintEngine::Autohinter),
+            Font::new([family]).hinting(Hinting::Full),
+            Font::new([family]).round_advances(true),
+            Font::new([family]).crisp(),
+        ] {
+            let font = p.fonts().add(font);
+            let text = p.text([4.0, y], PANGRAM).font(font).size(13.3);
+            text.fill(WHITE);
+            y += 17.0;
+        }
+    }
+}
+
+fn text_layout(p: &mut Painter<'_>) {
+    let text = "Words, wrapped to\ta width.\r\n\nAnincrediblylongword is cut; 1,234.5 is not.\n";
+    let size = p.text([0.0, 0.0], text).wrap_width(100.0).measure();
+    p.rect(Rect::from_min_size([4.0, 4.0], size))
+        .fill(BLUE.with_alpha(0.3));
+    p.text([4.0, 4.0], text).wrap_width(100.0).fill(WHITE);
+
+    // Cut off at all sides, by a clip rectangle and by the text itself.
+    let clip = Rect::new([123.3, 9.0], [190.6, 36.4]);
+    let lines = "Clipped text\nin the middle\nof two lines";
+    p.with_clip_rect(clip, |p| p.text([118.0, 2.0], lines).fill(ORANGE));
+    p.text([118.0, 42.0], lines)
+        .clip_rect(clip.translate([0.0, 40.0]))
+        .fill(ORANGE);
+
+    // Moved into view, and turned.
+    p.with_transform([0.0, 0.0], 0.0, [220.0, 1010.0], |p| {
+        p.text([0.0, -1000.0], "Moved").fill(WHITE);
+    });
+    p.with_transform([250.0, 60.0], 0.4, [0.0, 0.0], |p| {
+        p.text([215.0, 50.0], "Turned").size(20.0).fill(WHITE);
+    });
+    p.with_gradient(([200.0, 0.0], BLUE), ([320.0, 0.0], ORANGE), |p| {
+        p.text([200.0, 100.0], "Gradient").size(28.0).fill(WHITE);
+    });
+    // Characters that the font does not have, or only another one.
+    let font = p.fonts().add(Font::new([INTER, DEJAVU]));
+    p.text([118.0, 140.0], "a \u{2192} b \u{2713} \u{4e00}!")
+        .font(font)
+        .fill(WHITE);
+}
+
+fn text_colors(p: &mut Painter<'_>) {
+    p.rect(([165.0, 0.0], [330.0, 110.0])).fill(WHITE);
+    let colors = [
+        (WHITE, Color::BLACK),
+        (BLUE, Color::hex(0x1060C0)),
+        (Color::hex(0x808080), Color::hex(0x808080)),
+        (ORANGE, Color::hex(0xB04000)),
+        (WHITE.with_alpha(0.5), Color::BLACK.with_alpha(0.5)),
+    ];
+    for (i, (light, dark)) in colors.into_iter().enumerate() {
+        let y = 6.0 + i as f32 * 20.0;
+        p.text([6.0, y], "Sphinx of black quartz").fill(light);
+        p.text([171.0, y], "Sphinx of black quartz").fill(dark);
+    }
+}
+
+/// Larger than glyphs are rasterized, and large enough to need a larger atlas.
+fn text_large(p: &mut Painter<'_>) {
+    p.text([-60.0, -290.0], "ag").size(520.0).fill(GLASS);
+    p.text([4.0, 60.0], "Large").size(80.0).fill(WHITE);
 }

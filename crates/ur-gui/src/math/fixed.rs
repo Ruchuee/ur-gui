@@ -3,7 +3,8 @@ use std::ops::{Add, AddAssign, Neg, Sub, SubAssign};
 /// A 26.6 fixed-point number: a count of 1/64 px.
 ///
 /// Font sizes, glyph advances and pen positions use it, so that equal sizes compare equal
-/// and advances add up without drift.
+/// and advances add up without drift. Results that are too large stay at the limit, 33 million
+/// pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct F26Dot6(i32);
 
@@ -24,7 +25,7 @@ impl F26Dot6 {
 
     #[inline]
     pub const fn from_int(v: i32) -> Self {
-        Self(v * 64)
+        Self(v.saturating_mul(64))
     }
 
     /// Rounds to the nearest 1/64 px.
@@ -46,13 +47,13 @@ impl F26Dot6 {
 
     #[inline]
     pub const fn ceil(self) -> i32 {
-        (self.0 + 63) >> 6
+        self.0.saturating_add(63) >> 6
     }
 
     /// The nearest whole number; halves round up.
     #[inline]
     pub const fn round(self) -> i32 {
-        (self.0 + 32) >> 6
+        self.0.saturating_add(32) >> 6
     }
 
     /// What is left after [`floor`](Self::floor), in 0..64 bits.
@@ -66,7 +67,7 @@ impl Add for F26Dot6 {
     type Output = Self;
     #[inline]
     fn add(self, rhs: Self) -> Self {
-        Self(self.0 + rhs.0)
+        Self(self.0.saturating_add(rhs.0))
     }
 }
 
@@ -74,21 +75,21 @@ impl Sub for F26Dot6 {
     type Output = Self;
     #[inline]
     fn sub(self, rhs: Self) -> Self {
-        Self(self.0 - rhs.0)
+        Self(self.0.saturating_sub(rhs.0))
     }
 }
 
 impl AddAssign for F26Dot6 {
     #[inline]
     fn add_assign(&mut self, rhs: Self) {
-        self.0 += rhs.0;
+        *self = *self + rhs;
     }
 }
 
 impl SubAssign for F26Dot6 {
     #[inline]
     fn sub_assign(&mut self, rhs: Self) {
-        self.0 -= rhs.0;
+        *self = *self - rhs;
     }
 }
 
@@ -96,13 +97,20 @@ impl Neg for F26Dot6 {
     type Output = Self;
     #[inline]
     fn neg(self) -> Self {
-        Self(-self.0)
+        Self(self.0.saturating_neg())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saturates() {
+        let max = F26Dot6::from_f32(f32::INFINITY);
+        assert_eq!(max + F26Dot6::ONE, max);
+        assert_eq!((max.round(), max.ceil()), (max.floor(), max.floor()));
+    }
 
     #[test]
     fn rounding() {

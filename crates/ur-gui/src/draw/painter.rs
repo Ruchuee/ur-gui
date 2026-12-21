@@ -4,8 +4,9 @@ use super::shapes::{
     Line, LineH, LineV, Ngon, Polyline, RectShape, Shape,
 };
 use super::splitter::Splitter;
-use super::{DrawFlags, DrawList, DrawShared, Path};
+use super::{DrawFlags, DrawList, DrawShared, Path, Text};
 use crate::math::{Color, Rect, Vec2};
+use crate::text::{Atlas, AtlasId, Fonts};
 use crate::texture::TextureId;
 
 /// Draws shapes into a [`DrawList`].
@@ -23,7 +24,8 @@ use crate::texture::TextureId;
 /// p.circle([40.0, 40.0], 10.0).outside().stroke(Color::WHITE, 2.0);
 /// ```
 ///
-/// Shapes are not culled: drawing outside of the clip rectangle costs as much as inside.
+/// Shapes are not culled: drawing outside of the clip rectangle costs as much as inside. Text
+/// is.
 #[derive(Debug)]
 pub struct Painter<'a> {
     pub(super) list: &'a mut DrawList,
@@ -167,6 +169,13 @@ impl<'a> Painter<'a> {
         Image::new(self, texture, rect.into())
     }
 
+    /// A rectangle of the atlas, stretched to another one. The coverage in it is drawn in the
+    /// color of [`tint`](Image::tint), in the same draw call as shapes and text.
+    pub fn atlas_image(&mut self, id: AtlasId, rect: impl Into<Rect>) -> Image<'_, 'a> {
+        let place = self.shared.atlas.rect(id);
+        self.image(place.texture, rect).uv(place.uv())
+    }
+
     /// A texture, stretched to any convex shape with four corners.
     pub fn image_quad(
         &mut self,
@@ -174,6 +183,23 @@ impl<'a> Painter<'a> {
         points: [impl Into<Vec2>; 4],
     ) -> ImageQuad<'_, 'a> {
         ImageQuad::new(self, texture, points.map(Into::into))
+    }
+
+    /// Text with the upper-left corner of its first line at `pos`. It has
+    /// [`DEFAULT_FONT_SIZE`](crate::text::DEFAULT_FONT_SIZE) and the default font unless told
+    /// otherwise.
+    ///
+    /// ```
+    /// # use ur_gui::draw::{DrawList, DrawShared, Painter};
+    /// # use ur_gui::math::Color;
+    /// # let mut shared = DrawShared::new();
+    /// # let mut list = DrawList::new(&shared, 1.0);
+    /// # let mut p = Painter::new(&mut list, &mut shared);
+    /// let size = p.text([0.0, 0.0], "Title").size(20.0).measure();
+    /// p.text([100.0 - size.x, 0.0], "Title").size(20.0).fill(Color::WHITE);
+    /// ```
+    pub fn text<'t>(&mut self, pos: impl Into<Vec2>, text: &'t str) -> Text<'_, 'a, 't> {
+        Text::new(self, pos.into(), text)
     }
 
     /// Adds triangles as they are. `indices` refer to `vertices`, three per triangle.
@@ -199,6 +225,16 @@ impl<'a> Painter<'a> {
             .buffers
             .indices
             .extend(indices.iter().map(|&i| (base + u32::from(i)) as u16));
+    }
+
+    /// The fonts that [`text`](Self::text) can use.
+    pub fn fonts(&mut self) -> &mut Fonts {
+        &mut self.shared.fonts
+    }
+
+    /// The textures with glyphs, shapes and [reserved rectangles](Self::atlas_image).
+    pub fn atlas(&self) -> &Atlas {
+        &self.shared.atlas
     }
 
     /// Where the texture for shapes has full coverage.
@@ -321,10 +357,11 @@ impl<'a> Painter<'a> {
         // Shapes on the pixel grid have no smooth edges, but they would need them after being
         // moved off it.
         let keeps_grid = angle == 0.0 && self.list.is_aligned([offset.x, offset.y]);
-        let previous = self.list.transformed;
+        let previous = (self.list.transformed, self.list.in_transform);
         self.list.transformed |= !keeps_grid;
+        self.list.in_transform = true;
         let result = draw(self);
-        self.list.transformed = previous;
+        (self.list.transformed, self.list.in_transform) = previous;
         let (sin, cos) = angle.sin_cos();
         for vertex in &mut self.list.buffers.vertices[start..] {
             vertex.pos = (vertex.pos - pivot).rotate(cos, sin) + pivot + offset;

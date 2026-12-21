@@ -6,15 +6,31 @@ use ur_gui::draw::{Corners, Painter, StrokePosition};
 use ur_gui::input::{Event, Key, MouseButton, WheelDelta};
 use ur_gui::math::{Color, Rect, Vec2, vec2};
 use ur_gui::style::{Col, Style};
+use ur_gui::text::Fonts;
+
+use crate::text_page::{TextPage, centered};
 
 const SHAPE: f32 = 36.0;
 const GAP: f32 = 12.0;
 const COLUMNS: usize = 14;
 const ACCENT: Color = Color::rgb(1.0, 1.0, 0.4);
 
-/// The primitives of Dear ImGui's "Custom rendering" demo, and a canvas to draw on.
+const ZOOM_STEP: f32 = 0.25;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    /// The primitives of Dear ImGui's "Custom rendering" demo, and a canvas to draw on.
+    Shapes,
+    Text,
+}
+
 pub struct Scene {
     style: Style,
+    page: Page,
+    text_page: TextPage,
+    /// The font size of the text page. It changes while that is animated.
+    font_size: f32,
+    zoom: f32,
     thickness: f32,
     /// Where the primitives turn to, in radians. They only move while it is animated.
     angle: f32,
@@ -25,9 +41,13 @@ pub struct Scene {
 }
 
 impl Scene {
-    pub fn new() -> Self {
+    pub fn new(fonts: &mut Fonts) -> Self {
         Self {
             style: Style::dark(),
+            page: Page::Shapes,
+            text_page: TextPage::new(fonts),
+            font_size: 14.0,
+            zoom: 1.0,
             thickness: 3.0,
             angle: 0.0,
             animated: false,
@@ -35,6 +55,12 @@ impl Scene {
             lines: Vec::new(),
             drawing: false,
         }
+    }
+
+    /// How much larger everything is than the display asks for. Mouse positions are expected to
+    /// take it into account.
+    pub fn zoom(&self) -> f32 {
+        self.zoom
     }
 
     pub fn event(&mut self, event: &Event) {
@@ -52,7 +78,7 @@ impl Scene {
                 button: MouseButton::Left,
                 pressed,
             } => {
-                self.drawing = *pressed && self.mouse.is_some();
+                self.drawing = *pressed && self.mouse.is_some() && self.page == Page::Shapes;
                 if self.drawing {
                     self.lines.push(self.mouse.into_iter().collect());
                 }
@@ -68,13 +94,29 @@ impl Scene {
                     WheelDelta::Lines(lines) => lines.y,
                     WheelDelta::Pixels(pixels) => pixels.y / 40.0,
                 };
-                self.thickness = (self.thickness + steps * 0.5).clamp(0.5, 10.0);
+                match self.page {
+                    Page::Shapes => {
+                        self.thickness = (self.thickness + steps * 0.5).clamp(0.5, 10.0);
+                    }
+                    Page::Text => self.font_size = (self.font_size + steps * 0.5).clamp(6.0, 40.0),
+                }
             }
             Event::Key {
                 key: Key::Space,
                 pressed: true,
             } => self.animated = !self.animated,
             Event::Key { key, pressed: true } => match key {
+                Key::Tab => {
+                    self.page = match self.page {
+                        Page::Shapes => Page::Text,
+                        Page::Text => Page::Shapes,
+                    };
+                    self.drawing = false;
+                }
+                Key::Equal | Key::KeypadAdd => self.zoom = (self.zoom + ZOOM_STEP).min(4.0),
+                Key::Minus | Key::KeypadSubtract => {
+                    self.zoom = (self.zoom - ZOOM_STEP).max(0.5);
+                }
                 Key::Digit1 => self.style = Style::dark(),
                 Key::Digit2 => self.style = Style::light(),
                 Key::Digit3 => self.style = Style::classic(),
@@ -89,6 +131,9 @@ impl Scene {
     pub fn advance(&mut self, seconds: f32) -> bool {
         if self.animated {
             self.angle = (self.angle + seconds) % TAU;
+            if self.page == Page::Text {
+                self.font_size = 20.0 - 8.0 * self.angle.cos();
+            }
         }
         self.animated
     }
@@ -100,10 +145,30 @@ impl Scene {
     }
 
     pub fn draw(&self, p: &mut Painter<'_>, size: Vec2) {
+        match self.page {
+            Page::Shapes => self.draw_shapes(p, size),
+            Page::Text => {
+                let title = 24.0;
+                let window = Rect::new([20.0, 20.0], [size.x - 20.0, size.y - 20.0]);
+                if window.width() < 200.0 || window.height() < 100.0 {
+                    return;
+                }
+                let name = format!("Text at a scale of {}", p.pixel_density());
+                self.window(p, window, title, &name);
+                let area = Rect::new(
+                    window.min + vec2(GAP, title + GAP),
+                    window.max - vec2(GAP, GAP),
+                );
+                self.text_page.draw(p, &self.style, area, self.font_size);
+            }
+        }
+    }
+
+    fn draw_shapes(&self, p: &mut Painter<'_>, size: Vec2) {
         let width = COLUMNS as f32 * (SHAPE + GAP) + GAP;
         let title = 24.0;
         let window = Rect::from_min_size([20.0, 20.0], [width, title + 4.0 * (SHAPE + GAP) + GAP]);
-        self.window(p, window, title);
+        self.window(p, window, title, "Shapes");
 
         let origin = window.min + vec2(GAP, title + GAP);
         let row = |i: usize| origin + vec2(0.0, i as f32 * (SHAPE + GAP));
@@ -121,7 +186,7 @@ impl Scene {
         }
     }
 
-    fn window(&self, p: &mut Painter<'_>, rect: Rect, title: f32) {
+    fn window(&self, p: &mut Painter<'_>, rect: Rect, title: f32, name: &str) {
         let colors = &self.style.colors;
         let bar = Rect::new(rect.min, [rect.max.x, rect.min.y + title]);
         p.rect(rect).rounding(8.0).fill(colors[Col::WindowBg]);
@@ -130,6 +195,8 @@ impl Scene {
             .corners(Corners::TOP)
             .fill(colors[Col::TitleBgActive]);
         p.rect(rect).rounding(8.0).stroke(colors[Col::Border], 1.0);
+        let pos = centered(p, name, 14.0, bar.center());
+        p.text(pos, name).fill(colors[Col::Text]);
         let c = vec2(rect.max.x - 14.0, bar.center().y);
         for direction in [vec2(4.0, 4.0), vec2(4.0, -4.0)] {
             p.line(c - direction, c + direction)
@@ -282,6 +349,11 @@ impl Scene {
             while y < rect.max.y {
                 p.line_h(rect.min.x, rect.max.x, y).stroke(grid, 1.0);
                 y += 64.0;
+            }
+            if self.lines.is_empty() {
+                let hint = "Draw here";
+                let pos = centered(p, hint, 14.0, rect.center());
+                p.text(pos, hint).fill(Color::rgb8(160, 160, 160));
             }
             for line in &self.lines {
                 p.polyline(line).stroke(ACCENT, self.thickness);

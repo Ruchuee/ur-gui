@@ -70,9 +70,22 @@ codepoint range, which is how icon fonts are mixed in.
 axes when the font has them; other axes can be set by tag. When a family has
 neither a matching static face nor an axis, bold and oblique are synthesized.
 
-Font files are memory-mapped and only parsed when first used.
+The system font is the one of the user interface on Windows and macOS. On other
+systems it is fontconfig's `sans-serif`, which is what users configure.
+fontconfig also knows a `system-ui`, but few systems set it up, and without that
+it returns a font for an arbitrary script.
+
+System fonts are looked up when a font first needs them, which takes some 20 ms,
+so an application that brings its own fonts does not pay for it. Their files are
+memory-mapped.
+
+If none of the families exist, the system font is used.
 
 ## Sizes
+
+A size is the em size of the font, as in CSS and in design tools. In ImGui it is
+the height of a line; here that comes from the font and is larger, about 17 px
+for Inter at 14. The default is 14 px.
 
 Sizes are 26.6 fixed point: units of 1/64 px.
 
@@ -83,6 +96,8 @@ Sizes are 26.6 fixed point: units of 1/64 px.
   are designed for integer sizes, so this is the crispest option.
 - Metrics (ascent, descent, line height) derive from the quantized size and are
   rounded to whole physical pixels, so baselines never sit between pixels.
+- Glyphs are rasterized at up to 512 physical pixels and stretched beyond that,
+  so that huge text does not fill the atlas.
 
 ## Shaping
 
@@ -131,7 +146,10 @@ contextual forms, complex scripts.
 | `None` | Outlines as designed. | Large sizes, high-density displays |
 
 The font's own instructions are used when it has them, the autohinter
-otherwise, following FreeType's selection rule. Either can be forced.
+otherwise, following FreeType's selection rule. Either can be forced. One
+exception: many fonts can only be hinted at whole sizes. At other sizes their
+glyphs would come out larger or smaller than the space they have, so there the
+autohinter takes over.
 
 Two presets cover most uses: **Smooth** (vertical hinting, subpixel
 positioning) and **Crisp** (full hinting, whole-pixel size and advances).
@@ -171,19 +189,36 @@ or per window.
 
 Coverage says how much of a pixel a glyph covers. Blending that linearly in
 sRGB-encoded color, which is what a UI does when it draws into an ordinary
-framebuffer, makes dark-on-light text too thin and light-on-dark text too
-heavy. Blending in linear light fixes text but changes how every translucent
-color in the UI composes, and a host application does not always let us choose
-the framebuffer format.
+framebuffer, gives pixels that are half covered too little light. Light text on
+a dark background comes out too thin, and dark text on a light one heavier than
+it was designed. Blending in linear light would be correct, but changes how every
+translucent color in the UI composes, and a host application does not always let
+us choose the framebuffer format.
 
 ur-gui keeps blending in the framebuffer's own encoding and corrects coverage
 instead, the way Skia, DirectWrite and WebRender do: coverage is remapped as a
 function of the text color's luminance so the result approximates a linear-light
 blend. Two controls shape the curve:
 
-- `gamma`: the strength of the correction.
+- `gamma`: the exponent of the display that is corrected for. 1 is no
+  correction, 2.2 all of it.
 - `contrast`: extra weight for dark text, which is what makes small text read
   as solid.
+
+For text of luminance *t*, the background is taken to be its opposite,
+*b* = 1 − *t*. With coverage *c*:
+
+```
+c'   = c + c (1 - c) * contrast * b^gamma
+out  = (b^gamma + (t^gamma - b^gamma) * c') ^ (1 / gamma)
+mask = (out - b) / (t - b)
+```
+
+The defaults are a gamma of 1.4 and a contrast of 0.5. Measured on Inter at 10
+and 12 px, white text gets 15 to 16% more coverage from that and black text
+stays within 1% of what it had. The full correction would thin black text by 35
+to 40%, which is right for the light but bad for reading. The values are in
+`DrawData::text_gamma`.
 
 The correction runs in the fragment shader on atlas coverage, not at
 rasterization time. A glyph is rasterized once and looks right in any color,
@@ -191,8 +226,9 @@ including while a color animates, and the atlas does not need a copy per
 color. The cost is that every renderer backend carries the same small shader
 function, which the backend contract provides.
 
-The exact curve and defaults are tuned in the text milestone against reference
-renderings.
+Only text is corrected. The smooth edges of shapes come partly from the atlas and
+partly from vertex colors, which the shader cannot tell from translucency, and
+the two have to look the same.
 
 ### Color glyphs
 
@@ -207,21 +243,28 @@ order they will land:
 
 ## Atlas
 
+- **Texel coordinates.** Vertices refer to the atlas in texels, not in fractions
+  of its size, and nothing in it moves while a frame is built. So it can grow in
+  the middle of a frame without invalidating what has been drawn before. Upstream
+  moves everything and keeps the old texture for another frame.
 - **On demand.** Glyphs are rasterized the first time they are drawn. Nothing
   is built up front and there are no glyph ranges to declare.
-- **Key.** A cached glyph is identified by face, glyph id, size (26.6),
-  variation coordinates, subpixel bin, hinting mode, antialiasing mode and
+- **Key.** A cached glyph is identified by face, glyph id, size (26.6), subpixel
+  bin and hinting, and later by variation coordinates, antialiasing mode and
   synthesis. Glyph ids, not codepoints, because shaping produces glyph ids.
 - **Pages.** Coverage pages hold greyscale and LCD masks (RGBA8 when LCD can be
   used, R8 otherwise). Color pages hold color glyphs. A page grows until it
   reaches the renderer's maximum texture size, then another is added.
 - **Packing.** A skyline packer written for the atlas replaces stb_rect_pack.
-- **Eviction.** Sizes and faces that go unused are dropped and their space
-  reclaimed, as in ImGui 1.92.
+- **Eviction.** When the atlas is three quarters full at the start of a frame,
+  sizes and faces that were not used in the last one are dropped, if that frees
+  at least a fifth of it, and the rest is packed anew.
 - **Uploads.** Changed rectangles are sent to the renderer as texture updates,
-  never the whole texture ([backends.md](backends.md)).
+  never the whole texture ([backends.md](backends.md)). Only growing and
+  repacking, which are rare, make a new one.
 - **Other content.** The atlas also holds the white pixel, antialiased line
-  textures, the shadow falloff ramp, and rectangles the application reserves.
+  textures, the shadow falloff ramp, and rectangles the application reserves
+  (`Atlas::insert`).
 
 ## What became of `ImFontConfig`
 
@@ -245,11 +288,13 @@ order they will land:
 
 Text lands in this order. Each stage leaves text usable.
 
-1. Fonts from data and the system UI default; greyscale rasterizing with
-   vertical hinting; 26.6 sizes; subpixel bins; the atlas and texture updates;
-   layout with one glyph per codepoint.
-2. Gamma correction; full hinting; whole-pixel size and advance options.
-3. Shaping and its cache; fallback; variable fonts; synthesized styles.
-4. LCD antialiasing.
+1. *Done.* Fonts from data, from the system by name, and the system UI default;
+   greyscale rasterizing with vertical hinting; 26.6 sizes; subpixel bins; the
+   atlas and texture updates; layout and wrapping with one glyph per codepoint.
+2. *Done.* Gamma correction; full hinting; whole-pixel size and advance options.
+3. Shaping and its cache; fallback for scripts that no family in the stack has;
+   weight, width and slant, with variable fonts and synthesized styles; the
+   options per stack entry; Unicode line breaking.
+4. LCD antialiasing; antialiasing off.
 5. Color glyphs.
 6. Bidirectional text and grapheme-aware editing.

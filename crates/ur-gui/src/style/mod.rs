@@ -170,7 +170,7 @@ pub enum TreeLines {
 /// Sizes are in logical pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Style {
-    /// Font size before `font_scale` is applied. 0 uses the font's default.
+    /// Font size before `font_scale` is applied.
     pub font_size_base: f32,
     /// Global text scale, for the application or its user to set.
     pub font_scale: f32,
@@ -317,7 +317,7 @@ impl Style {
     /// Default sizes with the given colors.
     pub fn with_colors(colors: Colors) -> Self {
         Self {
-            font_size_base: 0.0,
+            font_size_base: crate::text::DEFAULT_FONT_SIZE,
             font_scale: 1.0,
 
             alpha: 1.0,
