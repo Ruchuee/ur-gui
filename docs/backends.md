@@ -11,7 +11,9 @@ Each is a separate crate that depends on `ur-gui` and on one external library.
 The core depends on neither. The first three are `ur-gui-wgpu`, `ur-gui-ash`
 and `ur-gui-winit`.
 
-Signatures below are sketches; they are fixed when each backend is written.
+`ur-gui-wgpu` implements the renderer contract for one viewport, and
+`ur-gui-winit` the input part of the platform contract. Signatures of what does
+not exist yet are sketches.
 
 ## Renderer contract
 
@@ -19,13 +21,13 @@ A renderer has three jobs.
 
 ### 1. Report capabilities
 
-Once, at setup, to the context:
+Once, at setup, to the context, as `RendererCapabilities`:
 
 | Capability | Meaning |
 | --- | --- |
 | `dual_source_blending` | Per-channel blend factors are available. Enables LCD text. |
 | `max_texture_size` | Upper bound for an atlas page. |
-| `viewports` | The renderer can draw into additional OS windows. |
+| `viewports` | The renderer can draw into additional OS windows. Added with multi-viewport. |
 
 Two things that are optional upstream are mandatory here, because every modern
 API has them and it removes two code paths from the core: a base vertex per
@@ -62,9 +64,9 @@ renderer never converts between linear and sRGB: neither in textures nor in the
 target.
 
 The vertex layout, the blend state and the fragment shader are specified in
-[rendering.md](rendering.md). ur-gui provides the shader logic as reference
-WGSL and GLSL, including the coverage correction function, so that every
-backend produces the same pixels. Per-viewport values (projection, gamma
+[rendering.md](rendering.md). ur-gui provides the shader in `draw::shader`,
+including the coverage correction function, so that every backend produces the
+same pixels: in WGSL now, and in GLSL with the Vulkan backend. Per-viewport values (projection, gamma
 settings, LCD channel order) arrive in `DrawData`.
 
 ### Target alpha
@@ -80,11 +82,21 @@ into its own target, the host states it. The default is opaque.
 The platform backend pushes events into the context's queue:
 
 - mouse position, buttons, wheel, and which viewport the mouse is over,
-- key presses and releases as `Key` values, with modifiers,
-- text input,
+- key presses and releases as `Key` values, and the modifiers that are held,
+- text input, without control characters and without what shortcuts would type,
 - IME composition: the in-progress text and its cursor, so composition is
   drawn inline (upstream only positions the IME window),
 - window focus gained and lost.
+
+Events are values of `input::Event`. Three rules for translating them:
+
+- A `Key` is named after what the key does in the current layout, regardless of
+  modifiers. Where a layout has no Latin letters, the position decides, so that
+  Ctrl+C works on a Cyrillic keyboard.
+- A key is released as what it was pressed as, even if the layout has changed
+  in between. Otherwise it would seem to be held forever.
+- Wheel movement is reported in notches or in pixels, whichever the device
+  has, so that touchpads can scroll exactly as far as the fingers move.
 
 The core keeps upstream's event queue behavior: events are applied in order and
 spread over frames when needed so that a press and release in the same frame
@@ -148,7 +160,16 @@ main viewport never touch them.
 - Built on wgpu 31.
 - Uses a `Device` and `Queue` the application created, and draws into a
   `RenderPass` the application began. It never creates the device or the main
-  surface.
+  surface, and never submits.
+- `Renderer::render` may be called once per submission, because the uploads of
+  a second call would overwrite those of the first before the GPU has run.
+- The target must not have an sRGB format; the renderer refuses it instead of
+  blending differently. A host with an sRGB texture draws through a view with
+  the other format.
+- A pass may have a depth and stencil attachment or be multisampled, if the
+  options say so.
+- Applications draw their own content with a `RenderCallback`, and register
+  textures to get a `TextureId`.
 - Dual-source blending is the wgpu feature `DUAL_SOURCE_BLENDING`. The
   application has to request it when creating the device; the backend checks
   the device and reports the capability either way.
@@ -173,6 +194,9 @@ main viewport never touch them.
 - Built on winit 0.30, the current stable line (0.31 is in beta).
 - winit only allows windows to be created from inside the event loop, so
   viewport window requests are applied in the event handler.
+- A `Platform` belongs to a window. It turns `WindowEvent`s into `Event`s and
+  knows the size and scale factor. Touch, cursors, IME position, the clipboard
+  and monitors are added with the milestones that need them.
 - winit has no clipboard and does not report subpixel layout. The backend adds
   a clipboard crate and small per-OS queries for the layout.
 - Multi-viewport needs global window positions, which Wayland does not

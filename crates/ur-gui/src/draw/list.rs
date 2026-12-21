@@ -9,9 +9,11 @@ use crate::texture::TextureId;
 /// Vertices one index can tell apart.
 pub(super) const MAX_VERTICES_PER_CMD: usize = 1 << 16;
 
-/// A vertex as renderers consume it: 20 bytes, without padding.
+/// A vertex as renderers consume it: 20 bytes, without padding. With the feature `bytemuck` a
+/// slice of them can be cast to bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct Vertex {
     /// In logical pixels.
     pub pos: Vec2,

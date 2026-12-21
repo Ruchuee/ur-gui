@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::Image;
 
@@ -44,14 +44,11 @@ pub fn assert_golden(directory: &Path, name: &str, actual: &Image, tolerance: To
         return;
     }
 
-    let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/golden");
-    let actual_path = output.join(format!("{name}.actual.png"));
     let expected = match Image::load_png(&path) {
         Ok(expected) => expected,
         Err(error) => {
-            actual
-                .save_png(&actual_path)
-                .expect("could not write the image");
+            let actual_path = output_directory().join(format!("{name}.actual.png"));
+            save(actual, &actual_path);
             panic!(
                 "no reference {}: {error}\nThe image is in {}. Run with UPDATE_GOLDEN=1 to \
                  accept it.",
@@ -60,22 +57,38 @@ pub fn assert_golden(directory: &Path, name: &str, actual: &Image, tolerance: To
             );
         }
     };
-    if let Err((message, difference)) = compare(&expected, actual, tolerance) {
-        actual
-            .save_png(&actual_path)
-            .expect("could not write the image");
-        if let Some(difference) = difference {
-            let path = output.join(format!("{name}.difference.png"));
-            difference
-                .save_png(&path)
-                .expect("could not write the difference");
-        }
-        panic!(
-            "{name} does not match its reference: {message}\nSee {}. Run with UPDATE_GOLDEN=1 \
-             to accept the change.",
-            output.display()
-        );
+    if let Err(message) = check_same(name, &expected, actual, tolerance) {
+        panic!("{message}\nRun with UPDATE_GOLDEN=1 to accept the change.");
     }
+}
+
+/// Compares two images. When they differ, `actual` and a picture of the differences are
+/// written to `target/golden` under the given name, and the error says so.
+pub fn check_same(
+    name: &str,
+    expected: &Image,
+    actual: &Image,
+    tolerance: Tolerance,
+) -> Result<(), String> {
+    compare(expected, actual, tolerance).map_err(|(message, difference)| {
+        let output = output_directory();
+        save(actual, &output.join(format!("{name}.actual.png")));
+        if let Some(difference) = difference {
+            save(&difference, &output.join(format!("{name}.difference.png")));
+        }
+        format!(
+            "{name} does not match its reference: {message}. See {}",
+            output.display()
+        )
+    })
+}
+
+fn output_directory() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/golden")
+}
+
+fn save(image: &Image, path: &Path) {
+    image.save_png(path).expect("could not write the image");
 }
 
 /// On failure returns the reason and an image of the differences, if there can be one.

@@ -97,7 +97,8 @@ blend:     dst.rgb = src + dst.rgb * (1 - mask)
 `mask` has three components, which is why the blend needs **dual-source
 blending**: the shader outputs `src` and `mask` as two colors and the blend
 state uses the second as the destination factor. One pipeline state then covers
-shapes, greyscale text, LCD text and images.
+shapes, greyscale text, LCD text and images: the shader reads a texture's kind
+from a uniform that is bound together with it.
 
 `correct` leaves 0 and 1 unchanged, so solid shapes, which sample the white
 pixel, are unaffected. Only partially covered texels, glyph edges and

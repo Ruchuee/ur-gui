@@ -8,3 +8,7 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+ur-gui = { path = "../ur-gui" }
+winit = "0.30.13"

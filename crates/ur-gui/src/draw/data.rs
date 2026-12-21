@@ -18,6 +18,15 @@ impl DrawBuffers {
     }
 }
 
+/// What a renderer can do, which decides what the core asks of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RendererCapabilities {
+    /// The blend factors can differ between color channels, which LCD text needs.
+    pub dual_source_blending: bool,
+    /// The largest width and height of a texture.
+    pub max_texture_size: u32,
+}
+
 /// A clip rectangle in physical pixels, relative to the render target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScissorRect {

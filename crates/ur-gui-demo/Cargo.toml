@@ -8,3 +8,11 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+pollster = "1.0"
+ur-gui = { path = "../ur-gui" }
+ur-gui-wgpu = { path = "../ur-gui-wgpu" }
+ur-gui-winit = { path = "../ur-gui-winit" }
+wgpu = "31.0"
+winit = "0.30.13"

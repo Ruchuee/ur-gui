@@ -9,5 +9,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Lets renderer backends cast vertices to bytes.
+bytemuck = ["dep:bytemuck"]
+
 [dependencies]
 bitflags = "2.13"
+bytemuck = { version = "1.25", features = ["derive"], optional = true }

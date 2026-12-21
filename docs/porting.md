@@ -157,7 +157,7 @@ Each milestone ends with something that runs.
 | ---: | --- | --- | --- |
 | 0 | Groundwork | Decisions, design docs, workspace, upstream pin. | Done. |
 | 1 | Foundations and draw lists | `math`, `id`, `texture`, style data, the flags and enums of these modules, the complete `DrawList` except text, `DrawData`, and a software reference renderer for tests. | Done. |
-| 2 | First pixels | `ur-gui-wgpu` and `ur-gui-winit` for a single viewport, and an example that draws with `DrawList` directly. | A window shows shapes that match the reference renderer. |
+| 2 | First pixels | `ur-gui-wgpu` and `ur-gui-winit` for a single viewport, the input event types, and an example that draws with `DrawList` directly. | Done. |
 | 3 | Text I | Text stages 1 and 2: fonts, the system default, rasterizing, hinting, subpixel bins, the atlas, texture updates, gamma. | The example shows text at several sizes and scale factors. |
 | 4 | Vulkan | `ur-gui-ash`. A second renderer proves the backend contract before more is built on it. | The example runs on both renderers with matching output. |
 | 5 | Window core | `Context` and the frame lifecycle, the input queue, windows, child windows, scrolling, layout and item submission, IDs, hover and active logic, basic widgets, style scopes, settings, idle mode, animation state. Benchmarks and the allocation test start here. | A multi-window example works with the mouse, sleeps when untouched, and allocates nothing in a steady frame. |
@@ -190,6 +190,8 @@ There is no comparison against C++ output. ur-gui is tested on its own terms.
   image and its differences are in `target/golden`.
 - **Backend conformance.** Each renderer backend draws the same scenes
   offscreen and is compared with the software renderer within a small
-  tolerance. The software renderer is the executable form of the backend
-  contract.
+  tolerance, on every graphics adapter of the machine. The scenes are in
+  `ur_gui_test::Scene`. The software renderer is the executable form of the
+  backend contract. A machine without a graphics card needs a software driver
+  such as Mesa's lavapipe.
 - **Performance tests** as described in [performance.md](performance.md).

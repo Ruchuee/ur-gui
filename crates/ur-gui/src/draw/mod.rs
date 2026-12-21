@@ -36,13 +36,14 @@ mod list;
 mod painter;
 mod path;
 mod rect;
+pub mod shader;
 mod shapes;
 mod shared;
 mod splitter;
 mod stroke;
 mod triangulate;
 
-pub use data::{DrawBuffers, DrawData, ScissorRect};
+pub use data::{DrawBuffers, DrawData, RendererCapabilities, ScissorRect};
 pub use list::{DrawCallback, DrawCmd, DrawList, Vertex};
 pub use painter::{Channels, Painter};
 pub use path::Path;

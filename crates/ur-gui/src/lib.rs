@@ -5,13 +5,15 @@
 //! input events and your UI code into draw data, which a renderer backend
 //! (`ur-gui-wgpu`, `ur-gui-ash`) draws and a platform backend (`ur-gui-winit`) feeds.
 //!
-//! So far there are the foundations and the [`draw`] module; widgets do not exist yet. The
-//! design lives in the repository's `docs/` directory; start with `docs/architecture.md`.
+//! So far there are the foundations, the [`draw`] module and the [`input`] events; widgets do
+//! not exist yet. The design lives in the repository's `docs/` directory; start with
+//! `docs/architecture.md`.
 
 #![forbid(unsafe_code)]
 
 pub mod draw;
 pub mod id;
+pub mod input;
 pub mod math;
 pub mod style;
 pub mod texture;
