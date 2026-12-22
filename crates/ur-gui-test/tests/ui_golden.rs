@@ -3,10 +3,13 @@
 use std::path::Path;
 
 use ur_gui::draw::Corners;
-use ur_gui::input::MouseButton;
+use ur_gui::input::{Key, Modifiers, MouseButton};
 use ur_gui::math::{Color, Dir, Rect, vec2};
-use ur_gui::style::{Col, Style, StyleVar};
-use ur_gui::{Button, ChildFlags, ItemFlags, ProgressBar, Ui, WindowFlags};
+use ur_gui::style::{Col, Style, StyleVar, TreeLines};
+use ur_gui::{
+    Button, ChildFlags, ColorPicker, ItemFlags, MenuItem, Plot, ProgressBar, Selectable, TabFlags,
+    TreeNode, TreeNodeFlags, Ui, WindowFlags,
+};
 use ur_gui_test::{Harness, Tolerance, assert_golden};
 
 const BACKGROUND: [u8; 4] = [70, 78, 90, 255];
@@ -258,5 +261,261 @@ fn custom_widget() {
                 });
             });
         },
+    );
+}
+
+/// Everything with a value.
+fn values(ui: &mut Ui) {
+    ui.window("Values")
+        .pos([10.0, 10.0])
+        .size([340.0, 400.0])
+        .show(|ui| {
+            ui.with_item_width(200.0, |ui| {
+                ui.slider("Slider", &mut 0.3_f32, 0.0..=1.0);
+                ui.slider("Three", &mut [10, 50, 90], 0..=100);
+                ui.drag("Drag", &mut 12.5_f32);
+                ui.input_number("Number", &mut 42);
+                ui.input_text("Text", &mut "Hello".into());
+                ur_gui::InputText::new("Hint", &mut String::new())
+                    .hint("Type here")
+                    .show(ui);
+                ur_gui::InputText::new("Lines", &mut "One\nTwo\nThree".into())
+                    .multiline([200.0, 60.0])
+                    .show(ui);
+                ui.combo_index("Combo", &mut 0, &["First", "Second"]);
+                ui.color_edit("Color", &mut Color::rgba(0.4, 0.7, 0.2, 0.6));
+                let points = [0.2_f32, 0.8, 0.4, 0.6, 0.1, 0.9];
+                Plot::lines("Curve", &points).show(ui);
+                Plot::histogram("Bars", &points).overlay("overlay").show(ui);
+            });
+        });
+}
+
+/// Trees, lists and tabs.
+fn lists(ui: &mut Ui) {
+    ui.window("Lists")
+        .pos([10.0, 10.0])
+        .size([300.0, 420.0])
+        .show(|ui| {
+            TreeNode::header("Header").show(ui, |_| {});
+            TreeNode::new("Root")
+                .open(true)
+                .lines(TreeLines::ToNodes)
+                .show(ui, |ui| {
+                    ui.tree_node("Closed", |_| {});
+                    let open = TreeNode::new("Open").open(true);
+                    open.show(ui, |ui| ui.text("Inside"));
+                    let leaf = TreeNode::new("Leaf").leaf().selected(true);
+                    leaf.flags(TreeNodeFlags::SPAN_AVAILABLE_WIDTH)
+                        .show(ui, |_| {});
+                });
+            ui.list_box_index("List", &mut 1, &["Apple", "Banana", "Cherry"], 3);
+            ui.tab_bar("tabs").reorderable().show(|ui| {
+                let mut open = true;
+                ui.tab("First").open(&mut open).show(|ui| ui.text("One"));
+                let second = ui.tab("Second").open(&mut open).unsaved(true);
+                second.show(|ui| ui.text("Two"));
+                ui.tab("A tab with a long name").show(|_| {});
+                ui.tab_button_with("+", TabFlags::TRAILING);
+            });
+            for i in 0..8 {
+                if i % 4 > 0 {
+                    ui.same_line();
+                }
+                let label = format!("{i}##tile");
+                let tile = Selectable::new(&label).selected(i % 3 == 0);
+                tile.size([40.0, 40.0]).show(ui);
+            }
+        });
+}
+
+#[test]
+fn values_dark() {
+    golden(
+        "values_dark",
+        [360.0, 420.0],
+        &Style::dark(),
+        nothing,
+        values,
+    );
+}
+
+#[test]
+fn values_light_rounded() {
+    let mut style = Style::light();
+    style.frame_rounding = 6.0;
+    style.grab_rounding = 6.0;
+    style.frame_border_size = 1.0;
+    golden(
+        "values_light_rounded",
+        [360.0, 420.0],
+        &style,
+        nothing,
+        values,
+    );
+}
+
+#[test]
+fn text_being_edited() {
+    // The second line, with a selection.
+    let act = |ui: &mut Harness, build: &mut dyn FnMut(&mut Ui)| {
+        ui.click([40.0, 214.0], &mut *build);
+        for chord in [
+            Modifiers::empty() + Key::DownArrow,
+            Modifiers::empty() + Key::Home,
+            Modifiers::SHIFT + Key::RightArrow,
+            Modifiers::SHIFT + Key::RightArrow,
+        ] {
+            ui.key(chord);
+            ui.settle(&mut *build);
+        }
+    };
+    golden(
+        "text_being_edited",
+        [360.0, 420.0],
+        &Style::dark(),
+        act,
+        values,
+    );
+}
+
+#[test]
+fn lists_dark() {
+    golden("lists_dark", [320.0, 440.0], &Style::dark(), nothing, lists);
+}
+
+#[test]
+fn lists_with_the_keyboard() {
+    let act = |ui: &mut Harness, build: &mut dyn FnMut(&mut Ui)| {
+        for _ in 0..4 {
+            ui.key(Key::DownArrow);
+            ui.settle(&mut *build);
+        }
+    };
+    let mut style = Style::light();
+    style.frame_rounding = 4.0;
+    golden(
+        "lists_with_the_keyboard",
+        [320.0, 440.0],
+        &style,
+        act,
+        lists,
+    );
+}
+
+fn menus(ui: &mut Ui) {
+    ui.window("Menus")
+        .pos([10.0, 10.0])
+        .size([330.0, 230.0])
+        .menu_bar()
+        .show(|ui| {
+            ui.menu_bar(|ui| {
+                ui.menu("File").show(|ui| {
+                    let open = Modifiers::COMMAND + Key::O;
+                    MenuItem::new("Open").shortcut(open).show(ui);
+                    MenuItem::new("Save").enabled(false).show(ui);
+                    ui.separator();
+                    MenuItem::new("Checked").selected(true).show(ui);
+                    ui.menu("More").show(|ui| {
+                        ui.menu_item("One");
+                        ui.menu_item("Two");
+                    });
+                });
+                ui.menu("Edit").show(|_| {});
+            });
+            ui.text("Behind the menu");
+        });
+}
+
+#[test]
+fn menu_open() {
+    let act = |ui: &mut Harness, build: &mut dyn FnMut(&mut Ui)| {
+        ui.click([30.0, 45.0], &mut *build);
+        for _ in 0..3 {
+            ui.key(Key::DownArrow);
+            ui.settle(&mut *build);
+        }
+        ui.key(Key::RightArrow);
+        ui.settle(&mut *build);
+    };
+    // The names of keys are different on macOS.
+    if !cfg!(target_os = "macos") {
+        golden("menu_open", [350.0, 250.0], &Style::dark(), act, menus);
+    }
+}
+
+#[test]
+fn modal_window() {
+    let build = |ui: &mut Ui| {
+        ui.window("Behind")
+            .pos([10.0, 10.0])
+            .size([330.0, 230.0])
+            .show(|ui| {
+                ui.button("Button");
+                if !ui.is_popup_open("Delete?") {
+                    ui.open_popup("Delete?");
+                }
+                ui.modal("Delete?").auto_resize().show(|ui| {
+                    ui.text("This cannot be undone.");
+                    ui.button("Delete");
+                    ui.same_line();
+                    ui.button("Cancel");
+                    ui.set_default_focus();
+                });
+            });
+    };
+    golden(
+        "modal_window",
+        [350.0, 250.0],
+        &Style::dark(),
+        nothing,
+        build,
+    );
+}
+
+#[test]
+fn tooltip_next_to_the_mouse() {
+    let act = |ui: &mut Harness, build: &mut dyn FnMut(&mut Ui)| {
+        ui.move_mouse([40.0, 45.0]);
+        for _ in 0..3 {
+            ui.settle(&mut *build);
+            ui.sleep(0.5);
+        }
+    };
+    let build = |ui: &mut Ui| {
+        ui.window("w")
+            .pos([10.0, 10.0])
+            .size([180.0, 100.0])
+            .show(|ui| {
+                ui.button("Button");
+                ui.item_tooltip("Explains it");
+            });
+    };
+    golden("tooltip", [200.0, 120.0], &Style::dark(), act, build);
+}
+
+#[test]
+fn color_pickers() {
+    let build = |ui: &mut Ui| {
+        ui.window("Pickers")
+            .pos([10.0, 10.0])
+            .size([480.0, 330.0])
+            .show(|ui| {
+                ui.with_item_width(200.0, |ui| {
+                    let mut color = Color::rgba(0.2, 0.5, 0.9, 0.7);
+                    ColorPicker::new("##bar", &mut color).show(ui);
+                    ui.same_line();
+                    ColorPicker::new("##wheel", &mut color)
+                        .flags(ur_gui::ColorEditFlags::PICKER_HUE_WHEEL)
+                        .show(ui);
+                });
+            });
+    };
+    golden(
+        "color_pickers",
+        [500.0, 350.0],
+        &Style::dark(),
+        nothing,
+        build,
     );
 }

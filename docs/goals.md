@@ -41,6 +41,9 @@ this table and the document it points to.
 | Duplicate IDs | Shown on screen in debug builds, no panic. |
 | Moving windows | By the title bar only. An option allows any empty spot, as in ImGui. |
 | Mouse wheel | Scrolls smoothly. An option turns that off. |
+| Keyboard navigation | On by default. An option turns it off. |
+| Text input | The short form returns whether the text has changed. The builder returns that and whether the user is done. |
+| Combo boxes | Any values, with a closure that shows the choices. A short form chooses from a list by index. |
 | Drawing API | `DrawList` is data; a `Painter` borrows it to draw. Shapes are builders finished by `stroke` or `fill`. |
 | Colors | One `Color` type of four `f32`, packed to 8 bits per channel in vertices. |
 | Font rasterizer | Pure Rust: skrifa (outlines, hinting) and zeno (coverage). No FreeType, no stb_truetype. One built-in implementation, not a plug-in interface. |
@@ -69,12 +72,29 @@ this table and the document it points to.
 | Gamepad input and gamepad navigation | Out of scope. Keyboard navigation stays. |
 | Legacy stroke positions (`ImDrawFlags_StrokeLegacy`) | They reproduce the look of versions before 1.93. |
 | Obsolete functions and legacy names | A new library has nothing to stay compatible with. |
+| Colors stored as hue, saturation and value (`ImGuiColorEditFlags_InputHSV`) | `Color` is always RGB. It can be shown and edited as HSV. |
 | Legacy Columns API | Superseded upstream by Tables. |
 | Custom allocator hooks, `ImVector`, `ImPool`, `ImChunkStream` | `Vec`, slabs and the global allocator. |
 | `printf`-style formatting | `format_args!`. |
 | Stack-mismatch error recovery | Closures make unbalanced begin/end impossible. |
 | `imconfig.h` compile-time switches | Cargo features where a switch is still meaningful. |
 | The pre-1.92 texture path (build the whole atlas up front) | Renderers must support texture create, update and destroy. |
+
+## Different from ImGui on purpose
+
+What the user of an application notices, apart from the decisions above:
+
+- The first arrow key shows where the focus is. Upstream goes on to the next item right
+  away, from a place that nobody has seen.
+- `set_default_focus` marks the item, so that Enter presses the default button of a dialog
+  that was opened with the mouse.
+- In a menu bar, the left and right arrow keys open the next menu, and go around at the
+  ends.
+- The left arrow key goes from a tree node to its parent. In upstream that is an option.
+- Escape puts back what is being dragged.
+- After a drag has reached the end of its range, the way back starts at once.
+- Popups of text come before the popup of the window.
+- Passwords are left out when the interface is captured as text.
 
 ## Non-goals
 

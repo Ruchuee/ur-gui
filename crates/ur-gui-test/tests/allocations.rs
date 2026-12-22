@@ -9,7 +9,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use ur_gui::input::{Key, Modifiers, MouseButton, Route};
 use ur_gui::math::{Color, Dir, vec2};
 use ur_gui::style::{Col, StyleVar};
-use ur_gui::{Button, ChildFlags, HoveredFlags, ProgressBar, Ui};
+use ur_gui::{
+    Button, ChildFlags, HoveredFlags, InputText, MultiSelectFlags, Plot, ProgressBar, Selectable,
+    Selection, Ui,
+};
 use ur_gui_test::Harness;
 
 struct Counting;
@@ -89,6 +92,67 @@ fn build(ui: &mut Ui) {
     }
 }
 
+struct Values {
+    number: f32,
+    numbers: [i32; 3],
+    text: String,
+    lines: String,
+    color: Color,
+    choice: usize,
+    selection: Selection,
+}
+
+/// Everything that has a value or opens.
+fn build_values(ui: &mut Ui, v: &mut Values) {
+    ui.window("Values")
+        .pos([10.0, 10.0])
+        .size([380.0, 580.0])
+        .menu_bar()
+        .show(|ui| {
+            ui.menu_bar(|ui| {
+                ui.menu("File").show(|ui| {
+                    ur_gui::MenuItem::new("Open")
+                        .shortcut(Modifiers::COMMAND + Key::O)
+                        .show(ui);
+                    ui.menu("More").show(|ui| ui.menu_item("Item"));
+                });
+            });
+            ui.slider("Slider", &mut v.number, 0.0..=1.0);
+            ui.drag("Drag", &mut v.numbers);
+            ui.input_number("Number", &mut v.number);
+            ui.input_text("Text", &mut v.text);
+            InputText::new("Lines", &mut v.lines)
+                .multiline([200.0, 60.0])
+                .show(ui);
+            ui.combo_index("Combo", &mut v.choice, &["One", "Two", "Three"]);
+            ui.color_edit("Color", &mut v.color);
+            Plot::lines("Plot", &[0.1, 0.9, 0.4]).show(ui);
+            ui.tree_node("Tree", |ui| ui.text("Inside"));
+            ui.collapsing_header("Header", |ui| ui.text("Inside"));
+            ui.tab_bar("tabs").reorderable().show(|ui| {
+                ui.tab("First").show(|ui| ui.text("1"));
+                ui.tab("Second").show(|ui| ui.text("2"));
+            });
+            ui.child("list").border().show(|ui| {
+                ui.multi_select(1000)
+                    .flags(MultiSelectFlags::BOX_SELECT_1D)
+                    .show(&mut v.selection, |ui, selection| {
+                        let mut clipper = ui.clipper(1000);
+                        while let Some(range) = clipper.step(ui) {
+                            for i in range {
+                                ui.with_id(i, |ui| {
+                                    Selectable::new("Line")
+                                        .selected(selection.contains(i))
+                                        .selection_index(i)
+                                        .show(ui);
+                                });
+                            }
+                        }
+                    });
+            });
+        });
+}
+
 #[test]
 fn a_steady_frame_does_not_allocate() {
     let mut ui = Harness::new([800.0, 600.0], 1.0);
@@ -130,6 +194,75 @@ fn a_steady_frame_does_not_allocate() {
             ui.move_mouse([100.0, 280.0]);
         } else if i % 10 == 0 {
             ui.wheel([0.0, if i % 20 == 0 { 1.0 } else { -1.0 }]);
+        }
+    });
+
+    values_do_not_allocate();
+}
+
+fn values_do_not_allocate() {
+    let mut ui = Harness::new([800.0, 600.0], 1.0);
+    let mut values = Values {
+        number: 0.5,
+        numbers: [1, 2, 3],
+        text: "Some text".into(),
+        lines: "One\nTwo\nThree".into(),
+        color: Color::rgb(0.2, 0.5, 0.8),
+        choice: 1,
+        selection: Selection::new(),
+    };
+    let mut count = |what: &str, act: &mut dyn FnMut(&mut Harness, usize)| {
+        const FRAMES: usize = 120;
+        for i in 0..FRAMES {
+            act(&mut ui, i);
+            ui.frame(|ui| build_values(ui, &mut values));
+        }
+        let before = COUNT.load(Ordering::Relaxed);
+        for i in 0..FRAMES {
+            act(&mut ui, i);
+            ui.frame(|ui| build_values(ui, &mut values));
+        }
+        let count = COUNT.load(Ordering::Relaxed) - before;
+        assert_eq!(count, 0, "{count} allocations with {what}");
+    };
+    count("values", &mut |_, _| {});
+    count("a moving mouse over values", &mut |ui, i| {
+        ui.move_mouse([60.0, 60.0 + i as f32 * 4.0]);
+    });
+    count("a slider being dragged", &mut |ui, i| match i {
+        0 => ui.move_mouse([60.0, 68.0]),
+        1 => ui.press(MouseButton::Left),
+        119 => ui.release(MouseButton::Left),
+        // From one end to the other and back, so that the same numbers come again.
+        _ => ui.move_mouse([60.0 + (i % 40) as f32 * 4.0, 68.0]),
+    });
+    count("a text being edited", &mut |ui, i| match i {
+        0 => ui.move_mouse([60.0, 149.0]),
+        1 => ui.press(MouseButton::Left),
+        2 => ui.release(MouseButton::Left),
+        _ => {}
+    });
+    count("the keyboard moving around", &mut |ui, i| {
+        if i == 0 {
+            ui.key(Key::Escape);
+        } else if i % 4 == 0 {
+            ui.key(if i < 60 { Key::DownArrow } else { Key::UpArrow });
+        }
+    });
+    count("an open menu", &mut |ui, i| match i {
+        0 => ui.move_mouse([30.0, 44.0]),
+        1 => ui.press(MouseButton::Left),
+        2 => ui.release(MouseButton::Left),
+        10 => ui.move_mouse([40.0, 90.0]),
+        110 => ui.key(Key::Escape),
+        112 => ui.key(Key::Escape),
+        _ => {}
+    });
+    count("a list being scrolled", &mut |ui, i| {
+        if i == 0 {
+            ui.move_mouse([100.0, 500.0]);
+        } else if i % 10 == 0 {
+            ui.wheel([0.0, if i <= 60 { -1.0 } else { 1.0 }]);
         }
     });
 }

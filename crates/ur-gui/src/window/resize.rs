@@ -128,7 +128,7 @@ impl Ui {
             let pos = window.min + window.size() * corner.at;
             let rect = Rect::bounding(&[pos - corner.inward * outer, pos + corner.inward * inner]);
             let id = id.key(n);
-            self.item_add(rect, Some(id));
+            self.item_add_no_nav(rect, id);
             let button = self.button_behavior(rect, id, flags);
             if button.hovered || button.held {
                 self.cursor = [MouseCursor::ResizeNwse, MouseCursor::ResizeNesw][n];
@@ -188,7 +188,7 @@ impl Ui {
             let window = self.windows[idx].rect();
             let rect = border_rect(window, side, inner, outer);
             let id = id.key(n + CORNERS.len());
-            self.item_add(rect, Some(id));
+            self.item_add_no_nav(rect, id);
             let mut button = self.button_behavior(rect, id, flags);
             if button.hovered && !button.held && self.items.hovered_time <= FEEDBACK_DELAY {
                 button.hovered = false;

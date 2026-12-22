@@ -7,6 +7,8 @@ use crate::Ui;
 use crate::id::Id;
 use crate::item::ItemStatus;
 use crate::math::{Rect, Vec2, vec2};
+use crate::nav::NavLayer;
+use crate::widgets::{MenuColumns, TreeState};
 use crate::window::WindowIdx;
 
 /// Where a window is in its layout. Starts anew with each frame.
@@ -39,6 +41,17 @@ pub(crate) struct LayoutState {
     pub default_item_width: f32,
     /// Where text wraps, relative to the window. 0 is the right edge, `None` never.
     pub text_wrap: Option<f32>,
+    /// Items follow each other on the same line by default, as in a menu bar.
+    pub is_horizontal: bool,
+    /// The menu bar of the window is being added to.
+    pub in_menu_bar: bool,
+    pub menu_columns: MenuColumns,
+    pub tree: TreeState,
+    pub nav_layer: NavLayer,
+    /// Instead of that of the window.
+    pub focus_scope: Option<Id>,
+    /// Scrolling horizontally does not lead to more of the current item, as in a table column.
+    pub nav_clips_x: bool,
     /// In the order they were shown in.
     pub children: Vec<WindowIdx>,
 }
@@ -114,6 +127,9 @@ impl Ui {
         layout.baseline = 0.0;
         layout.is_same_line = false;
         layout.is_cursor_set = false;
+        if layout.is_horizontal {
+            self.same_line();
+        }
     }
 
     /// Puts the next item to the right of the last one, instead of below it.
@@ -192,8 +208,8 @@ impl Ui {
         result
     }
 
-    /// Sets the width of everything inside that has a frame and a label: progress bars, and
-    /// later sliders and inputs. A negative one is the distance to keep from the right edge.
+    /// Sets the width of everything inside that has a frame and a label, such as sliders and text
+    /// inputs. A negative one is the distance to keep from the right edge.
     pub fn with_item_width<R>(&mut self, width: f32, content: impl FnOnce(&mut Self) -> R) -> R {
         let layout = self.layout();
         let previous = layout.item_width;

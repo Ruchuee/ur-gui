@@ -105,7 +105,7 @@ impl Widgets {
         ui.same_line();
         ui.text_disabled("Disabled");
         ui.same_line();
-        ui.text_link("Link");
+        ui.text_link_url("Link", "https://github.com/ocornut/imgui");
         ui.bullet_text("Bullet point 1");
         ui.indent(|ui| ui.bullet_text("Bullet point 2\non two lines"));
         ui.bullet();

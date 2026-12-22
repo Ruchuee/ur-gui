@@ -79,6 +79,36 @@ static void Text()
     ImGui::End();
 }
 
+static void Values()
+{
+    static float value = 0.4f, vector[3] = { 0.1f, 0.5f, 0.9f };
+    static char text[64] = "Some text";
+    static int choice = 1;
+    ImGui::SetNextWindowPos(ImVec2(10, 10));
+    ImGui::SetNextWindowSize(ImVec2(1500, 980));
+    ImGui::Begin("Values");
+    ImGui::PushItemWidth(180);
+    for (int i = 0; i < 35; i++)
+    {
+        ImGui::PushID(i);
+        ImGui::SliderFloat("Slider", &value, 0.0f, 1.0f);
+        ImGui::SameLine();
+        ImGui::DragFloat3("Drag", vector);
+        ImGui::SameLine();
+        ImGui::InputText("Text", text, sizeof(text));
+        ImGui::SameLine();
+        ImGui::Combo("Combo", &choice, "One\0Two\0");
+        ImGui::SameLine();
+        ImGui::Selectable("Selectable", i % 3 == 0, 0, ImVec2(80, 0));
+        ImGui::SameLine();
+        if (ImGui::TreeNode("Tree"))
+            ImGui::TreePop();
+        ImGui::PopID();
+    }
+    ImGui::PopItemWidth();
+    ImGui::End();
+}
+
 extern "C" void imgui_frame(int scene, int* vertices, int* commands)
 {
     ImGuiIO& io = ImGui::GetIO();
@@ -90,6 +120,7 @@ extern "C" void imgui_frame(int scene, int* vertices, int* commands)
     case 1: Windows(); break;
     case 2: Clipped(); break;
     case 3: Text(); break;
+    case 4: Values(); break;
     }
     ImGui::Render();
     ImDrawData* data = ImGui::GetDrawData();

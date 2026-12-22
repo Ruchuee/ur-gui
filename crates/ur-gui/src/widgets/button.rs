@@ -1,17 +1,21 @@
 use crate::Ui;
 use crate::draw::ArrowShape;
 use crate::id::{Id, visible_label};
-use crate::input::{Modifiers, MouseButton, Owner};
-use crate::item::ItemFlags;
+use crate::input::{Key, KeyChord, Modifiers, MouseButton, Owner};
+use crate::item::{HoveredFlags, ItemFlags, ItemOptions};
 use crate::math::{Color, Dir, Rect, Vec2, vec2};
+use crate::nav::ActivateFlags;
 use crate::style::Col;
 use crate::window::WindowIdx;
+
+/// How long something has to be dragged over a closed tree node before that opens.
+const DRAG_HOLD_TIME: f32 = 0.70;
 
 bitflags::bitflags! {
     /// How [`Ui::button_behavior`] reacts. Without any flags: to the left mouse button, when it
     /// is released on the item it was pressed on.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-    pub struct ButtonFlags: u16 {
+    pub struct ButtonFlags: u32 {
         const MOUSE_LEFT = 1 << 0;
         const MOUSE_RIGHT = 1 << 1;
         const MOUSE_MIDDLE = 1 << 2;
@@ -36,6 +40,17 @@ bitflags::bitflags! {
         const NO_FOCUS = 1 << 11;
         /// Give the window the focus, but not the item.
         const KEEP_FOCUSED_ITEM = 1 << 12;
+        /// Do not look hovered only because the keyboard is used and the item has the focus.
+        const NO_HOVERED_ON_FOCUS = 1 << 13;
+        /// Pressed when something is dragged over it and stays there for a moment.
+        const ON_DRAG_HOLD = 1 << 14;
+        /// Let other items see the mouse button as well, so that it can be pressed here and
+        /// released there.
+        const SHARE_MOUSE_BUTTON = 1 << 15;
+        /// For invisible buttons: the keyboard can move there. Others always allow that.
+        const ENABLE_NAV = 1 << 16;
+        /// Later items on top of this one get the mouse.
+        const ALLOW_OVERLAP = 1 << 17;
     }
 }
 
@@ -139,6 +154,9 @@ impl Ui {
         if item_flags.contains(ItemFlags::NO_FOCUS) {
             flags |= ButtonFlags::NO_FOCUS;
         }
+        if flags.contains(ButtonFlags::ALLOW_OVERLAP) {
+            self.items.last.flags |= ItemFlags::ALLOW_OVERLAP;
+        }
         if !flags.intersects(ButtonFlags::ANY_MOUSE_BUTTON) {
             flags |= ButtonFlags::MOUSE_LEFT;
         }
@@ -157,14 +175,32 @@ impl Ui {
         {
             self.windows.hovered = Some(current);
         }
-        let hovered = self.item_hoverable(rect, id);
+        let mut hovered = self.item_hoverable(rect, id);
+        let mut pressed = false;
+        if self.drag_drop.is_active() {
+            if flags.contains(ButtonFlags::ON_DRAG_HOLD)
+                && self.drag_drop.opens_others()
+                && self.item_hovered_now(HoveredFlags::WHEN_BLOCKED_BY_ACTIVE_ITEM)
+            {
+                hovered = true;
+                self.set_hovered_id(id);
+                let held = self.items.hovered_time;
+                if held < DRAG_HOLD_TIME {
+                    self.repaint.after(DRAG_HOLD_TIME - held);
+                } else if held - self.delta_time < DRAG_HOLD_TIME {
+                    pressed = true;
+                    self.drag_drop.hold_pressed = Some(id);
+                    self.focus_window(Some(current));
+                }
+            }
+            hovered |= self.drag_drop.shows_as_hovered(id);
+        }
         self.windows.hovered = hovered_window;
 
         let owner = Owner::Id(id);
         let blocking = Modifiers::CTRL | Modifiers::SHIFT | Modifiers::ALT;
         let modifiers_ok = !flags.contains(ButtonFlags::NO_MODIFIERS)
             || !self.input.modifiers().intersects(blocking);
-        let mut pressed = false;
         if hovered && modifiers_ok {
             let buttons = [
                 (ButtonFlags::MOUSE_LEFT, MouseButton::Left),
@@ -185,16 +221,19 @@ impl Ui {
             if let Some(button) = clicked
                 && self.items.active != Some(id)
             {
-                self.input.set_button_owner(button, id);
+                if !flags.contains(ButtonFlags::SHARE_MOUSE_BUTTON) {
+                    self.input.set_button_owner(button, id);
+                }
                 let is_double = self.input.is_mouse_double_clicked(button);
-                pressed = flags.contains(ButtonFlags::ON_CLICK)
+                let is_pressed = flags.contains(ButtonFlags::ON_CLICK)
                     || flags.contains(ButtonFlags::ON_DOUBLE_CLICK) && is_double;
+                pressed |= is_pressed;
                 let waits = flags.intersects(
                     ButtonFlags::ON_CLICK_RELEASE
                         | ButtonFlags::ON_CLICK_RELEASE_ANYWHERE
                         | ButtonFlags::ON_RELEASE,
                 );
-                if waits || pressed {
+                if waits || is_pressed {
                     if flags.contains(ButtonFlags::NO_HOLDING) {
                         self.clear_active_id();
                     } else {
@@ -208,6 +247,9 @@ impl Ui {
                 && flags.contains(ButtonFlags::ON_RELEASE)
             {
                 pressed |= !(repeats && self.has_repeated(button));
+                if !flags.intersects(ButtonFlags::NO_FOCUS | ButtonFlags::KEEP_FOCUSED_ITEM) {
+                    self.set_focus_id(id, current);
+                }
                 self.clear_active_id();
             }
             if repeats
@@ -218,10 +260,51 @@ impl Ui {
             {
                 pressed = true;
             }
+            if pressed {
+                self.nav.cursor_visible = false;
+            }
+        }
+
+        // The keyboard. The item with the focus looks hovered, but the mouse may still hover
+        // another one.
+        if !item_flags.contains(ItemFlags::DISABLED) {
+            if self.items.focused == Some(id)
+                && self.nav.cursor_visible
+                && self.nav.overrides_mouse
+                && !flags.contains(ButtonFlags::NO_HOVERED_ON_FOCUS)
+            {
+                hovered = true;
+            }
+            if self.nav.activate_down == Some(id) {
+                let by_code = self.nav.activate == Some(id);
+                let by_key = self.nav.activate_pressed == Some(id)
+                    || repeats && self.input.is_key_pressed_or_repeated(Key::Space);
+                if by_code || by_key {
+                    pressed = true;
+                    let from_shortcut = self
+                        .nav
+                        .activate_flags
+                        .contains(ActivateFlags::FROM_SHORTCUT);
+                    self.set_active_id(id);
+                    self.items.active_by_keyboard = true;
+                    self.items.active_from_shortcut = from_shortcut;
+                    if !flags.intersects(ButtonFlags::KEEP_FOCUSED_ITEM | ButtonFlags::NO_FOCUS)
+                        && !from_shortcut
+                    {
+                        self.set_focus_id(id, current);
+                    }
+                }
+            }
         }
 
         let mut held = false;
-        if self.items.active == Some(id) {
+        if self.items.active == Some(id) && self.items.active_by_keyboard {
+            if self.nav.activate_down == Some(id) {
+                held = true;
+            } else {
+                self.clear_active_id();
+            }
+        } else if self.items.active == Some(id) {
             if self.items.active_just_activated {
                 let mouse = self.input.mouse_pos().unwrap_or(rect.min);
                 self.items.active_click_offset = mouse - rect.min;
@@ -240,6 +323,7 @@ impl Ui {
                     let was_double = flags.contains(ButtonFlags::ON_DOUBLE_CLICK)
                         && self.input.last_click_count(button) == 2;
                     pressed |= counts
+                        && !self.drag_drop.is_active()
                         && !was_double
                         && !(repeats && self.has_repeated(button))
                         && self.input.is_mouse_released(button)
@@ -249,6 +333,12 @@ impl Ui {
                 // Made active by something else than the mouse.
                 None => self.clear_active_id(),
             }
+        }
+        if pressed && self.items.active == Some(id) {
+            self.items.active_was_pressed = true;
+        }
+        if self.nav.is_highlighted(id) && !item_flags.contains(ItemFlags::DISABLED) {
+            hovered = true;
         }
         ButtonResponse {
             pressed,
@@ -272,8 +362,8 @@ impl Ui {
         if flags.contains(ButtonFlags::KEEP_FOCUSED_ITEM) {
             self.focus_window_or_last_child(window);
         } else {
+            self.set_focus_id(id, window);
             self.focus_window(Some(window));
-            self.items.focused = Some(id);
         }
     }
 
@@ -309,23 +399,47 @@ impl Ui {
         let id = self.id(name);
         let rect = Rect::from_min_size(self.cursor_pos(), size);
         self.item_size(size, None);
-        self.item_add(rect, Some(id)) && self.button_behavior(rect, id, flags).pressed
+        let options = ItemOptions {
+            flags: if flags.contains(ButtonFlags::ENABLE_NAV) {
+                ItemFlags::empty()
+            } else {
+                ItemFlags::NO_NAV
+            },
+            ..ItemOptions::default()
+        };
+        if !self.item_add_with(rect, Some(id), options) {
+            return false;
+        }
+        let button = self.button_behavior(rect, id, flags);
+        self.draw_nav_cursor(rect, id);
+        button.pressed
     }
 
     /// A square button with an arrow.
     pub fn arrow_button(&mut self, name: &str, dir: Dir) -> bool {
+        let size = Vec2::splat(self.frame_height());
+        self.arrow_button_with(name, dir, size, ButtonFlags::empty())
+    }
+
+    pub(crate) fn arrow_button_with(
+        &mut self,
+        name: &str,
+        dir: Dir,
+        size: Vec2,
+        flags: ButtonFlags,
+    ) -> bool {
         if self.is_skipping() {
             return false;
         }
         let id = self.id(name);
-        let size = Vec2::splat(self.frame_height());
         let rect = Rect::from_min_size(self.cursor_pos(), size);
         self.item_size(size, Some(self.frame_baseline()));
         if !self.item_add(rect, Some(id)) {
             return false;
         }
-        let button = self.button_behavior(rect, id, ButtonFlags::empty());
+        let button = self.button_behavior(rect, id, flags);
         let color = self.color(button.pick(Col::Button, Col::ButtonHovered, Col::ButtonActive));
+        self.draw_nav_cursor(rect, id);
         self.draw_frame(rect, color, self.style.frame_rounding);
         let symbol = self.font.line_height;
         let pos = rect.center() - Vec2::splat(symbol * 0.5);
@@ -399,6 +513,8 @@ impl Ui {
         if button.hovered {
             p.rect(rect).fill(background);
         }
+        self.draw_nav_cursor_with(rect, id, 0.0, true);
+        let mut p = self.draw_list();
         for arm in [vec2(arm, arm), vec2(arm, -arm)] {
             p.line(center - arm, center + arm).stroke(color, thickness);
         }
@@ -417,6 +533,7 @@ impl Ui {
                 let color = self.color(color);
                 self.draw_list().rect(rect).fill(color);
             }
+            self.draw_nav_cursor_with(rect, id, 0.0, true);
             let dir = if self.windows[window].collapsed {
                 Dir::Right
             } else {
@@ -447,6 +564,7 @@ pub struct Button<'a> {
     size: Vec2,
     small: bool,
     flags: ButtonFlags,
+    shortcut: Option<KeyChord>,
 }
 
 impl<'a> Button<'a> {
@@ -456,7 +574,14 @@ impl<'a> Button<'a> {
             size: Vec2::ZERO,
             small: false,
             flags: ButtonFlags::empty(),
+            shortcut: None,
         }
+    }
+
+    /// A shortcut that presses the button while its window has the focus.
+    pub fn shortcut(mut self, chord: impl Into<KeyChord>) -> Self {
+        self.shortcut = Some(chord.into());
+        self
     }
 
     /// For each axis, 0 fits the label, and a negative value is the distance to keep from the
@@ -496,12 +621,15 @@ impl<'a> Button<'a> {
         let size = ui.resolve_size(self.size, text_size + padding * 2.0);
         let rect = Rect::from_min_size(pos, size);
         ui.item_size(size, Some(ui.font.ascent + padding.y));
+        ui.items.next_shortcut = self.shortcut;
         if !ui.item_add(rect, Some(id)) {
             return false;
         }
         let button = ui.button_behavior(rect, id, self.flags);
         let color = ui.color(button.pick(Col::Button, Col::ButtonHovered, Col::ButtonActive));
+        ui.draw_nav_cursor(rect, id);
         ui.draw_frame(rect, color, ui.style.frame_rounding);
+        ui.mark_next_text("[", "]");
         ui.draw_text_aligned(
             rect.expand(-padding),
             label,

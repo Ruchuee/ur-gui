@@ -1,6 +1,6 @@
 //! Ported from `Begin` and `End` in `imgui.cpp`.
 
-use super::{ChildFlags, Cond, StackEntry, WindowFlags, WindowIdx, WindowRequest};
+use super::{ChildFlags, Cond, Role, StackEntry, WindowFlags, WindowIdx, WindowRequest};
 use crate::Ui;
 use crate::id::Id;
 use crate::input::{MouseButton, Owner};
@@ -20,10 +20,15 @@ impl Ui {
         assert!(!name.is_empty(), "a window needs a name");
         let (id, child_flags) = match request.child {
             Some((id, child_flags)) => (id, child_flags),
-            None => (Id::new(name), ChildFlags::empty()),
+            None => (
+                request.id.unwrap_or_else(|| Id::new(name)),
+                ChildFlags::empty(),
+            ),
         };
         let is_child = request.child.is_some();
-        let parent = is_child.then(|| self.current_window());
+        let role = request.role;
+        let opener = self.windows.current_or_none();
+        let parent = opener.filter(|_| is_child || role == Role::Submenu);
 
         let found = self.windows.find(id);
         let idx = found.unwrap_or_else(|| self.create_window(name, id, flags, parent));
@@ -40,19 +45,36 @@ impl Ui {
         if is_first {
             // Shown again after it was not.
             window.appearing = is_new || window.last_frame_active + 1 < frame;
+            if role.is_popup() {
+                // Several popups share a window, and one can be opened again while it is open.
+                let popup = &self.popups.open[self.popups.depth];
+                window.appearing |= window.popup_id != request.popup_id;
+                window.appearing |= popup.window != Some(idx);
+                window.popup_id = request.popup_id;
+            }
             if window.appearing {
                 window.set_cond_allowed(Cond::Appearing, true);
             }
             window.flags = flags;
             window.child_flags = child_flags;
             window.is_child = is_child;
+            window.role = role;
             window.last_frame_active = frame;
             window.last_time_active = self.time;
             window.is_compacted = false;
             window.parent = parent;
+            window.opener = opener;
             window.child_id = id;
             let root = parent.map_or(idx, |parent| self.windows[parent].root);
             self.windows[idx].root = root;
+            let flattened = parent.filter(|_| child_flags.contains(ChildFlags::NAV_FLATTENED));
+            (self.windows[idx].nav.root, self.windows[idx].nav.scope) = match flattened {
+                Some(parent) => {
+                    let scope = self.focus_scope();
+                    (self.windows[parent].nav.root, scope)
+                }
+                None => (idx, id),
+            };
             if is_new {
                 self.windows.add_to_focus_order(idx);
             }
@@ -63,6 +85,16 @@ impl Ui {
             parent_last_item: self.items.last,
             clip_rect: self.windows[idx].clip_rect,
         });
+        if role.is_popup() {
+            let layer = opener.map(|opener| self.windows[opener].layout.nav_layer);
+            let popup = &mut self.popups.open[self.popups.depth];
+            popup.window = Some(idx);
+            popup.parent_layer = layer.unwrap_or_default();
+            self.popups.depth += 1;
+        }
+        if role.is_menu() {
+            self.popups.menu_depth += 1;
+        }
 
         let size_given = self.apply_window_request(idx, request);
         if is_first {
@@ -169,7 +201,7 @@ impl Ui {
     }
 
     /// Ported from `SetWindowPos`.
-    pub(super) fn set_window_pos(&mut self, idx: WindowIdx, pos: Vec2) {
+    pub(crate) fn set_window_pos(&mut self, idx: WindowIdx, pos: Vec2) {
         let pos = self.grid.round(pos);
         let window = &mut self.windows[idx];
         window.pivot_pos = None;
@@ -209,7 +241,7 @@ impl Ui {
 
     /// The user has moved, resized or collapsed a window. What happens without them does not
     /// need to be saved, since it will happen again.
-    pub(super) fn mark_window_changed(&mut self, idx: WindowIdx) {
+    pub(crate) fn mark_window_changed(&mut self, idx: WindowIdx) {
         let flags = self.windows[idx].flags;
         if !flags.contains(WindowFlags::NO_SAVED_SETTINGS) {
             self.mark_settings_dirty();
@@ -240,17 +272,37 @@ impl Ui {
         }
 
         (window.content_size, window.ideal_content_size) = window.content_sizes(grid);
+        let was_measuring = window.hidden_frames_measure > 0;
         window.hidden_frames_skip = window.hidden_frames_skip.saturating_sub(1);
         window.hidden_frames_measure = window.hidden_frames_measure.saturating_sub(1);
         // A size that depends on the content can only be known once there is some.
         if is_new && size_given != [true, true] {
             window.hidden_frames_measure = 1;
         }
+        // Popups and tooltips use windows that had other content before.
+        let role = window.role;
+        if window.appearing && role != Role::Window {
+            window.hidden_frames_measure = 1;
+            if window.auto_resizes() {
+                if !size_given[0] {
+                    window.size.x = 0.0;
+                    window.full_size.x = 0.0;
+                }
+                if !size_given[1] {
+                    window.size.y = 0.0;
+                    window.full_size.y = 0.0;
+                }
+                window.content_size = Vec2::ZERO;
+                window.ideal_content_size = Vec2::ZERO;
+            }
+        }
 
         window.border_size = if window.is_child {
             self.style.child_border_size
-        } else {
+        } else if matches!(role, Role::Window | Role::Modal) {
             self.style.window_border_size
+        } else {
+            self.style.popup_border_size
         };
         let wants_padding = !window.is_child
             || window.border_size > 0.0
@@ -259,19 +311,30 @@ impl Ui {
                 .contains(ChildFlags::ALWAYS_USE_WINDOW_PADDING);
         window.padding = if wants_padding {
             self.style.window_padding
+        } else if window.flags.contains(WindowFlags::MENU_BAR) {
+            vec2(0.0, self.style.window_padding.y)
         } else {
             Vec2::ZERO
         };
         window.rounding = if window.is_child {
             self.style.child_rounding
+        } else if role.is_popup() && role != Role::Modal {
+            self.style.popup_rounding
         } else {
             self.style.window_rounding
         };
         window.line_height = self.font.line_height;
+        let offset = window.padding.x.max(self.style.item_spacing.x);
+        window.menu_bar_offset = request.menu_bar_offset.max(vec2(offset, 0.0));
         let frame_height = self.frame_height();
         let window = &mut self.windows[idx];
         window.title_bar_height = if window.has_title_bar() {
             frame_height
+        } else {
+            0.0
+        };
+        window.menu_bar_height = if window.flags.contains(WindowFlags::MENU_BAR) {
+            window.menu_bar_offset.y + frame_height
         } else {
             0.0
         };
@@ -287,7 +350,7 @@ impl Ui {
         self.update_collapsed(idx, &mut use_current_size);
         let last_scrollbar_sizes = std::mem::take(&mut self.windows[idx].scrollbar_sizes);
         self.update_window_size(idx, size_given, &mut use_current_size, request);
-        self.update_window_pos(idx, request);
+        self.update_window_pos(idx, request, was_measuring);
         let grips = self.update_window_resize(idx, &mut use_current_size, request);
         self.update_scrollbars(idx, is_new, use_current_size, last_scrollbar_sizes);
         self.update_window_rects(idx);
@@ -299,6 +362,7 @@ impl Ui {
         // Draw the window itself, before its content.
         let wants_focus = window.appearing
             && !window.is_child
+            && role != Role::Tooltip
             && !window.flags.contains(WindowFlags::NO_FOCUS_ON_APPEARING);
         let host = self.window_host_rect(idx);
         let window = &mut self.windows[idx];
@@ -312,7 +376,10 @@ impl Ui {
             self.windows[parent].layout.children.push(idx);
         }
         if wants_focus {
-            self.focus_window(Some(idx));
+            self.focus_window_unless_below_modal(Some(idx));
+            if self.windows.focused == Some(idx) {
+                self.nav_init_window(idx, false);
+            }
         }
 
         if self.windows[idx].has_title_bar() {
@@ -323,8 +390,8 @@ impl Ui {
     /// What a window is cut off at.
     fn window_host_rect(&self, idx: WindowIdx) -> Rect {
         match self.windows[idx].parent {
-            Some(parent) => self.windows[parent].clip_rect,
-            None => self.viewport_rect(),
+            Some(parent) if self.windows[idx].is_child => self.windows[parent].clip_rect,
+            _ => self.viewport_rect(),
         }
     }
 
@@ -393,10 +460,26 @@ impl Ui {
         };
     }
 
-    fn update_window_pos(&mut self, idx: WindowIdx, request: &WindowRequest<'_>) {
-        if let Some(parent) = self.windows[idx].parent {
+    fn update_window_pos(
+        &mut self,
+        idx: WindowIdx,
+        request: &WindowRequest<'_>,
+        was_measuring: bool,
+    ) {
+        if self.windows[idx].is_child
+            && let Some(parent) = self.windows[idx].parent
+        {
             self.windows[idx].pos = self.windows[parent].layout.cursor;
             return;
+        }
+        let is_placed = request.pos.is_some();
+        if self.windows[idx].appearing {
+            self.windows[idx].auto_pos_side = None;
+            let role = self.windows[idx].role;
+            if role.is_popup() && role != Role::Modal && !is_placed {
+                // Next to this place, once the size is known.
+                self.windows[idx].pos = self.popups.open[self.popups.depth - 1].pos;
+            }
         }
         let window = &self.windows[idx];
         if let Some((pos, pivot)) = window.pivot_pos {
@@ -406,10 +489,22 @@ impl Ui {
                 // Again with the real size.
                 self.windows[idx].pivot_pos = Some((pos, pivot));
             }
+        } else {
+            let places_itself = match window.role {
+                Role::Menu | Role::Submenu => true,
+                Role::Popup => !is_placed && was_measuring,
+                Role::Tooltip => !is_placed,
+                Role::Window | Role::Modal => false,
+            };
+            if places_itself {
+                let pos = self.popup_window_pos(idx);
+                self.set_window_pos(idx, pos);
+            }
         }
         // While the application's window is minimized, its size may be zero. That is no reason
         // to forget where everything was.
-        let is_forced = matches!(request.pos, Some((_, Cond::Always, _)));
+        let is_forced = matches!(request.pos, Some((_, Cond::Always, _)))
+            || self.windows[idx].role == Role::Tooltip;
         if !is_forced && self.display_size.x > 0.0 && self.display_size.y > 0.0 {
             self.clamp_window_pos(idx);
         }
@@ -432,7 +527,8 @@ impl Ui {
         }
         // What is aligned to the right or the bottom goes by the size of the last frame, so
         // that has to be compared with to not get scrollbars while a window gets smaller.
-        let current = window.full_size - vec2(0.0, window.title_bar_height);
+        let bars = window.title_bar_height + window.menu_bar_height;
+        let current = window.full_size - vec2(0.0, bars);
         let last = window.inner_rect.size() + last_scrollbar_sizes;
         let available = vec2(
             if use_current_size[0] {
@@ -488,12 +584,12 @@ impl Ui {
         let outer = window.rect();
         window.outer_clipped = outer.intersect(host);
         window.inner_rect = Rect::new(
-            outer.min + vec2(0.0, window.title_bar_height),
+            outer.min + vec2(0.0, window.title_bar_height + window.menu_bar_height),
             outer.max - window.scrollbar_sizes,
         );
         // Content may reach up to the border, which is on the inside.
         let border = window.border_size;
-        let top = if window.has_title_bar() {
+        let top = if window.has_title_bar() || window.menu_bar_height > 0.0 {
             frame_border
         } else {
             border
@@ -587,8 +683,16 @@ impl Ui {
             item_width: default_item_width,
             default_item_width,
             children: std::mem::take(&mut layout.children),
+            menu_columns: std::mem::take(&mut layout.menu_columns),
+            tree: std::mem::take(&mut layout.tree),
             ..Default::default()
         };
+        layout.tree.clear();
+        let spacing = self.style.item_spacing.x;
+        layout.menu_columns.update(spacing, window.appearing);
+        window.nav.layers = std::mem::take(&mut window.nav.next_layers);
+        window.nav.hide_cursor = false;
+        window.nav.can_scroll_y = window.scroll_max.y > 0.0;
         for frames in &mut window.auto_fit_frames {
             *frames = frames.saturating_sub(1);
         }
@@ -596,13 +700,25 @@ impl Ui {
 
     /// Whether the window is drawn, and whether items in it matter.
     fn update_window_visibility(&mut self, idx: WindowIdx) {
-        if let Some(parent) = self.windows[idx].parent {
+        if self.windows[idx].is_child
+            && let Some(parent) = self.windows[idx].parent
+        {
+            // The focus may be on its way into it, or its content is wanted as text.
+            let is_searched = self.is_capturing()
+                || self.nav.any_request
+                    && self.windows[idx]
+                        .child_flags
+                        .contains(ChildFlags::NAV_FLATTENED)
+                    && self.windows.focused.is_some_and(|focused| {
+                        self.windows[focused].nav.root == self.windows[idx].nav.root
+                    });
             let parent = &self.windows[parent];
             let parent_skips = parent.collapsed || parent.hidden_frames_skip > 0;
             let parent_measures = parent.hidden_frames_measure > 0;
             let window = &mut self.windows[idx];
             let clipped = window.outer_clipped;
-            if clipped.min.x >= clipped.max.x || clipped.min.y >= clipped.max.y {
+            let is_clipped = clipped.min.x >= clipped.max.x || clipped.min.y >= clipped.max.y;
+            if is_clipped && !is_searched {
                 let needs_measuring = window.is_auto_fitting()
                     || window.child_flags.contains(ChildFlags::ALWAYS_AUTO_RESIZE);
                 if needs_measuring {
@@ -627,6 +743,10 @@ impl Ui {
         window.skip_items = (window.collapsed || window.hidden)
             && !window.is_auto_fitting()
             && window.hidden_frames_measure == 0;
+        if window.skip_items {
+            // Still what it was when it could be seen.
+            window.nav.next_layers = window.nav.layers;
+        }
     }
 
     /// Lets the application ask about the title bar right after the window has begun.
@@ -642,8 +762,10 @@ impl Ui {
         self.items.last = LastItem {
             id: Some(window.move_id),
             rect,
+            nav_rect: rect,
             flags: self.items.flags,
             status,
+            ..LastItem::default()
         };
     }
 
@@ -659,6 +781,12 @@ impl Ui {
              the window larger, add `ui.dummy([0.0, 0.0])`",
             window.name
         );
+        if window.role.is_popup() {
+            self.popups.depth -= 1;
+        }
+        if window.role.is_menu() {
+            self.popups.menu_depth -= 1;
+        }
         // Whatever was started before the window goes on, for example in the same window when
         // it was begun within itself.
         window.clip_rect = entry.clip_rect;

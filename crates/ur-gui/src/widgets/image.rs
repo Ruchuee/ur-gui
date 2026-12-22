@@ -132,6 +132,7 @@ impl<'a> ImageButton<'a> {
         let button = ui.button_behavior(rect, id, self.flags);
         let color = ui.color(button.pick(Col::Button, Col::ButtonHovered, Col::ButtonActive));
         let frame_rounding = ui.style.frame_rounding;
+        ui.draw_nav_cursor(rect, id);
         ui.draw_frame(rect, color, frame_rounding);
         let rounding = (frame_rounding - padding.x.max(padding.y)).max(ui.style.image_rounding);
         self.image

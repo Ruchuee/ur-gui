@@ -1,3 +1,44 @@
+use std::borrow::Cow;
+
+use crate::{ColorEditFlags, HoveredFlags};
+
+/// Text that ur-gui itself shows.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Messages {
+    /// In the list of windows of Ctrl+Tab, for one without a title.
+    pub untitled_window: Cow<'static, str>,
+    /// In the list of windows of Ctrl+Tab, for a popup.
+    pub popup: Cow<'static, str>,
+    /// In the list of windows of Ctrl+Tab.
+    pub main_menu_bar: Cow<'static, str>,
+    /// In the context menu of a link.
+    pub copy_link: Cow<'static, str>,
+    /// In the context menu of a color.
+    pub copy_as: Cow<'static, str>,
+    /// In a color picker, above the color.
+    pub current_color: Cow<'static, str>,
+    /// In a color picker, above the color that it had before.
+    pub original_color: Cow<'static, str>,
+    /// In the context menu of a color picker.
+    pub alpha_bar: Cow<'static, str>,
+}
+
+impl Default for Messages {
+    fn default() -> Self {
+        Self {
+            untitled_window: Cow::Borrowed("(Untitled)"),
+            popup: Cow::Borrowed("(Popup)"),
+            main_menu_bar: Cow::Borrowed("(Main menu bar)"),
+            copy_link: Cow::Borrowed("Copy link"),
+            copy_as: Cow::Borrowed("Copy as..."),
+            current_color: Cow::Borrowed("Current"),
+            original_color: Cow::Borrowed("Original"),
+            alpha_bar: Cow::Borrowed("Alpha bar"),
+        }
+    }
+}
+
 /// How the user interface behaves, as opposed to how it looks, which is up to the
 /// [`Style`](crate::style::Style).
 ///
@@ -15,6 +56,31 @@ pub struct Config {
     pub repeat_delay: f32,
     /// The time between two repetitions, in seconds.
     pub repeat_interval: f32,
+
+    /// Tab and the arrow keys move between widgets, Space and Enter press them, Alt goes to the menu
+    /// bar and Ctrl+Tab chooses a window, while a window has the focus. Turn it off if the
+    /// application has other uses for these keys. Tab still goes from one text input to the next
+    /// then.
+    pub keyboard_navigation: bool,
+    /// Moving the focus with the keyboard also moves the mouse there. Only works if the platform
+    /// allows it.
+    pub navigation_moves_mouse: bool,
+    /// When to show tooltips for the item under the mouse. See
+    /// [`HoveredFlags::FOR_TOOLTIP`](crate::HoveredFlags::FOR_TOOLTIP).
+    pub tooltip_flags_mouse: HoveredFlags,
+    /// When to show tooltips for the item with the focus, while the keyboard is used.
+    pub tooltip_flags_keyboard: HoveredFlags,
+    /// A click on a slider or a drag that does not move the mouse lets the user type the value.
+    pub drag_click_to_input_text: bool,
+    /// Enter in a text input takes over the text, but does not stop typing into it.
+    pub input_text_enter_keeps_active: bool,
+    /// Let the cursor in text inputs blink.
+    pub input_text_cursor_blink: bool,
+    /// What [`ColorEdit`](crate::ColorEdit)s look like, unless they say otherwise. The user can
+    /// change that by clicking them with the right mouse button.
+    pub color_edit: ColorEditFlags,
+    /// Text that ur-gui itself shows, for translating it.
+    pub messages: Messages,
 
     /// Let the content glide when the mouse wheel is turned. Touchpads always move it exactly
     /// as far as the fingers.
@@ -48,6 +114,19 @@ impl Default for Config {
             drag_threshold: 6.0,
             repeat_delay: 0.275,
             repeat_interval: 0.050,
+            keyboard_navigation: true,
+            navigation_moves_mouse: false,
+            tooltip_flags_mouse: HoveredFlags::STATIONARY
+                | HoveredFlags::DELAY_SHORT
+                | HoveredFlags::WHEN_DISABLED,
+            tooltip_flags_keyboard: HoveredFlags::NO_SHARED_DELAY
+                | HoveredFlags::DELAY_NORMAL
+                | HoveredFlags::WHEN_DISABLED,
+            drag_click_to_input_text: false,
+            input_text_enter_keeps_active: false,
+            input_text_cursor_blink: true,
+            color_edit: ColorEditFlags::DEFAULT_OPTIONS,
+            messages: Messages::default(),
             smooth_scrolling: true,
             move_windows_from_anywhere: false,
             resize_windows_from_edges: true,

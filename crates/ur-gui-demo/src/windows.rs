@@ -38,16 +38,17 @@ impl Default for Windows {
 }
 
 impl Windows {
-    /// The checkboxes that open the windows.
+    /// The entries that open the windows.
     pub fn menu(&mut self, ui: &mut Ui) {
-        ui.checkbox("Log", &mut self.show_log);
-        ui.same_line();
-        ui.checkbox("Drawing", &mut self.show_drawing);
-        ui.same_line();
-        ui.checkbox("Overlay", &mut self.show_overlay);
-        ui.checkbox("Automatic size", &mut self.show_auto_resize);
-        ui.same_line();
-        ui.checkbox("Constrained size", &mut self.show_constrained);
+        for (label, show) in [
+            ("Log", &mut self.show_log),
+            ("Drawing", &mut self.show_drawing),
+            ("Overlay", &mut self.show_overlay),
+            ("Automatic size", &mut self.show_auto_resize),
+            ("Constrained size", &mut self.show_constrained),
+        ] {
+            ui.menu_item_toggle(label, show);
+        }
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
@@ -209,6 +210,8 @@ fn overlay(ui: &mut Ui) {
                 | WindowFlags::ALWAYS_AUTO_RESIZE
                 | WindowFlags::NO_SAVED_SETTINGS
                 | WindowFlags::NO_FOCUS_ON_APPEARING
+                | WindowFlags::NO_NAV_INPUTS
+                | WindowFlags::NO_NAV_FOCUS
                 | WindowFlags::NO_MOUSE_INPUTS,
         )
         .show(|ui| {

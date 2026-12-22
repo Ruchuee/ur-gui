@@ -1,4 +1,4 @@
-use super::{ChildFlags, Cond, WindowFlags};
+use super::{ChildFlags, Cond, Role, WindowFlags, WindowIdx};
 use crate::Ui;
 use crate::draw::Painter;
 use crate::id::Id;
@@ -23,6 +23,12 @@ pub(crate) struct WindowRequest<'a> {
     pub focus: bool,
     pub background_alpha: Option<f32>,
     pub scroll: [Option<f32>; 2],
+    /// Space around the menus in a menu bar.
+    pub menu_bar_offset: Vec2,
+    pub role: Role,
+    /// Instead of one that follows from the name.
+    pub id: Option<Id>,
+    pub popup_id: Option<Id>,
     /// The ID of the item in the parent, for child windows.
     pub child: Option<(Id, ChildFlags)>,
 }
@@ -270,6 +276,11 @@ impl<'a> Window<'_, 'a> {
         self.flags(WindowFlags::ALWAYS_AUTO_RESIZE)
     }
 
+    /// Leaves space for a menu bar, which [`Ui::menu_bar`] fills.
+    pub fn menu_bar(self) -> Self {
+        self.flags(WindowFlags::MENU_BAR)
+    }
+
     /// Shows the window with what `content` adds to it. Returns the result of `content`, or
     /// `None` if it was not called, because the window is closed or collapsed.
     pub fn show<R>(self, content: impl FnOnce(&mut Ui) -> R) -> Option<R> {
@@ -426,9 +437,12 @@ impl<'a> Child<'_, 'a> {
             begin(ui)
         };
 
+        let child = ui.current_window();
+        let is_flattened = flags.contains(ChildFlags::NAV_FLATTENED);
+        ui.enter_child_by_keyboard(child, id, is_flattened);
+
         let result = visible.then(|| content(ui));
 
-        let child = ui.current_window();
         let (size, is_first) = {
             let window = &ui.windows[child];
             (window.size, window.begin_count == 1)
@@ -437,7 +451,22 @@ impl<'a> Child<'_, 'a> {
         if is_first {
             let rect = Rect::from_min_size(ui.cursor_pos(), size);
             ui.item_size(size, None);
-            ui.item_add(rect, Some(id));
+            let nav = &ui.windows[child].nav;
+            if nav.is_enterable() && !is_flattened {
+                let has_items = nav.layers != 0;
+                ui.item_add(rect, Some(id));
+                ui.draw_nav_cursor(rect, id);
+                if !has_items && ui.windows.focused == Some(child) {
+                    // There is nothing in it to mark, but it can be scrolled.
+                    ui.draw_child_cursor(rect);
+                }
+            } else {
+                let layers = nav.next_layers;
+                ui.item_add_no_nav(rect, id);
+                if is_flattened {
+                    ui.windows[parent].nav.next_layers |= layers;
+                }
+            }
             if ui.windows.hovered == Some(child) {
                 ui.items.last.status |= ItemStatus::HOVERED_WINDOW;
             }
@@ -454,6 +483,36 @@ impl<'a> Child<'_, 'a> {
 }
 
 impl Ui {
+    /// Enter on a child window moves the focus into it.
+    fn enter_child_by_keyboard(&mut self, child: WindowIdx, id: Id, is_flattened: bool) {
+        // Holds the key, so that it does not also press the first item in the window.
+        let holder = id.child("##Child");
+        if self.items.active == Some(holder) {
+            self.clear_active_id();
+        }
+        if self.nav.activate == Some(id) && !is_flattened && self.windows[child].nav.is_enterable()
+        {
+            self.focus_window(Some(child));
+            self.nav_init_window(child, false);
+            self.set_active_id_in(holder, child);
+            self.items.active_by_keyboard = true;
+            self.nav_show_cursor();
+        }
+    }
+
+    fn draw_child_cursor(&mut self, rect: Rect) {
+        if !self.nav.cursor_visible {
+            return;
+        }
+        let color = self.color(Col::NavCursor);
+        let thickness = self.grid.length(2.0);
+        let rounding = self.style.child_rounding;
+        self.draw_list()
+            .rect(rect)
+            .rounding(rounding)
+            .stroke(color, thickness);
+    }
+
     /// For drawing into the current window, behind items that are submitted later.
     ///
     /// ```

@@ -75,7 +75,7 @@ the work is.
 | Window focus | 284 | `window` | 5 |
 | Keyboard/gamepad navigation | 1,740 | `nav`. Keyboard only. | 7 |
 | Drag and drop | 405 | `dragdrop` | 7 |
-| Logging/capturing | 248 | `debug::capture` | 7 |
+| Logging/capturing | 248 | `debug::capture`. Returns a string instead of writing to a file or the clipboard. | 7 |
 | Settings | 431 | `context::settings`. Discarding old entries is not ported. | 5 |
 | Localization | 11 | `context` | 7 |
 | Viewports, platform windows | 1,117 | `viewport` | 10 |
@@ -114,7 +114,7 @@ the work is.
 | Data type and formatting helpers | 271 | `widgets::scalar` (the `Scalar` trait) | 7 |
 | DragScalar | 470 | `widgets::drag` | 7 |
 | SliderScalar | 635 | `widgets::slider` | 7 |
-| InputScalar | 431 | `widgets::input` | 7 |
+| InputScalar | 431 | `widgets::input_number` | 7 |
 | InputText | 1,808 | `widgets::input_text` | 7 |
 | ColorEdit, ColorPicker, ColorButton | 967 | `widgets::color` | 7 |
 | TreeNode, CollapsingHeader | 681 | `widgets::tree` | 7 |
@@ -162,7 +162,7 @@ Each milestone ends with something that runs.
 | 4 | Vulkan | `ur-gui-ash`. A second renderer proves the backend contract before more is built on it. | Done. |
 | 5 | Window core | `Context` and the frame lifecycle, the input queue, windows, child windows, scrolling, layout and item submission, IDs, hover and active logic, basic widgets, style scopes, settings, idle mode, animation state. Benchmarks and the allocation test start here. | Done. |
 | 6 | Text II | Text stage 3: shaping and its cache, fallback, variable fonts, synthesized styles, right-to-left text on display. | Done. |
-| 7 | Widgets | Everything in `imgui_widgets.cpp`, popups, tooltips, menus, keyboard navigation, drag and drop, multi-select, the clipper and text filter. | The matching demo sections work. |
+| 7 | Widgets | Everything in `imgui_widgets.cpp`, popups, tooltips, menus, keyboard navigation, drag and drop, multi-select, the clipper and text filter. | Done. |
 | 8 | Tables | `tables`. | The tables demo works. |
 | 9 | Docking | `docking`. | The dockspace demo works and layouts persist. |
 | 10 | Multi-viewport | `viewport`, and viewport support in winit, wgpu and ash. | Windows can be dragged out of the main window on Windows, X11 and macOS. |
@@ -181,8 +181,9 @@ There is no comparison against C++ output. ur-gui is tested on its own terms.
 - **Headless UI tests.** A test creates a `ur_gui_test::Harness`, moves the mouse,
   runs frames and asserts on what happened: which item is hovered, where a window
   ended up, what a slider's value became. No window or GPU is involved, and time only
-  passes with frames. The demo is also used at random for thousands of frames, with
-  debug assertions on.
+  passes with frames. Every widget is used that way with the mouse and with the
+  keyboard. The demo is also clicked, dragged and typed into at random for thousands of
+  frames, with debug assertions on.
 - **Golden images.** A software renderer in `crates/ur-gui-test` draws
   `DrawData` exactly as [rendering.md](rendering.md) specifies. Draw
   primitives, glyphs and whole UI scenes are compared against stored images, at

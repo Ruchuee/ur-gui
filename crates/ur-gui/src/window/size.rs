@@ -1,6 +1,6 @@
 //! Ported from `CalcWindow*` in `imgui.cpp`.
 
-use super::{ChildFlags, WindowFlags, WindowIdx, WindowRequest, WindowState};
+use super::{ChildFlags, Role, WindowFlags, WindowIdx, WindowRequest, WindowState};
 use crate::Ui;
 use crate::math::{PixelGrid, Vec2, vec2};
 
@@ -40,7 +40,7 @@ impl WindowState {
 
     /// What title bar and scrollbars take away from the content.
     pub(super) fn decoration_size(&self) -> Vec2 {
-        vec2(0.0, self.title_bar_height) + self.scrollbar_sizes
+        vec2(0.0, self.title_bar_height + self.menu_bar_height) + self.scrollbar_sizes
     }
 }
 
@@ -66,7 +66,8 @@ impl Ui {
             style.window_min_size
         };
         // Rounded corners need some room.
-        let min_height = window.title_bar_height + (style.window_rounding - 1.0).max(0.0);
+        let bars = window.title_bar_height + window.menu_bar_height;
+        let min_height = bars + (style.window_rounding - 1.0).max(0.0);
         vec2(min.x, min.y.max(min_height))
     }
 
@@ -86,6 +87,15 @@ impl Ui {
         self.grid.round(size).max(self.window_min_size(idx))
     }
 
+    /// The size that a window which fits its content will have, going by what is in it now.
+    ///
+    /// Ported from `CalcWindowNextAutoFitSize`.
+    pub(crate) fn next_auto_fit_size(&self, idx: WindowIdx, request: &WindowRequest<'_>) -> Vec2 {
+        let (_, content) = self.windows[idx].content_sizes(self.grid);
+        let size = self.auto_fit_window_size(idx, content, [true, true], request);
+        self.constrain_window_size(idx, size, request)
+    }
+
     /// The size that shows all of the content, for the axes in `axes`.
     pub(super) fn auto_fit_window_size(
         &self,
@@ -95,7 +105,8 @@ impl Ui {
         request: &WindowRequest<'_>,
     ) -> Vec2 {
         let window = &self.windows[idx];
-        let around = window.padding * 2.0 + vec2(0.0, window.title_bar_height);
+        let bars = window.title_bar_height + window.menu_bar_height;
+        let around = window.padding * 2.0 + vec2(0.0, bars);
         let desired = vec2(
             if axes[0] {
                 content.x + around.x
@@ -113,6 +124,9 @@ impl Ui {
         } else {
             self.display_size - self.style.display_safe_area_padding * 2.0
         };
+        if window.role == Role::Tooltip {
+            return desired.min(max);
+        }
         let min = self.window_min_size(idx).min(max);
         let mut size = desired.min(max).max(min);
 

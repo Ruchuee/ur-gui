@@ -19,6 +19,7 @@ use std::ops::{Index, IndexMut};
 pub(crate) use builder::WindowRequest;
 pub use builder::{Child, Window};
 pub use query::FocusedFlags;
+pub(crate) use scroll::ScrollAlign;
 
 use crate::context::WindowSettings;
 use crate::draw::{DrawData, DrawList, DrawShared};
@@ -60,6 +61,15 @@ bitflags::bitflags! {
         const ALWAYS_HORIZONTAL_SCROLLBAR = 1 << 14;
         /// Show a dot next to the title.
         const UNSAVED_DOCUMENT = 1 << 15;
+        /// Leave space for a menu bar, which [`Ui::menu_bar`](crate::Ui::menu_bar) fills.
+        const MENU_BAR = 1 << 16;
+        /// The keyboard cannot be used to move around in the window.
+        const NO_NAV_INPUTS = 1 << 17;
+        /// The window cannot be chosen with Ctrl+Tab.
+        const NO_NAV_FOCUS = 1 << 18;
+
+        const NO_NAV = Self::NO_NAV_INPUTS.bits() | Self::NO_NAV_FOCUS.bits();
+        const NO_INPUTS = Self::NO_MOUSE_INPUTS.bits() | Self::NO_NAV.bits();
 
         const NO_DECORATION = Self::NO_TITLE_BAR.bits()
             | Self::NO_RESIZE.bits()
@@ -88,6 +98,9 @@ bitflags::bitflags! {
         const ALWAYS_AUTO_RESIZE = 1 << 6;
         /// Look like a widget with a frame.
         const FRAME_STYLE = 1 << 7;
+        /// Let the arrow keys go from the parent into the child window and back as if there was no
+        /// border between them.
+        const NAV_FLATTENED = 1 << 8;
     }
 }
 
@@ -140,6 +153,31 @@ impl Allowed {
     }
 }
 
+/// What a window is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// Including child windows.
+    #[default]
+    Window,
+    Popup,
+    Modal,
+    /// Opened by an entry of a menu bar.
+    Menu,
+    /// Opened by an entry of another menu.
+    Submenu,
+    Tooltip,
+}
+
+impl Role {
+    pub fn is_popup(self) -> bool {
+        !matches!(self, Self::Window | Self::Tooltip)
+    }
+
+    pub fn is_menu(self) -> bool {
+        matches!(self, Self::Menu | Self::Submenu)
+    }
+}
+
 /// Refers to a window. Windows are never removed, only their buffers are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WindowIdx(u32);
@@ -161,7 +199,11 @@ pub(crate) struct WindowState {
     pub move_id: Id,
     pub flags: WindowFlags,
     pub child_flags: ChildFlags,
+    /// It is laid out like an item in its parent.
     pub is_child: bool,
+    pub role: Role,
+    /// Which one of the popups that share this window it shows.
+    pub popup_id: Option<Id>,
 
     pub pos: Vec2,
     /// As it is shown: only the title bar if it is collapsed.
@@ -180,6 +222,10 @@ pub(crate) struct WindowState {
     pub rounding: f32,
     pub border_size: f32,
     pub title_bar_height: f32,
+    /// 0 if there is none.
+    pub menu_bar_height: f32,
+    /// How far the first menu is from the upper left corner of the bar.
+    pub menu_bar_offset: Vec2,
     /// Of the current font.
     pub line_height: f32,
 
@@ -229,6 +275,8 @@ pub(crate) struct WindowState {
     collapsed_allowed: Allowed,
     /// A position given with a pivot, which needs the size to be known.
     pivot_pos: Option<(Vec2, Vec2)>,
+    /// On which side of what it belongs to a popup was put.
+    pub auto_pos_side: Option<crate::math::Dir>,
 
     pub ids: Vec<Id>,
     pub layout: LayoutState,
@@ -249,17 +297,18 @@ pub(crate) struct WindowState {
     pub draw_list: DrawList,
     is_compacted: bool,
 
-    /// For child windows.
+    /// For child windows and submenus, which are drawn along with it.
     pub parent: Option<WindowIdx>,
-    /// The outermost window, which is itself if it is no child.
+    /// The outermost window, which is itself if there is no parent.
     pub root: WindowIdx,
+    /// The window that this one was begun in.
+    pub opener: Option<WindowIdx>,
     /// The child window that had the focus last.
-    last_focused_child: Option<WindowIdx>,
-    /// The item that had the focus when the window did.
-    last_focused_id: Option<Id>,
+    pub last_focused_child: Option<WindowIdx>,
+    pub nav: crate::nav::WindowNav,
     /// How the last item in the parent is doing, if that is this window.
     child_status: ItemStatus,
-    child_id: Id,
+    pub child_id: Id,
 }
 
 impl WindowState {
@@ -272,6 +321,8 @@ impl WindowState {
             flags: WindowFlags::empty(),
             child_flags: ChildFlags::empty(),
             is_child: false,
+            role: Role::Window,
+            popup_id: None,
             pos: Vec2::ZERO,
             size: Vec2::ZERO,
             full_size: Vec2::ZERO,
@@ -282,6 +333,8 @@ impl WindowState {
             rounding: 0.0,
             border_size: 0.0,
             title_bar_height: 0.0,
+            menu_bar_height: 0.0,
+            menu_bar_offset: Vec2::ZERO,
             line_height: 0.0,
             scroll: Vec2::ZERO,
             scroll_max: Vec2::ZERO,
@@ -310,6 +363,7 @@ impl WindowState {
             size_allowed: Allowed(Cond::ALL),
             collapsed_allowed: Allowed(Cond::ALL),
             pivot_pos: None,
+            auto_pos_side: None,
             ids: vec![id],
             layout: LayoutState::default(),
             outer_clipped: zero,
@@ -324,8 +378,9 @@ impl WindowState {
             is_compacted: false,
             parent: None,
             root: idx,
+            opener: None,
             last_focused_child: None,
-            last_focused_id: None,
+            nav: crate::nav::WindowNav::new(id, idx),
             child_status: ItemStatus::empty(),
             child_id: id,
         }
@@ -337,6 +392,18 @@ impl WindowState {
 
     pub fn title_bar_rect(&self) -> Rect {
         Rect::from_min_size(self.pos, [self.full_size.x, self.title_bar_height])
+    }
+
+    /// Where the menu bar is, inside of the border.
+    pub fn menu_bar_rect(&self) -> Rect {
+        let top = self.pos.y + self.title_bar_height;
+        Rect::new(
+            [self.pos.x + self.border_size, top],
+            [
+                self.pos.x + self.size.x - self.border_size,
+                top + self.menu_bar_height,
+            ],
+        )
     }
 
     pub fn has_title_bar(&self) -> bool {
@@ -353,8 +420,13 @@ impl WindowState {
         self.auto_fit_frames != [0, 0]
     }
 
-    fn is_visible(&self) -> bool {
+    pub fn is_visible(&self) -> bool {
         self.active && !self.hidden
+    }
+
+    /// Hides it for some frames, in which its items do not matter.
+    pub fn hide_without_items(&mut self, frames: u8) {
+        self.hidden_frames_skip = frames;
     }
 
     fn set_cond_allowed(&mut self, cond: Cond, allowed: bool) {
@@ -409,8 +481,8 @@ pub(crate) struct Windows {
     display_order: Vec<WindowIdx>,
     /// For sorting, kept so that it does not allocate.
     sort_buffer: Vec<WindowIdx>,
-    /// Windows that are no children, the one focused last at the end.
-    focus_order: Vec<WindowIdx>,
+    /// Windows without a parent, the one focused last at the end.
+    pub focus_order: Vec<WindowIdx>,
     stack: Vec<StackEntry>,
 
     /// The window under the mouse.
@@ -453,6 +525,59 @@ impl Windows {
             .last()
             .expect("there is no window outside of a frame")
             .window
+    }
+
+    pub fn current_or_none(&self) -> Option<WindowIdx> {
+        self.stack.last().map(|entry| entry.window)
+    }
+
+    pub fn is_being_added_to(&self, idx: WindowIdx) -> bool {
+        self.stack.iter().any(|entry| entry.window == idx)
+    }
+
+    /// The popup that is being added to.
+    pub fn innermost_popup(&self) -> Option<WindowIdx> {
+        let mut windows = self.stack.iter().rev().map(|entry| entry.window);
+        windows.find(|&idx| self[idx].role.is_popup())
+    }
+
+    /// The window whose title bar stands for this one, going from popups to where they were
+    /// opened.
+    pub fn title_root(&self, idx: WindowIdx) -> WindowIdx {
+        let mut idx = self[idx].root;
+        while self[idx].role != Role::Modal
+            && self[idx].role != Role::Window
+            && let Some(opener) = self[idx].opener
+        {
+            idx = self[opener].root;
+        }
+        idx
+    }
+
+    /// The outermost window around `idx`, or around the one that a popup was opened from.
+    pub fn root_with_popups(&self, idx: WindowIdx, with_popups: bool) -> WindowIdx {
+        let mut idx = self[idx].root;
+        while with_popups
+            && self[idx].role.is_popup()
+            && let Some(opener) = self[idx].opener
+        {
+            idx = self[opener].root;
+        }
+        idx
+    }
+
+    /// Whether `idx` is in a popup that was opened from `parent`, or by such a popup.
+    pub fn is_popup_of(&self, idx: WindowIdx, parent: WindowIdx) -> bool {
+        let mut idx = self[idx].root;
+        while self[idx].role.is_popup()
+            && let Some(opener) = self[idx].opener
+        {
+            if self.is_child_of(opener, parent) {
+                return true;
+            }
+            idx = self[opener].root;
+        }
+        false
     }
 
     pub fn depth(&self) -> usize {
@@ -510,7 +635,7 @@ impl Windows {
         sorted.clear();
         for &idx in &order {
             // An active child is added by its parent.
-            if !(self[idx].active && self[idx].is_child) {
+            if !(self[idx].active && self[idx].parent.is_some()) {
                 self.add_with_children(idx, &mut sorted);
             }
         }
@@ -530,11 +655,31 @@ impl Windows {
         }
     }
 
-    /// Hands over the draw lists of all windows, from back to front.
-    pub fn draw(&mut self, data: &mut DrawData) {
-        for i in 0..self.display_order.len() {
-            let idx = self.display_order[i];
-            if !self[idx].is_child {
+    /// Hands over the draw lists of all windows, from back to front. `dim` is drawn right behind
+    /// the window that goes with it.
+    ///
+    /// `front` are drawn after the others, whatever their order is.
+    pub fn draw(
+        &mut self,
+        data: &mut DrawData,
+        mut dim: Option<(WindowIdx, &mut DrawList)>,
+        front: [Option<WindowIdx>; 2],
+    ) {
+        let layer_of = |windows: &Self, idx| match front.iter().position(|w| *w == Some(idx)) {
+            Some(at) => at + 1,
+            // Tooltips are in front of everything.
+            None if windows[idx].role == Role::Tooltip => 3,
+            None => 0,
+        };
+        for layer in 0..4 {
+            for i in 0..self.display_order.len() {
+                let idx = self.display_order[i];
+                if self[idx].parent.is_some() || layer_of(self, idx) != layer {
+                    continue;
+                }
+                if let Some((_, list)) = dim.take_if(|(behind, _)| *behind == idx) {
+                    data.add_list(list);
+                }
                 self.draw_with_children(idx, data);
             }
         }

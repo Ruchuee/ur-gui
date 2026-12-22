@@ -12,3 +12,11 @@ workspace = true
 [dependencies]
 ur-gui = { path = "../ur-gui" }
 winit = "0.30.13"
+# The clipboard, which winit does not have. Images are of no use here.
+arboard = { version = "3.7", default-features = false }
+# Opens links.
+open = "5.4"
+
+[target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
+# On Wayland, only what has a window gets the clipboard.
+smithay-clipboard = "0.7"

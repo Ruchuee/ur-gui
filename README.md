@@ -30,12 +30,11 @@ let output = ctx.frame(|ui| {
         ui.with_bold(|ui| ui.text("Hello, you."));
         ui.text_fmt(format_args!("Signed in as {name}"));
         ui.checkbox("VSync", &mut vsync);
+        ui.slider("Volume", &mut volume, 0.0..=1.0);
         if ui.button("Save") {
             save();
         }
-        if ui.item().hovered() {
-            ui.text("Go on, press it.");
-        }
+        ui.item_tooltip("Go on, press it.");
     });
 });
 ```
@@ -61,11 +60,13 @@ ur-gui is **early**. It is not on crates.io yet, and its API will change.
 
 | Works today | Still to come |
 | --- | --- |
-| Windows, child windows, scrolling, layout | Sliders, text input, trees, menus, popups |
-| Text, buttons, checkboxes, radio buttons, progress bars, images | Tables |
-| Text in any language, bold, italic, variable fonts | Color emoji, LCD antialiasing |
-| Custom widgets and drawing | Docking, windows outside of the main window |
-| winit with wgpu or Vulkan | Keyboard navigation, clipboard, IME |
+| Windows, child windows, scrolling, layout | Tables |
+| Every widget: sliders, text input, color pickers, trees, tabs, lists, plots | Docking |
+| Popups, modal windows, menus, tooltips, drag and drop | Windows outside of the main window |
+| The keyboard for everything, clipboard, input methods | Color emoji, LCD antialiasing |
+| Text in any language, bold, italic, variable fonts | A look of its own |
+| Custom widgets and drawing | Debug tools |
+| winit with wgpu or Vulkan | |
 
 The goal is everything that Dear ImGui's docking branch can do. The
 [milestones](docs/porting.md#milestones) show what comes next, and the
@@ -79,7 +80,7 @@ Dear ImGui, the rest not yet.
 | [`ur-gui`](crates/ur-gui) | The core: layout, widgets, drawing and text |
 | [`ur-gui-wgpu`](crates/ur-gui-wgpu) | Draws with wgpu |
 | [`ur-gui-ash`](crates/ur-gui-ash) | Draws with Vulkan, on a device that you own |
-| [`ur-gui-winit`](crates/ur-gui-winit) | Input, cursors and sleeping with winit |
+| [`ur-gui-winit`](crates/ur-gui-winit) | Input, cursors, clipboard and sleeping with winit |
 | [`ur-gui-demo`](crates/ur-gui-demo) | The demo window |
 | [`ur-gui-test`](crates/ur-gui-test) | The software renderer and golden images for the tests |
 

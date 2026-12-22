@@ -9,7 +9,7 @@
 use std::ffi::c_int;
 use std::time::{Duration, Instant};
 
-use ur_gui::{Context, ProgressBar, Ui};
+use ur_gui::{Context, ProgressBar, Selectable, Ui};
 use ur_gui_test::fonts::load_fonts;
 
 unsafe extern "C" {
@@ -39,11 +39,12 @@ fn main() {
         "{:<10} {:>32} {:>32} {:>8}",
         "", "Dear ImGui", "ur-gui", "ratio"
     );
-    let scenes: [(&str, Scene); 4] = [
+    let scenes: [(&str, Scene); 5] = [
         ("widgets", widgets),
         ("windows", windows),
         ("clipped", clipped),
         ("text", text),
+        ("values", values),
     ];
     // Only the scenes given as arguments, or all.
     let wanted: Vec<String> = std::env::args().skip(1).collect();
@@ -166,5 +167,35 @@ fn text(ui: &mut Ui) {
                  more, just to be sure of it."
             ));
         }
+    });
+}
+
+thread_local! {
+    /// It belongs to the application, and is not made anew in each frame.
+    static INPUT: std::cell::RefCell<String> = "Some text".to_owned().into();
+}
+
+/// Widgets with a value that can be changed.
+fn values(ui: &mut Ui) {
+    let window = ui.window("Values").pos([10.0, 10.0]);
+    window.size([1500.0, 980.0]).show(|ui| {
+        ui.with_item_width(180.0, |ui| {
+            for i in 0..35 {
+                ui.with_id(i, |ui| {
+                    ui.slider("Slider", &mut 0.4_f32, 0.0..=1.0);
+                    ui.same_line();
+                    ui.drag("Drag", &mut [0.1_f32, 0.5, 0.9]);
+                    ui.same_line();
+                    INPUT.with_borrow_mut(|text| ui.input_text("Text", text));
+                    ui.same_line();
+                    ui.combo_index("Combo", &mut 1, &["One", "Two"]);
+                    ui.same_line();
+                    let selectable = Selectable::new("Selectable").selected(i % 3 == 0);
+                    selectable.size([80.0, 0.0]).show(ui);
+                    ui.same_line();
+                    ui.tree_node("Tree", |_| {});
+                });
+            }
+        });
     });
 }

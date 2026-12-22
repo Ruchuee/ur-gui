@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use ur_gui::Repaint;
-use ur_gui::input::MouseButton;
+use ur_gui::input::{Key, Modifiers, MouseButton};
 use ur_gui::math::vec2;
 use ur_gui_demo::Demo;
 use ur_gui_test::{Harness, Tolerance, assert_golden};
@@ -34,27 +34,68 @@ fn sleeps_when_untouched() {
     assert_eq!(ui.ctx.output().repaint, Repaint::Idle);
 }
 
-/// Clicks, drags and scrolls all over the place. Debug assertions would notice inconsistencies.
-#[test]
-fn survives_random_use() {
+const KEYS: [Key; 18] = [
+    Key::Tab,
+    Key::LeftArrow,
+    Key::RightArrow,
+    Key::UpArrow,
+    Key::DownArrow,
+    Key::PageUp,
+    Key::PageDown,
+    Key::Home,
+    Key::End,
+    Key::Delete,
+    Key::Backspace,
+    Key::Space,
+    Key::Enter,
+    Key::Escape,
+    Key::LeftAlt,
+    Key::A,
+    Key::V,
+    Key::Z,
+];
+
+const TEXTS: [&str; 6] = ["1", "2.5", "-", "word ", "é", "日本"];
+
+/// Clicks, drags, scrolls and types all over the place. Debug assertions would notice
+/// inconsistencies.
+fn use_at_random(section: Option<&'static str>, seed: u64) {
     let mut demo = Demo::new();
     let mut ui = Harness::new(SIZE, 1.25);
     // A simple generator, so that every run is the same.
-    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut state = 0x2545_f491_4f6c_dd1d_u64 ^ seed;
     let mut random = move |below: u32| {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
         (state >> 33) as u32 % below
     };
-    for _ in 0..4000 {
-        match random(12) {
-            0..=4 => ui.move_mouse(vec2(random(950) as f32 - 20.0, random(720) as f32 - 20.0)),
-            5..=6 => ui.press(MouseButton::Left),
-            7..=8 => ui.release(MouseButton::Left),
-            9 => ui.wheel([0.0, random(5) as f32 - 2.0]),
-            10 => ui.press(MouseButton::Right),
-            _ => ui.release(MouseButton::Right),
+    for step in 0..3000 {
+        if step % 500 == 0
+            && let Some(section) = section
+        {
+            demo.open_section(section);
+        }
+        match random(20) {
+            0..=6 => ui.move_mouse(vec2(random(950) as f32 - 20.0, random(720) as f32 - 20.0)),
+            7..=8 => ui.press(MouseButton::Left),
+            9..=10 => ui.release(MouseButton::Left),
+            11 => ui.wheel([0.0, random(5) as f32 - 2.0]),
+            12 => ui.press(MouseButton::Right),
+            13 => ui.release(MouseButton::Right),
+            14 => ui.type_text(TEXTS[random(TEXTS.len() as u32) as usize]),
+            15 => ui.sleep(0.3),
+            _ => {
+                let key = KEYS[random(KEYS.len() as u32) as usize];
+                let modifiers = match random(8) {
+                    0 => Modifiers::CTRL,
+                    1 => Modifiers::SHIFT,
+                    2 => Modifiers::CTRL | Modifiers::SHIFT,
+                    3 => Modifiers::ALT,
+                    _ => Modifiers::empty(),
+                };
+                ui.key(modifiers + key);
+            }
         }
         demo.configure(&mut ui.ctx);
         ui.frame(|ui| demo.show(ui));
@@ -66,4 +107,52 @@ fn survives_random_use() {
     let mut demo = Demo::new();
     other.settle(|ui| demo.show(ui));
     assert_eq!(other.ctx.save_settings(), settings);
+}
+
+#[test]
+fn survives_random_use() {
+    use_at_random(None, 0);
+}
+
+#[test]
+fn survives_random_use_of_values() {
+    use_at_random(Some("Numbers, text and colors"), 1);
+}
+
+#[test]
+fn survives_random_use_of_lists() {
+    use_at_random(Some("Lists, trees and tabs"), 2);
+}
+
+#[test]
+fn survives_random_use_of_popups() {
+    use_at_random(Some("Popups and tooltips"), 3);
+}
+
+#[test]
+fn survives_random_use_of_the_rest() {
+    use_at_random(Some("Configuration"), 4);
+    use_at_random(Some("Layout and scrolling"), 5);
+}
+
+/// All that is in the demo, as text.
+#[test]
+fn everything_can_be_shown_at_once() {
+    let mut demo = Demo::new();
+    let mut ui = Harness::new(SIZE, 1.0);
+    let mut text = String::new();
+    for section in Demo::SECTIONS {
+        demo.open_section(section);
+        ui.frame(|ui| demo.show(ui));
+    }
+    ui.settle(|ui| demo.show(ui));
+    ui.frame(|ui| text = ui.capture_text(true, |ui| demo.show(ui)).1.unwrap());
+    for part in ["### Popups and tooltips ###", "> Tabs", "> A million lines"] {
+        assert!(text.contains(part), "{part}");
+    }
+    assert!(
+        !text.contains("Line 999"),
+        "nobody wants to read all of that"
+    );
+    ui.settle(|ui| demo.show(ui));
 }

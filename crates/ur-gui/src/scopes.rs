@@ -16,7 +16,7 @@ use crate::style::{Col, Style, StyleVar};
 use crate::text::{FontId, TextStyle, Weight};
 
 impl Ui {
-    fn id_scope(&self) -> Id {
+    pub(crate) fn id_scope(&self) -> Id {
         let window = &self.windows[self.current_window()];
         // There is always the window's own.
         window.ids.last().copied().unwrap_or(window.id)
@@ -201,7 +201,7 @@ impl Ui {
         result
     }
 
-    fn set_clip_rect(&mut self, rect: Rect) {
+    pub(crate) fn set_clip_rect(&mut self, rect: Rect) {
         let current = self.current_window();
         let window = &mut self.windows[current];
         window.clip_rect = rect;
@@ -229,6 +229,21 @@ impl Ui {
     /// Where the mouse is, relative to a position. `None` when it is outside of the window.
     pub fn mouse_pos_from(&self, origin: impl Into<Vec2>) -> Option<Vec2> {
         self.input.mouse_pos().map(|pos| pos - origin.into())
+    }
+
+    /// The text that was copied last, in this or another application.
+    pub fn clipboard_text(&mut self) -> Option<String> {
+        self.clipboard.text()
+    }
+
+    /// Copies text, for this and other applications.
+    pub fn set_clipboard_text(&mut self, text: &str) {
+        self.clipboard.set_text(text);
+    }
+
+    /// Asks the platform to open an address in the browser.
+    pub fn open_url(&mut self, url: &str) {
+        self.open_url = Some(url.to_owned());
     }
 
     /// Changes what the mouse looks like, for this frame.
@@ -262,17 +277,31 @@ impl Ui {
         if self.items.flags.contains(ItemFlags::DISABLED) {
             return false;
         }
-        let chord = chord.into();
-        let owner = self.windows[self.current_window()].id;
+        self.shortcut_for(chord.into(), route, self.focus_scope())
+    }
+
+    pub(crate) fn shortcut_for(&mut self, chord: KeyChord, route: Route, owner: Id) -> bool {
+        self.is_shortcut_routed(chord, route, owner)
+            && self.input.is_chord_pressed(chord)
+            && (route == Route::Unfiltered || self.input.key_allows(chord.key, Owner::Id(owner)))
+    }
+
+    /// The same, and also while the keys are held.
+    pub(crate) fn shortcut_repeated(&mut self, chord: KeyChord, route: Route, owner: Id) -> bool {
+        self.is_shortcut_routed(chord, route, owner)
+            && self.input.modifiers() == chord.modifiers
+            && self.input.is_key_pressed_or_repeated(chord.key)
+            && (route == Route::Unfiltered || self.input.key_allows(chord.key, Owner::Id(owner)))
+    }
+
+    fn is_shortcut_routed(&mut self, chord: KeyChord, route: Route, owner: Id) -> bool {
         let context = RouteContext {
             focus_path: &self.windows.focus_path,
             active: self.items.active,
             active_uses_keyboard: self.items.active_uses_keyboard,
-            wants_text: false,
+            wants_text: self.items.active.is_some() && self.items.active == self.text_edit.id,
         };
         self.router.request(chord, route, owner, context)
-            && self.input.is_chord_pressed(chord)
-            && (route == Route::Unfiltered || self.input.key_allows(chord.key, Owner::Id(owner)))
     }
 
     /// Seconds since the first frame, or since what [`Context::set_time`] counts from.

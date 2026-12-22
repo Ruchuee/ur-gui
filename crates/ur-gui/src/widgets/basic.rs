@@ -16,7 +16,9 @@ struct ToggleBox {
 
 impl Ui {
     /// What checkboxes and radio buttons have in common. `None` if it cannot be seen.
-    fn toggle_box(&mut self, label: &str) -> Option<ToggleBox> {
+    ///
+    /// `mark` stands for its state where there is only text.
+    fn toggle_box(&mut self, label: &str, mark: &'static str) -> Option<ToggleBox> {
         if self.is_skipping() {
             return None;
         }
@@ -41,8 +43,11 @@ impl Ui {
         if response.pressed {
             self.mark_edited(id);
         }
+        self.draw_nav_cursor(rect, id);
         let color = self.color(Col::Text);
         let label_pos = pos + vec2(side + spacing, self.style.frame_padding.y);
+        self.mark_next_text(mark, "");
+        self.note_text(label_pos, label);
         self.draw_list().text(label_pos, label).fill(color);
         Some(ToggleBox {
             rect: Rect::from_min_size(pos, [side, side]),
@@ -52,7 +57,14 @@ impl Ui {
 
     /// A box to be ticked. Returns whether it was clicked, and thereby `value` changed.
     pub fn checkbox(&mut self, label: &str, value: &mut bool) -> bool {
-        let Some(ToggleBox { rect, response }) = self.toggle_box(label) else {
+        let mark = if self.items.flags.contains(ItemFlags::MIXED_VALUE) {
+            "[~]"
+        } else if *value {
+            "[x]"
+        } else {
+            "[ ]"
+        };
+        let Some(ToggleBox { rect, response }) = self.toggle_box(label, mark) else {
             return false;
         };
         if response.pressed {
@@ -109,7 +121,8 @@ impl Ui {
     /// One of several options, of which `selected` says whether it is the chosen one. Returns
     /// whether it was clicked.
     pub fn radio_button(&mut self, label: &str, selected: bool) -> bool {
-        let Some(ToggleBox { rect, response }) = self.toggle_box(label) else {
+        let mark = if selected { "(x)" } else { "( )" };
+        let Some(ToggleBox { rect, response }) = self.toggle_box(label, mark) else {
             return false;
         };
         let background = response.pick(Col::FrameBg, Col::FrameBgHovered, Col::FrameBgActive);
@@ -239,6 +252,7 @@ impl Ui {
         // get narrower.
         self.item_size([0.0, thickness], None);
         if self.item_add(rect, None) {
+            self.note_text(rect.min, "--------------------------------\n");
             let color = self.color(Col::Separator);
             self.draw_list().rect(rect).fill(color);
         }
@@ -287,6 +301,7 @@ impl Ui {
                 }
             }
         }
+        self.mark_next_text("---", "---");
         self.draw_text_ellipsis(label_pos, right, label, label_size);
     }
 }

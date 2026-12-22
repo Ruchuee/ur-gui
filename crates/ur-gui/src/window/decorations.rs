@@ -4,12 +4,13 @@
 //! `Scrollbar` in `imgui_widgets.cpp`.
 
 use super::resize::{CORNERS, Grips};
-use super::{WindowFlags, WindowIdx, WindowRequest};
+use super::{Role, WindowFlags, WindowIdx, WindowRequest};
 use crate::Ui;
 use crate::draw::{Corners, Painter};
 use crate::input::{Modifiers, MouseButton};
 use crate::item::ItemFlags;
 use crate::math::{Dir, Rect, Vec2, vec2};
+use crate::nav::NavLayer;
 use crate::style::Col;
 use crate::widgets::ButtonFlags;
 
@@ -27,6 +28,16 @@ impl Ui {
         Painter::new(&mut self.windows[idx].draw_list, &mut self.shared)
     }
 
+    /// Whether the title bar shows that the window is in use: it has the focus, or something in
+    /// it, or a popup that was opened from there.
+    fn is_window_highlighted(&self, idx: WindowIdx) -> bool {
+        let shown = self.nav.windowing.target.or(self.windows.focused);
+        shown.is_some_and(|shown| {
+            let own = self.windows.title_root(idx);
+            own == self.windows.title_root(shown)
+        })
+    }
+
     pub(super) fn draw_window_decorations(
         &mut self,
         idx: WindowIdx,
@@ -37,7 +48,9 @@ impl Ui {
         // Drawing them as part of the parent saves a draw call. If child windows overlap that
         // would be the wrong order.
         let mut list = idx;
-        if let Some(parent) = self.windows[idx].parent {
+        if self.windows[idx].is_child
+            && let Some(parent) = self.windows[idx].parent
+        {
             let siblings = &self.windows[parent].layout.children;
             let overlaps = siblings.last().is_some_and(|&previous| {
                 self.windows[previous]
@@ -51,10 +64,12 @@ impl Ui {
 
         let window = &self.windows[idx];
         let (flags, rounding, border) = (window.flags, window.rounding, window.border_size);
+        let role = window.role;
+        let menu_bar = window.menu_bar_rect();
         let rect = window.rect();
         let title_bar = window.title_bar_rect();
         let is_child = window.is_child;
-        let is_highlighted = gets_focus || self.windows.focused_root() == Some(window.root);
+        let is_highlighted = gets_focus || self.is_window_highlighted(idx);
         let border_color = self.color(Col::Border);
 
         if window.collapsed {
@@ -76,8 +91,10 @@ impl Ui {
         if !flags.contains(WindowFlags::NO_BACKGROUND) {
             let mut color = self.color(if is_child {
                 Col::ChildBg
-            } else {
+            } else if matches!(role, Role::Window | Role::Modal) {
                 Col::WindowBg
+            } else {
+                Col::PopupBg
             });
             if let Some(alpha) = request.background_alpha {
                 color.a = alpha * self.style.alpha;
@@ -105,6 +122,25 @@ impl Ui {
                 .rounding(rounding)
                 .corners(Corners::TOP)
                 .fill(color);
+        }
+
+        if menu_bar.height() > 0.0 {
+            let menu_bar = menu_bar.intersect(rect);
+            let (color, line) = (self.color(Col::MenuBarBg), self.style.frame_border_size);
+            let corners = if window_has_title(flags) {
+                Corners::empty()
+            } else {
+                Corners::TOP
+            };
+            let mut p = self.painter_of(list);
+            p.rect(menu_bar)
+                .rounding(rounding)
+                .corners(corners)
+                .fill(color);
+            if line > 0.0 && menu_bar.max.y < rect.max.y {
+                p.line_h(menu_bar.min.x, menu_bar.max.x, menu_bar.max.y - line)
+                    .stroke(border_color, line);
+            }
         }
 
         for axis in 0..2 {
@@ -183,7 +219,8 @@ impl Ui {
                 [inner.max.x - border, outer.max.y - border],
             )
         } else {
-            let top = if window.has_title_bar() { 0.0 } else { border };
+            let has_bar = window.has_title_bar() || window.menu_bar_height > 0.0;
+            let top = if has_bar { 0.0 } else { border };
             Rect::new(
                 [
                     (outer.max.x - border - sizes.x).max(outer.min.x),
@@ -237,7 +274,7 @@ impl Ui {
             target.max.y = root.max.y;
         }
 
-        self.item_add(target, Some(id));
+        self.item_add_no_nav(target, id);
         let button = self.button_behavior(target, id, ButtonFlags::KEEP_FOCUSED_ITEM);
         let mut scroll = pick(self.windows[idx].scroll);
         let grab_start = |scroll: f32| (scroll / max.max(1.0)).clamp(0.0, 1.0) * (1.0 - grab_ratio);
@@ -347,7 +384,8 @@ impl Ui {
 
         // What is in the title bar can be used even if the content is not to react.
         let item_flags = self.items.flags;
-        self.items.flags = ItemFlags::empty();
+        self.items.flags = ItemFlags::NO_NAV_DEFAULT_FOCUS;
+        let layer = std::mem::replace(&mut self.windows[idx].layout.nav_layer, NavLayer::Menu);
         if let Some(pos) = collapse_pos
             && self.collapse_button(idx, id.child("#COLLAPSE"), pos)
         {
@@ -355,7 +393,7 @@ impl Ui {
             self.windows[idx].wants_collapse_toggle = true;
         }
         if let Some(pos) = close_pos {
-            self.items.flags = ItemFlags::NO_FOCUS;
+            self.items.flags = ItemFlags::NO_NAV_DEFAULT_FOCUS | ItemFlags::NO_FOCUS;
             if self.close_button(id.child("#CLOSE"), pos)
                 && let Some(open) = open
             {
@@ -363,6 +401,7 @@ impl Ui {
             }
         }
         self.items.flags = item_flags;
+        self.windows[idx].layout.nav_layer = layer;
 
         if collapse_side.is_some_and(|side| side != Dir::Right) {
             left += inner_spacing;

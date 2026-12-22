@@ -6,8 +6,9 @@
 use crate::Ui;
 use crate::draw::Painter;
 use crate::id::Id;
-use crate::input::MouseButton;
-use crate::math::{Color, Rect, Vec2};
+use crate::input::{KeyChord, MouseButton, Route};
+use crate::math::{Color, Dir, Rect, Vec2};
+use crate::nav::ActivateFlags;
 use crate::window::WindowIdx;
 
 /// The hover delay runs on for this long after leaving an item, so that the mouse can cross gaps.
@@ -30,6 +31,22 @@ bitflags::bitflags! {
         const MIXED_VALUE = 1 << 4;
         /// Does not react to anything. Set by [`Ui::disabled`], and only there.
         const DISABLED = 1 << 5;
+        /// Tab passes over the item. The arrow keys still lead there.
+        const NO_TAB_STOP = 1 << 6;
+        /// The keyboard does not lead to the item at all.
+        const NO_NAV = 1 << 7;
+        /// The item does not get the focus when its window appears, unless there is no other.
+        const NO_NAV_DEFAULT_FOCUS = 1 << 8;
+        /// Choosing something in a popup leaves that open.
+        const KEEP_POPUPS_OPEN = 1 << 9;
+        /// What is typed into a text input only takes effect once the user is done with it, and
+        /// not with every key.
+        const NO_LIVE_EDIT = 1 << 10;
+        /// The same for typing numbers into sliders, drags and inputs, the other way around: every
+        /// key takes effect.
+        const LIVE_EDIT_NUMBERS = 1 << 11;
+        /// The value can be looked at and copied, but not changed.
+        const READ_ONLY = 1 << 12;
     }
 }
 
@@ -63,6 +80,23 @@ bitflags::bitflags! {
         /// Start waiting anew for each item. Otherwise the mouse can go from one item to the
         /// next without another delay.
         const NO_SHARED_DELAY = 1 << 10;
+
+        /// Even if a popup is open that keeps the mouse from everything else. Modal windows are
+        /// always in the way.
+        const WHEN_BLOCKED_BY_POPUP = 1 << 11;
+        /// Only the mouse counts. Otherwise it is the item with the focus while the keyboard is
+        /// used to move around.
+        const NO_NAV_OVERRIDE = 1 << 12;
+        /// For windows: popups do not count as children of the window that they were opened from.
+        const NO_POPUP_HIERARCHY = 1 << 13;
+        /// When it is time to show a tooltip. Adds what [`Config::tooltip_flags_mouse`] or
+        /// [`Config::tooltip_flags_keyboard`] says.
+        ///
+        /// [`Config::tooltip_flags_mouse`]: crate::Config::tooltip_flags_mouse
+        /// [`Config::tooltip_flags_keyboard`]: crate::Config::tooltip_flags_keyboard
+        const FOR_TOOLTIP = 1 << 14;
+        /// Together with `FOR_TOOLTIP`: without waiting.
+        const DELAY_NONE = 1 << 15;
     }
 }
 
@@ -79,6 +113,8 @@ bitflags::bitflags! {
         /// For groups, which are not deactivated themselves.
         const HAS_DEACTIVATED = 1 << 4;
         const DEACTIVATED = 1 << 5;
+        const TOGGLED_OPEN = 1 << 6;
+        const TOGGLED_SELECTION = 1 << 7;
     }
 }
 
@@ -87,8 +123,27 @@ bitflags::bitflags! {
 pub(crate) struct LastItem {
     pub id: Option<Id>,
     pub rect: Rect,
+    /// What the keyboard sees of it.
+    pub nav_rect: Rect,
     pub flags: ItemFlags,
     pub status: ItemStatus,
+    /// It takes text.
+    pub inputable: bool,
+    /// What it is called in a selection of several items.
+    pub selection: Option<usize>,
+    /// What it looks like, if that is not the part that reacts to the mouse.
+    pub display_rect: Option<Rect>,
+    pub ignores_popups: bool,
+}
+
+/// What some items tell in addition to where they are.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ItemOptions {
+    pub nav_rect: Option<Rect>,
+    pub flags: ItemFlags,
+    pub inputable: bool,
+    /// The mouse reaches it even if a popup is in the way.
+    pub ignores_popups: bool,
 }
 
 /// The item that has just stopped being active.
@@ -124,7 +179,15 @@ pub(crate) struct Items {
     pub active_allows_overlap: bool,
     pub active_survives_focus_loss: bool,
     pub active_uses_keyboard: bool,
-    active_was_edited: bool,
+    /// The arrow keys that the active item wants for itself: a bit for each direction.
+    active_uses_dirs: u8,
+    /// It was made active by the keyboard and not by the mouse.
+    pub active_by_keyboard: bool,
+    /// It was made active by its shortcut, wherever the focus is.
+    pub active_from_shortcut: bool,
+    pub active_was_edited: bool,
+    /// It was pressed since it became active.
+    pub active_was_pressed: bool,
     /// The disabled item whose click made the window active instead.
     pub active_disabled: Option<Id>,
     /// Where in the item the mouse was when it became active.
@@ -140,6 +203,9 @@ pub(crate) struct Items {
     pub last: LastItem,
     /// For the items to come.
     pub flags: ItemFlags,
+    /// For the next item.
+    pub next_selection: Option<usize>,
+    pub next_shortcut: Option<KeyChord>,
     delay_id: Option<Id>,
     delay_id_previous: Option<Id>,
     delay_time: f32,
@@ -151,6 +217,18 @@ pub(crate) struct Items {
 }
 
 impl Items {
+    /// Whether the active item has a use for this arrow key.
+    pub fn active_uses_dir(&self, dir: Dir) -> bool {
+        self.active_uses_dirs & 1 << dir as u8 != 0
+    }
+
+    /// Keeps the arrow keys from moving the focus while the active item is used.
+    pub fn claim_dirs(&mut self, dirs: &[Dir]) {
+        for &dir in dirs {
+            self.active_uses_dirs |= 1 << dir as u8;
+        }
+    }
+
     pub fn begin_frame(
         &mut self,
         frame: u64,
@@ -234,6 +312,7 @@ impl Items {
         self.active_just_activated = self.active != id;
         if self.active_just_activated {
             self.active_was_edited = false;
+            self.active_was_pressed = false;
             self.active_button = None;
         }
         self.active = id;
@@ -241,6 +320,9 @@ impl Items {
         self.active_allows_overlap = false;
         self.active_survives_focus_loss = false;
         self.active_uses_keyboard = false;
+        self.active_uses_dirs = 0;
+        self.active_by_keyboard = false;
+        self.active_from_shortcut = false;
         self.active_disabled = None;
         if id.is_some() {
             self.active_alive = id;
@@ -339,6 +421,17 @@ impl Item {
         self.last.status.contains(ItemStatus::VISIBLE)
     }
 
+    /// Whether it is a tree node that was opened or closed in this frame.
+    pub fn toggled_open(&self) -> bool {
+        self.last.status.contains(ItemStatus::TOGGLED_OPEN)
+    }
+
+    /// Whether it was selected or unselected in this frame. See
+    /// [`Ui::multi_select`](crate::Ui::multi_select).
+    pub fn toggled_selection(&self) -> bool {
+        self.last.status.contains(ItemStatus::TOGGLED_SELECTION)
+    }
+
     pub fn disabled(&self) -> bool {
         self.last.flags.contains(ItemFlags::DISABLED)
     }
@@ -392,6 +485,20 @@ impl Ui {
         if !self.item_hovered_now(flags) {
             return false;
         }
+        let mut flags = flags;
+        if flags.contains(HoveredFlags::FOR_TOOLTIP) {
+            let mut shared = if self.nav_replaces_hover(flags) {
+                self.config.tooltip_flags_keyboard
+            } else {
+                self.config.tooltip_flags_mouse
+            };
+            let delays =
+                HoveredFlags::DELAY_NONE | HoveredFlags::DELAY_SHORT | HoveredFlags::DELAY_NORMAL;
+            if flags.intersects(delays) {
+                shared -= delays;
+            }
+            flags |= shared;
+        }
         let delay = if flags.contains(HoveredFlags::DELAY_NORMAL) {
             self.style.hover_delay_normal
         } else if flags.contains(HoveredFlags::DELAY_SHORT) {
@@ -427,9 +534,29 @@ impl Ui {
         true
     }
 
+    /// Whether the item with the focus stands for the one under the mouse.
+    fn nav_replaces_hover(&self, flags: HoveredFlags) -> bool {
+        self.nav.overrides_mouse
+            && self.nav.cursor_visible
+            && !flags.contains(HoveredFlags::NO_NAV_OVERRIDE)
+    }
+
     /// [`item_hovered`](Self::item_hovered) without delays.
-    fn item_hovered_now(&self, flags: HoveredFlags) -> bool {
+    pub(crate) fn item_hovered_now(&self, flags: HoveredFlags) -> bool {
         let (items, last) = (&self.items, self.items.last);
+        let mut flags = flags;
+        if flags.contains(HoveredFlags::FOR_TOOLTIP) {
+            let shared = self.config.tooltip_flags_mouse | self.config.tooltip_flags_keyboard;
+            flags |= shared & HoveredFlags::WHEN_DISABLED;
+        }
+        if self.nav_replaces_hover(flags) {
+            let is_focused = last.id.is_some()
+                && last.id == items.focused
+                && self.windows.focused == Some(self.current_window());
+            let is_disabled = last.flags.contains(ItemFlags::DISABLED)
+                && !flags.contains(HoveredFlags::WHEN_DISABLED);
+            return is_focused && !is_disabled;
+        }
         if !last.status.contains(ItemStatus::HOVERED_RECT) {
             return false;
         }
@@ -445,6 +572,7 @@ impl Ui {
             && items.active.is_some()
             && items.active != last.id
             && !items.active_allows_overlap
+            && !items.active_from_shortcut
         {
             // A click on something that does not react makes the window active.
             let clicked_here = items.active == Some(window.move_id)
@@ -455,6 +583,9 @@ impl Ui {
         }
         if last.flags.contains(ItemFlags::DISABLED) && !flags.contains(HoveredFlags::WHEN_DISABLED)
         {
+            return false;
+        }
+        if !last.ignores_popups && !self.is_content_hoverable(current, flags) {
             return false;
         }
         // This is the title bar, but there have been items since that were skipped.
@@ -475,7 +606,26 @@ impl Ui {
     /// size.
     ///
     /// Ported from `ItemAdd`.
+    #[inline]
     pub fn item_add(&mut self, rect: Rect, id: Option<Id>) -> bool {
+        self.item_add_with(rect, id, ItemOptions::default())
+    }
+
+    /// Submits an item that the keyboard cannot go to.
+    pub(crate) fn item_add_no_nav(&mut self, rect: Rect, id: Id) -> bool {
+        let options = ItemOptions {
+            flags: ItemFlags::NO_NAV,
+            ..ItemOptions::default()
+        };
+        self.item_add_with(rect, Some(id), options)
+    }
+
+    pub(crate) fn item_add_with(
+        &mut self,
+        rect: Rect,
+        id: Option<Id>,
+        options: ItemOptions,
+    ) -> bool {
         let current = self.current_window();
         let window = &mut self.windows[current];
         window.write_accessed = true;
@@ -484,8 +634,13 @@ impl Ui {
         items.last = LastItem {
             id,
             rect,
-            flags: items.flags,
+            nav_rect: options.nav_rect.unwrap_or(rect),
+            flags: items.flags | options.flags,
             status: ItemStatus::empty(),
+            inputable: options.inputable,
+            selection: items.next_selection.take(),
+            display_rect: None,
+            ignores_popups: options.ignores_popups,
         };
         if let Some(id) = id {
             debug_assert!(
@@ -495,11 +650,31 @@ impl Ui {
                 window.name
             );
             items.keep_alive(id);
+
+            // Also for items out of sight, so that the keyboard leads there and the window
+            // scrolls.
+            if !items.last.flags.contains(ItemFlags::NO_NAV) {
+                window.nav.next_layers |= 1 << window.layout.nav_layer as u8;
+                if (items.focused == Some(id) || self.nav.any_request)
+                    && let Some(focused) = self.windows.focused
+                    && self.windows[focused].nav.root == self.windows[current].nav.root
+                {
+                    self.nav_process_item();
+                }
+            }
+            if self.items.next_shortcut.is_some() {
+                self.handle_item_shortcut(id);
+            }
         }
+        let items = &mut self.items;
 
         // Runs for every item, also for the ones out of sight.
-        let is_visible = rect.overlaps(clip);
-        let is_active = id.is_some() && (id == items.active || id == items.active_previous);
+        let is_visible = rect.overlaps(clip) || self.capture.is_some();
+        let is_active = id.is_some()
+            && (id == items.active
+                || id == items.active_previous
+                || id == items.focused
+                || id == self.nav.activate);
         if !is_visible && !is_active {
             return false;
         }
@@ -551,9 +726,22 @@ impl Ui {
         if items.hovered.is_some_and(|hovered| hovered != id) && !items.hovered_allows_overlap {
             return false;
         }
-        if items.active.is_some_and(|active| active != id) && !items.active_allows_overlap {
+        if items.active.is_some_and(|active| active != id)
+            && !items.active_allows_overlap
+            && !items.active_from_shortcut
+        {
             return false;
         }
+        if !self.items.last.ignores_popups
+            && !self.is_content_hoverable(current, HoveredFlags::empty())
+        {
+            self.items.hovered_is_disabled = true;
+            return false;
+        }
+        if self.drag_drop.hides_hover_of(id) {
+            return false;
+        }
+        let items = &mut self.items;
         items.set_hovered(id);
         if flags.contains(ItemFlags::ALLOW_OVERLAP) {
             // An item that comes later may take the mouse away. Whether one does is known from
@@ -570,7 +758,33 @@ impl Ui {
             }
             return false;
         }
-        true
+        // While the keyboard is used, only the item with the focus looks hovered.
+        !self.nav.overrides_mouse
+    }
+
+    pub(crate) fn set_hovered_id(&mut self, id: Id) {
+        self.items.set_hovered(id);
+    }
+
+    /// Lets a shortcut use the item that comes next, wherever the focus is in its window.
+    ///
+    /// Ported from `ItemHandleShortcut`.
+    fn handle_item_shortcut(&mut self, id: Id) {
+        let Some(chord) = self.items.next_shortcut.take() else {
+            return;
+        };
+        if self.items.last.flags.contains(ItemFlags::DISABLED) || self.nav.next_activate.is_some() {
+            return;
+        }
+        if self.shortcut_for(chord, Route::Focused, self.focus_scope()) {
+            self.nav.next_activate = Some((
+                id,
+                ActivateFlags::PREFER_INPUT | ActivateFlags::FROM_SHORTCUT,
+            ));
+            self.nav_highlight_activated(id);
+            self.nav.cursor_visible = false;
+            self.repaint.now();
+        }
     }
 
     /// Makes an item of the current window the one that is being used. It stays that for as long
@@ -580,18 +794,25 @@ impl Ui {
     }
 
     pub(crate) fn set_active_id_in(&mut self, id: Id, window: WindowIdx) {
-        self.cancel_moving_window();
+        self.leave_active(Some(id));
         self.items
             .set_active(Some(id), Some(window), self.frame_count);
+        self.items.active_by_keyboard = self.nav.activate == Some(id)
+            || self.nav.just_moved.is_some_and(|moved| moved.id == id);
     }
 
     pub fn clear_active_id(&mut self) {
-        self.cancel_moving_window();
+        self.leave_active(None);
         self.items.set_active(None, None, self.frame_count);
     }
 
     /// Something else is about to become active.
-    fn cancel_moving_window(&mut self) {
+    fn leave_active(&mut self, next: Option<Id>) {
+        if let Some(active) = self.items.active
+            && next != Some(active)
+        {
+            self.text_edit.leave(active);
+        }
         if let Some(moving) = self.windows.moving
             && self.items.active == Some(self.windows[moving].move_id)
         {
@@ -605,6 +826,8 @@ impl Ui {
     pub fn mark_edited(&mut self, id: Id) {
         let items = &mut self.items;
         items.last.status |= ItemStatus::EDITED;
+        // What is shown by now is the old value, unless the widget draws after this.
+        self.repaint.now();
         if items.active == Some(id) || items.active.is_none() {
             items.any_edited = true;
             items.active_was_edited = true;
@@ -645,6 +868,7 @@ impl Ui {
     pub fn disabled<R>(&mut self, disabled: bool, content: impl FnOnce(&mut Self) -> R) -> R {
         let previous = (self.items.flags, self.style.alpha);
         if disabled && !self.items.flags.contains(ItemFlags::DISABLED) {
+            self.alpha_before_disabled = self.style.alpha;
             self.items.flags |= ItemFlags::DISABLED;
             self.style.alpha *= self.style.disabled_alpha;
         }

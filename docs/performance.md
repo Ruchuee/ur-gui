@@ -121,8 +121,8 @@ Constraints that are already reflected in the design:
 ## Measuring
 
 - **Benchmarks** build frames of representative UIs: many visible widgets, many
-  small windows, a long list of which most is out of sight, and a window full of
-  text; later also a large table through the clipper. The same UIs are built with C++
+  small windows, a long list of which most is out of sight, a window full of
+  text, and many widgets with a value; later also a large table through the clipper. The same UIs are built with C++
   Dear ImGui from `reference/imgui`, which is the baseline for goal 1. All this is
   in `bench`, a package outside of the workspace, because it needs a C++ compiler:
 
@@ -133,22 +133,24 @@ Constraints that are already reflected in the design:
   On a processor with fast and slow cores, keep it on one of them, for example with
   `taskset -c 2`. Names of scenes as arguments run only those.
 - **Allocation test**: a counting allocator asserts zero allocations across
-  steady frames, without input and while a window is dragged or scrolled. The first
+  steady frames, without input and while a window is dragged or scrolled, a slider is
+  dragged, a text is edited, a menu is open or the keyboard moves around. The first
   time a glyph is drawn is not a steady frame.
 - **Counters**: draw calls, vertices, indices, atlas uploads and cache hit
   rates are shown in the metrics window.
 
 ### Results
 
-After milestone 6, in microseconds per frame on one core of a
-notebook processor, and what it was after milestone 5:
+After milestone 7, in microseconds per frame on one core of a
+notebook processor, and what it was after milestone 6:
 
 | Scene | Dear ImGui | ur-gui | Ratio | Before |
 | --- | ---: | ---: | ---: | ---: |
-| 240 visible widgets | 31 | 45 | 1.4 | 61 |
-| 100 windows | 79 | 93 | 1.2 | 118 |
-| 5000 buttons, most out of sight | 144 | 156 | 1.1 | 171 |
-| 4800 characters of text | 25 | 21 | 0.9 | 66 |
+| 240 visible widgets | 31 | 46 | 1.5 | 45 |
+| 100 windows | 80 | 99 | 1.2 | 93 |
+| 5000 buttons, most out of sight | 143 | 154 | 1.1 | 156 |
+| 4800 characters of text | 25 | 22 | 0.9 | 21 |
+| 210 sliders, inputs, combo boxes and the like | 54 | 87 | 1.6 | |
 
 Text is faster than in Dear ImGui now, although it is shaped. Goal 1 is not reached yet for
 the rest: the number of vertices and draw commands is the same, but smooth shapes, above

@@ -4,16 +4,16 @@ The core produces data and consumes events. Two kinds of backend connect it to
 the outside, and an application picks one of each or writes its own:
 
 - A **renderer backend** draws `DrawData` and manages textures.
-- A **platform backend** delivers input, applies cursor, IME and clipboard
-  requests, and owns OS windows.
+- A **platform backend** delivers input, applies cursor and IME requests, provides the
+  clipboard, and owns OS windows.
 
 Each is a separate crate that depends on `ur-gui` and on one external library.
 The core depends on neither. The first three are `ur-gui-wgpu`, `ur-gui-ash`
 and `ur-gui-winit`.
 
 `ur-gui-wgpu` and `ur-gui-ash` implement the renderer contract for one viewport,
-and `ur-gui-winit` the parts of the platform contract about input, the cursor and
-idling. Signatures of what does not exist yet are sketches.
+and `ur-gui-winit` the parts of the platform contract about input, the cursor, input
+methods, the clipboard and idling. Signatures of what does not exist yet are sketches.
 
 ## Renderer contract
 
@@ -121,10 +121,19 @@ time comes from the system unless the host sets it.
 
 ### Requests
 
-After each frame the backend applies what `FrameOutput` asks for: cursor shape,
-IME position and whether text input is active, clipboard writes, opening a URL,
-and moving the mouse when keyboard navigation requests it. Clipboard reads go
-through a callback the backend installs.
+After each frame the backend applies what `FrameOutput` asks for:
+
+| Field | What to do |
+| --- | --- |
+| `cursor` | Change the shape of the mouse cursor. |
+| `text_input` | While it is there, turn on the input method and put its window next to the given rectangle. |
+| `open_url` | Open the address in the browser. |
+| `set_mouse_pos` | Move the mouse. Only if `Config::navigation_moves_mouse` is on. |
+| `save_settings` | Store what `Context::save_settings` returns. |
+
+The clipboard is not a request, because pasting needs an answer within the frame. It is an
+implementation of the trait `Clipboard`, which the application hands to
+`Context::set_clipboard`.
 
 ### Monitors
 
@@ -225,12 +234,15 @@ main viewport never touch them.
   viewport window requests are applied in the event handler.
 - A `Platform` belongs to a window. It passes `WindowEvent`s on as `Event`s, tells
   the context the size and scale factor, sets the cursor, requests frames and
-  returns how long the event loop may sleep. Touch, IME position, the clipboard and
-  monitors are added with the milestones that need them.
+  returns how long the event loop may sleep. It turns on input methods where text is typed,
+  and opens links. Touch and monitors are added with the milestones that need them.
 - `Window::request_redraw` can be called from any thread, which makes it the waker for
   `RepaintHandle`.
-- winit has no clipboard and does not report subpixel layout. The backend adds
-  a clipboard crate and small per-OS queries for the layout.
+- winit has no clipboard. `SystemClipboard` is one for `Context::set_clipboard`, made with
+  arboard, and on Wayland with smithay-clipboard. There, only a program whose window has the
+  focus gets to see the clipboard, so it has to use winit's connection. Handing that over is
+  the only `unsafe` in the crate.
+- Nor does winit report the subpixel layout. The backend will add small per-OS queries.
 - Multi-viewport needs global window positions, which Wayland does not
   provide. On Wayland the backend does not advertise viewports; X11, Windows
   and macOS do. Upstream has the same limit.
@@ -245,7 +257,10 @@ loop, the window, the device, the frame. This shapes the contract:
   ur-gui events; the event API is public and small.
 - Renderer backends work entirely with objects the host passes in.
 - `FrameOutput` says whether the UI wants the mouse and the keyboard, so the
-  host can keep the rest.
+  host can keep the rest. With keyboard navigation, it wants the keyboard for as long as
+  one of its windows has the focus. A click next to all windows takes that away, and
+  `Config::keyboard_navigation` turns it off.
+- Keys that repeat while they are held come as events from the host, like the first press.
 
 A Win32 platform backend that feeds events from a window procedure is the
 natural next platform backend for this use.
@@ -268,7 +283,7 @@ A platform backend is done when it:
 
 1. pushes mouse, keyboard, text, IME and focus events,
 2. sets display size, scale factor and time each frame,
-3. applies cursor, IME, clipboard and URL requests,
+3. applies cursor, IME and URL requests, and has a `Clipboard`,
 4. reports monitors,
 5. honors the repaint hint and provides a waker,
 6. optionally implements `PlatformViewports`.

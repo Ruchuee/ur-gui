@@ -21,7 +21,7 @@ use common::{Api, Graphics, Next};
 use ur_gui::Context;
 use ur_gui::math::Color;
 use ur_gui_demo::Demo;
-use ur_gui_winit::Platform;
+use ur_gui_winit::{Platform, SystemClipboard};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
@@ -74,6 +74,10 @@ impl ApplicationHandler for App {
                 event_loop.exit();
                 state.save_settings()
             }
+            WindowEvent::RedrawRequested if state.demo.quits() => {
+                event_loop.exit();
+                state.save_settings()
+            }
             WindowEvent::RedrawRequested => state.draw(),
             _ => Ok(()),
         };
@@ -111,6 +115,7 @@ impl State {
             let window = window.clone();
             move || window.request_redraw()
         });
+        ctx.set_clipboard(SystemClipboard::new(event_loop));
         if Path::new(SETTINGS).exists() {
             ctx.load_settings(&std::fs::read_to_string(SETTINGS)?);
         }

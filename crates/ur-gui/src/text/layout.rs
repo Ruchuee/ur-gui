@@ -7,6 +7,8 @@
 
 use std::ops::Range;
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use super::font::TextStyle;
 use super::{Atlas, FontId, Fonts};
 use crate::math::{F26Dot6, Rect, Vec2, vec2};
@@ -182,6 +184,37 @@ impl Paragraph {
         });
     }
 
+    /// Where the cursor goes that is in front of the byte `at`.
+    ///
+    /// Glyphs are looked at in the order of the text. In text that runs from right to left, the
+    /// cursor is not where it should be yet.
+    fn caret(&self, text: &str, at: usize) -> F26Dot6 {
+        let mut x = F26Dot6::ZERO;
+        let mut glyphs = self.glyphs.iter().peekable();
+        while let Some(glyph) = glyphs.next() {
+            let start = glyph.cluster as usize;
+            if start >= at {
+                break;
+            }
+            let mut width = glyph.advance;
+            while let Some(next) = glyphs.next_if(|next| next.cluster == glyph.cluster) {
+                width += next.advance;
+            }
+            let end = glyphs
+                .peek()
+                .map_or(text.len(), |next| next.cluster as usize);
+            if at < end {
+                // Inside of a ligature, whose parts are taken to be equally wide.
+                let count = |text: &str| text.graphemes(true).count() as i32;
+                let part = count(&text[start..at]);
+                let all = count(&text[start..end]).max(1);
+                return x + F26Dot6::from_bits(width.to_bits() * part / all);
+            }
+            x += width;
+        }
+        x
+    }
+
     /// How much of the text fits into a width, in bytes. `None` if all of it does.
     pub(super) fn fit(&self, max: F26Dot6) -> Option<usize> {
         let mut used = F26Dot6::ZERO;
@@ -318,6 +351,60 @@ impl Fonts {
         let line = request.text.split('\n').next().unwrap_or_default();
         let max = F26Dot6::from_f32(width * request.density);
         self.paragraph(request, line).fit(max).unwrap_or(line.len())
+    }
+
+    /// How far the cursor in front of the byte `at` is from the left edge, in logical pixels. The
+    /// text has to be a single line.
+    pub(crate) fn caret_x(&mut self, request: &TextRequest<'_>, at: usize) -> f32 {
+        if at == 0 {
+            return 0.0;
+        }
+        let paragraph = self.paragraph(request, request.text);
+        paragraph.caret(request.text, at).to_f32() / request.density
+    }
+
+    /// The place between two characters that is closest to `x`, in logical pixels from the left
+    /// edge. The text has to be a single line.
+    pub(crate) fn caret_at(&mut self, request: &TextRequest<'_>, x: f32) -> usize {
+        let text = request.text;
+        let x = F26Dot6::from_f32(x * request.density);
+        let paragraph = self.paragraph(request, text);
+        // The character that the position is in, and then the parts of that.
+        let mut pen = F26Dot6::ZERO;
+        let mut glyphs = paragraph.glyphs.iter().peekable();
+        while let Some(glyph) = glyphs.next() {
+            let mut width = glyph.advance;
+            while let Some(next) = glyphs.next_if(|next| next.cluster == glyph.cluster) {
+                width += next.advance;
+            }
+            let start = glyph.cluster as usize;
+            let end = glyphs
+                .peek()
+                .map_or(text.len(), |next| next.cluster as usize);
+            if pen + width <= x && end < text.len() {
+                pen += width;
+                continue;
+            }
+            let count = text[start..end].graphemes(true).count().max(1) as i32;
+            for (i, (at, _)) in text[start..end].grapheme_indices(true).enumerate() {
+                let middle = width.to_bits() * (2 * i as i32 + 1) / (2 * count);
+                if x < pen + F26Dot6::from_bits(middle) {
+                    return start + at;
+                }
+            }
+            return end;
+        }
+        text.len()
+    }
+
+    /// Where the lines of a text start that is wrapped at the width of the request. The first one
+    /// always starts at 0. The text must not have line breaks.
+    pub(crate) fn line_starts(&mut self, request: &TextRequest<'_>, mut add: impl FnMut(usize)) {
+        let paragraph = self.paragraph(request, request.text);
+        for line in &paragraph.lines {
+            let first = paragraph.glyphs.get(line.glyphs.start);
+            add(first.map_or(0, |glyph| glyph.cluster as usize));
+        }
     }
 
     /// A paragraph ready to be drawn, with the pen at a position within a pixel.

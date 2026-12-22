@@ -7,6 +7,7 @@ use super::{WindowFlags, WindowIdx};
 use crate::Ui;
 use crate::input::{MouseButton, Owner};
 use crate::math::Vec2;
+use crate::nav::MoveFlags;
 
 impl Ui {
     pub(crate) fn update_hovered_window(&mut self) {
@@ -57,7 +58,7 @@ impl Ui {
     /// Clicking makes the window active even if it cannot be moved. Otherwise other windows
     /// would react when the mouse is dragged over them.
     fn start_moving_window(&mut self, idx: WindowIdx, can_move: bool) {
-        self.focus_window(Some(idx));
+        self.focus_window_unless_below_modal(Some(idx));
         let window = &self.windows[idx];
         let root = window.root;
         let flags = window.flags | self.windows[root].flags;
@@ -114,6 +115,20 @@ impl Ui {
         {
             return;
         }
+        // Clicking on a popup that has just been closed would close those around it as well.
+        if let Some(hovered) = self.windows.hovered {
+            let root = &self.windows[self.windows[hovered].root];
+            let is_closed = root
+                .popup_id
+                .is_some_and(|id| root.role.is_popup() && !self.popups.is_open(id));
+            if is_closed {
+                return;
+            }
+        }
+        // The application has just given the focus to something.
+        if self.nav.move_submitted && self.nav.move_flags.contains(MoveFlags::FROM_APPLICATION) {
+            return;
+        }
         // The click may be what made a window appear, which should keep the focus.
         if self
             .windows
@@ -123,7 +138,7 @@ impl Ui {
             return;
         }
         let Some(hovered) = self.windows.hovered else {
-            self.focus_window(None);
+            self.focus_window_unless_below_modal(None);
             return;
         };
         let root = self.windows[hovered].root;
@@ -131,6 +146,7 @@ impl Ui {
         let on_title_bar =
             clicked.is_some_and(|pos| self.windows[root].title_bar_rect().contains(pos));
         let on_disabled = self.items.hovered_is_disabled;
+        // Behind a popup, a click only closes that.
         let can_move = !on_disabled && (on_title_bar || !self.moves_by_title_bar(root));
         let disabled = self.items.hovered.filter(|_| on_disabled);
         self.start_moving_window(hovered, can_move);

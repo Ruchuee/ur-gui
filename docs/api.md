@@ -22,7 +22,8 @@ ui.window("Settings").default_size([400.0, 300.0]).show(|ui| {
   `.show(|ui| ...)`: `window`, `child`, `table`, `popup`, `modal`, `combo`,
   `menu`, `tab_bar`, `tab`, `list_box`.
 - Scopes with nothing to configure take the closure directly: `tree_node`,
-  `group`, `tooltip`, `menu_bar`, `disabled`.
+  `collapsing_header`, `group`, `tooltip`, `menu_bar`, `disabled`. `TreeNode` is the
+  builder behind the first two.
 - `show` returns `Option<R>` where `R` is the closure's return value. It is
   `None` when the content was skipped: a collapsed window, a closed tree node, a
   tab that is not selected. Unlike ImGui there is nothing to call afterwards
@@ -80,6 +81,118 @@ State lives in the application and is passed by `&mut`, as in ImGui. Open/close
 state is an option on the builder: `.open(&mut show_settings)` adds a close button,
 and does not show the window while the value is false.
 
+## Values and text
+
+```rust
+ui.slider("Scale", &mut scale, 0.5..=2.0);
+ui.drag("Position", &mut [x, y, z]);
+ui.input_number("Count", &mut count);          // `ui.input()` is the mouse and the keyboard
+ui.input_text("Name", &mut name);              // true when the text has changed
+
+let search = InputText::new("Search", &mut query).hint("Type here").show(ui);
+if search.submitted { find(&query); }          // Enter
+```
+
+`input_text` changes the `String` while the user is typing, and `input_number` changes the
+number when they are done, unless `ItemFlags::NO_LIVE_EDIT` or `LIVE_EDIT_NUMBERS` say
+otherwise. Callbacks are closures that get a `TextEditor`:
+
+```rust
+InputText::new("Command", &mut command)
+    .on_tab(&mut |edit| complete(edit))
+    .on_history(&mut |edit, dir| go_through_history(edit, dir))
+    .filter(&|c| (c != ' ').then_some(c))
+    .show(ui);
+```
+
+## Choosing
+
+```rust
+// Any value, with a closure that shows the choices.
+ui.combo("Quality", quality.name()).show(|ui| {
+    for option in Quality::ALL {
+        ui.selectable_value(option.name(), &mut quality, option);
+    }
+});
+// An index into a list.
+ui.combo_index("Mode", &mut index, &["Fill", "Fit", "Stretch"]);
+ui.list_box_index("Fruit", &mut index, &fruits, 5);
+```
+
+## Popups, menus and tooltips
+
+A popup is opened by name and shown for as long as it is open. The name is part of the ID
+stack, so both have to happen in the same place.
+
+```rust
+if ui.button("Delete") { ui.open_popup("Sure?"); }
+ui.modal("Sure?").auto_resize().show(|ui| {
+    ui.text("This cannot be undone.");
+    if ui.button("OK") { delete(); ui.close_popup(); }
+    ui.same_line();
+    if ui.button("Cancel") { ui.close_popup(); }
+    ui.set_default_focus();
+});
+
+ui.selectable(&file.name, false);
+ui.item_tooltip("Right-click for more");
+ui.item_context_menu(|ui| {
+    if ui.menu_item("Rename") { /* ... */ }
+});
+
+ui.window("Editor").menu_bar().show(|ui| {
+    ui.menu_bar(|ui| {
+        ui.menu("File").show(|ui| {
+            let save = Modifiers::COMMAND + Key::S;
+            if MenuItem::new("Save").shortcut(save).show(ui) { /* ... */ }
+        });
+    });
+});
+```
+
+The shortcut of a menu item is only shown. `ui.shortcut` reacts to it, since the menu is
+not open most of the time.
+
+## Drag and drop
+
+What is dragged is a value of any type. A target takes the type it asks for:
+
+```rust
+for i in 0..tasks.len() {
+    ui.button(&tasks[i].name);
+    ui.drag_source(|ui| {
+        ui.text(&tasks[i].name); // what is seen next to the mouse
+        Dragged(i)
+    });
+    if let Some(Dragged(from)) = ui.drop_target() { tasks.swap(from, i); }
+}
+```
+
+`external_drag_source` is for something that comes from another application.
+
+## Lists
+
+`ui.clipper(count)` says which of many items of equal height are in sight.
+`ui.multi_select(count)` lets the user choose several, with clicks, a box, or the keyboard.
+Items are told apart by their index. The choice is kept in a `Selection`, a `Vec<bool>`, or
+anything else that implements `SelectionStorage`.
+
+```rust
+ui.multi_select(files.len()).box_select().show(&mut selection, |ui, selection| {
+    let mut clipper = ui.clipper(files.len());
+    while let Some(range) = clipper.step(ui) {
+        for i in range {
+            Selectable::new(&files[i].name)
+                .selected(selection.contains(i))
+                .selection_index(i)
+                .show(ui);
+        }
+    }
+});
+```
+
+Unlike in ImGui there are no requests to apply before and after the loop.
+
 ## Querying the last item
 
 `ui.item()` returns the state of the most recently submitted item: hovered,
@@ -97,7 +210,7 @@ if ui.item().hovered() {
 
 ## Values are generic
 
-One `slider`, `drag` and `input` each, generic over a sealed `Scalar` trait
+One `slider`, `drag` and `input_number` each, generic over a sealed `Scalar` trait
 (`i8` to `u64`, `f32`, `f64`) and over fixed-size arrays of scalars. This
 replaces `SliderFloat`, `SliderInt`, `SliderFloat3`, `SliderScalarN` and the
 rest of that family. Ranges are Rust ranges.
@@ -140,7 +253,7 @@ outlined when the mouse is over one of them, along with a message.
 - `Vec2`, `Rect` and `Color` are ur-gui's own. Parameters accept
   `impl Into<Vec2>`, implemented for `[f32; 2]` and `(f32, f32)`. An optional
   `mint` feature adds conversions for math libraries.
-- Callbacks are closures: `InputText::new(..).on_edit(|edit| ...)`.
+- Callbacks are borrowed closures: `InputText::new(..).on_edit(&mut |edit| ...)`.
 
 ## Naming
 
@@ -153,11 +266,21 @@ after the thing they open.
 | `BeginChild` / `EndChild` | `ui.child(id).show(...)` |
 | `BeginPopupModal` / `EndPopup` | `ui.modal(name).show(...)` |
 | `BeginTabBar` / `BeginTabItem` | `ui.tab_bar(id).show(...)`, `ui.tab(label).show(...)` |
+| `OpenPopup`, `CloseCurrentPopup` | `ui.open_popup(name)`, `ui.close_popup()` |
+| `BeginPopupContextItem`, `BeginPopupContextWindow` | `ui.item_context_menu(...)`, `ui.window_context_menu(...)` |
+| `BeginMainMenuBar`, `BeginMenu`, `MenuItem` | `ui.main_menu_bar(...)`, `ui.menu(label).show(...)`, `ui.menu_item(label)` |
+| `BeginDragDropSource`, `SetDragDropPayload` | `ui.drag_source(...)` |
+| `BeginDragDropTarget`, `AcceptDragDropPayload` | `ui.drop_target::<T>()` |
+| `BeginMultiSelect` | `ui.multi_select(count).show(...)` |
+| `ImGuiListClipper`, `ImGuiTextFilter` | `ui.clipper(count)`, `TextFilter` |
+| `SetKeyboardFocusHere`, `SetItemDefaultFocus` | `ui.focus_next_item()`, `ui.set_default_focus()` |
+| `SetItemTooltip`, `SetTooltip` | `ui.item_tooltip(text)`, `ui.tooltip(...)` |
+| `LogToClipboard` and the like | `ui.capture_text(wanted, ...)` |
 | `TreeNode` / `TreePop` | `ui.tree_node(label, ...)` |
 | `PushID` / `PopID` | `ui.with_id(key, ...)` |
 | `PushItemWidth`, `PushTextWrapPos`, `PushItemFlag`, `BeginDisabled` | `ui.with_item_width`, `ui.with_text_wrap`, `ui.with_item_flags`, `ui.disabled` |
 | `SameLine`, `Separator`, `Spacing` | `ui.same_line()`, `ui.separator()`, `ui.spacing()` |
-| `SliderFloat`, `DragInt`, `InputDouble` | `ui.slider`, `ui.drag`, `ui.input` |
+| `SliderFloat`, `DragInt`, `InputDouble` | `ui.slider`, `ui.drag`, `ui.input_number` |
 | `IsItemHovered` | `ui.item().hovered()` |
 | `IsWindowHovered`, `IsWindowFocused` | `ui.is_window_hovered()`, `ui.is_window_focused()` |
 | `SetNextWindowPos`, `SetNextWindowSize` | `.default_pos(..)`, `.pos(..)`, `.default_size(..)`, `.size(..)` on the window builder |

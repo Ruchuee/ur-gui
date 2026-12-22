@@ -23,7 +23,11 @@ impl Ui {
         self.shared.fonts_mut().measure(&request)
     }
 
-    fn text_request<'t>(&self, text: &'t str, wrap_width: Option<f32>) -> TextRequest<'t> {
+    pub(crate) fn text_request<'t>(
+        &self,
+        text: &'t str,
+        wrap_width: Option<f32>,
+    ) -> TextRequest<'t> {
         TextRequest {
             text,
             font: self.font.id,
@@ -51,6 +55,7 @@ impl Ui {
         }
         let free = (rect.size() - text_size).max(Vec2::ZERO);
         let pos = self.grid.round(rect.min + free * align);
+        self.note_text(pos, text);
         let color = self.color(Col::Text);
         let fits = clip.contains_rect(Rect::from_min_size(pos, text_size));
         let mut p = self.draw_list();
@@ -69,6 +74,7 @@ impl Ui {
         text: &str,
         text_size: Vec2,
     ) -> f32 {
+        self.note_text(pos, text);
         let color = self.color(Col::Text);
         if !self.grid.exceeds(pos.x + text_size.x, max_x) {
             self.draw_list().text(pos, text).fill(color);
@@ -122,6 +128,7 @@ impl Ui {
         if !self.item_add(Rect::from_min_size(pos, size), None) {
             return;
         }
+        self.note_text(pos, text);
         let color = self.color(Col::Text);
         let mut p = self.draw_list();
         let text = p.text(pos, text);
@@ -162,6 +169,7 @@ impl Ui {
         let size = vec2(width, count as f32 * line_height);
         self.item_size(size, Some(self.font.ascent));
         if self.item_add(Rect::from_min_size(pos, size), None) {
+            self.note_text(pos, text);
             let color = self.color(Col::Text);
             let pos = pos + vec2(0.0, first as f32 * line_height);
             self.draw_list().text(pos, visible).fill(color);
@@ -273,10 +281,10 @@ impl Ui {
         let area = Rect::from_min_size(pos, [width, height]);
         let inner = Rect::new(area.min + padding, area.max);
         self.draw_text_aligned(inner, text, text_size, Vec2::ZERO, area);
+        let label_pos = pos + vec2(width + spacing, padding.y);
+        self.note_text(label_pos, label);
         let color = self.color(Col::Text);
-        self.draw_list()
-            .text(pos + vec2(width + spacing, padding.y), label)
-            .fill(color);
+        self.draw_list().text(label_pos, label).fill(color);
     }
 
     /// Text with a dot in front of it.
@@ -300,6 +308,33 @@ impl Ui {
         let mut p = self.draw_list();
         p.bullet(center, line_height, color);
         p.text(pos + vec2(line_height + gap, 0.0), text).fill(color);
+        self.mark_next_text("-", "");
+        self.note_text(pos, text);
+    }
+
+    /// Text that opens an address in the browser when it is clicked. The right mouse button offers
+    /// to copy the address. Returns whether it was clicked.
+    ///
+    /// Ported from `TextLinkOpenURL`.
+    pub fn text_link_url(&mut self, label: &str, url: &str) -> bool {
+        let pressed = self.text_link(label);
+        if pressed {
+            self.open_url = Some(url.to_owned());
+        }
+        if self.is_skipping() {
+            return pressed;
+        }
+        self.item_tooltip(url);
+        let last = self.items.last;
+        self.item_context_menu(|ui| {
+            let messages = std::mem::take(&mut ui.config.messages);
+            if ui.menu_item(&messages.copy_link) {
+                ui.clipboard.set_text(url);
+            }
+            ui.config.messages = messages;
+        });
+        self.items.last = last;
+        pressed
     }
 
     /// Text that can be clicked like a link. Returns whether it was.
@@ -317,6 +352,7 @@ impl Ui {
             return false;
         }
         let button = self.button_behavior(rect, id, ButtonFlags::empty());
+        self.draw_nav_cursor(rect, id);
         if button.hovered {
             self.cursor = MouseCursor::Hand;
         }
@@ -340,6 +376,7 @@ impl Ui {
         p.line_h(rect.min.x, rect.max.x, line_y)
             .stroke(line_color, thickness);
         p.text(rect.min, label).fill(color);
+        self.note_text(rect.min, label);
         button.pressed
     }
 }

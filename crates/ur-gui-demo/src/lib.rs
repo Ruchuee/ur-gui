@@ -13,11 +13,14 @@
 #![forbid(unsafe_code)]
 
 mod layout;
+mod lists;
+mod popups;
+mod values;
 mod widgets;
 mod windows;
 
 use ur_gui::style::Style;
-use ur_gui::{Config, Context, Ui, WindowFlags};
+use ur_gui::{Config, Context, Slider, Ui, WindowFlags};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Theme {
@@ -36,7 +39,14 @@ pub struct Demo {
     font_scale: f32,
     config: Config,
     flags: WindowFlags,
+    show_main_menu: bool,
+    copies_text: bool,
+    /// The header to open next.
+    section: Option<&'static str>,
     widgets: widgets::Widgets,
+    values: values::Values,
+    lists: lists::Lists,
+    popups: popups::Popups,
     layout: layout::Layout,
     windows: windows::Windows,
 }
@@ -56,7 +66,13 @@ impl Demo {
             font_scale: 1.0,
             config: Config::default(),
             flags: WindowFlags::empty(),
+            show_main_menu: false,
+            copies_text: false,
+            section: None,
             widgets: Default::default(),
+            values: Default::default(),
+            lists: Default::default(),
+            popups: Default::default(),
             layout: Default::default(),
             windows: Default::default(),
         }
@@ -80,24 +96,77 @@ impl Demo {
         }
         style.font_scale = self.font_scale;
         *ctx.style_mut() = style;
+        // What the user has chosen for color inputs stays.
+        let color_edit = ctx.config().color_edit;
         ctx.config_mut().clone_from(&self.config);
+        ctx.config_mut().color_edit = color_edit;
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
+        if self.show_main_menu {
+            ui.main_menu_bar(|ui| self.popups.file_menu(ui));
+        }
         ui.window("ur-gui demo")
             .default_pos([40.0, 20.0])
             .default_size([420.0, 640.0])
             .flags(self.flags)
-            .show(|ui| self.content(ui));
+            .menu_bar()
+            .show(|ui| {
+                let copies = std::mem::take(&mut self.copies_text);
+                let (_, text) = ui.capture_text(copies, |ui| self.content(ui));
+                if let Some(text) = text {
+                    ui.set_clipboard_text(&text);
+                }
+            });
         self.windows.show(ui);
     }
 
+    /// The names of the headers in the demo window.
+    pub const SECTIONS: [&'static str; 6] = [
+        "Configuration",
+        "Basic widgets",
+        "Numbers, text and colors",
+        "Lists, trees and tabs",
+        "Popups and tooltips",
+        "Layout and scrolling",
+    ];
+
+    /// Opens one of the [`SECTIONS`](Self::SECTIONS), as a click on it would.
+    pub fn open_section(&mut self, name: &'static str) {
+        self.section = Some(name);
+    }
+
+    /// Whether "Quit" was chosen in a menu.
+    pub fn quits(&self) -> bool {
+        self.popups.quits
+    }
+
     fn content(&mut self, ui: &mut Ui) {
+        ui.menu_bar(|ui| {
+            self.popups.file_menu(ui);
+            ui.menu("Windows").show(|ui| {
+                self.windows.menu(ui);
+                ui.separator();
+                ui.menu_item_toggle("Main menu bar", &mut self.show_main_menu);
+                self.copies_text |= ui.menu_item("Copy this window as text");
+            });
+        });
         ui.text("ur-gui says hello!");
+        ui.spacing();
 
-        ui.separator_text("Windows");
-        self.windows.menu(ui);
+        if let Some(name) = self.section.take() {
+            ui.set_tree_node_open(name, true);
+        }
+        let [configuration, widgets, values, lists, popups, layout] = Self::SECTIONS;
+        ui.collapsing_header(configuration, |ui| self.configuration(ui));
+        ui.collapsing_header(widgets, |ui| self.widgets.show(ui));
+        ui.collapsing_header(values, |ui| self.values.show(ui));
+        ui.collapsing_header(lists, |ui| self.lists.show(ui));
+        ui.collapsing_header(popups, |ui| self.popups.show(ui));
+        ui.collapsing_header(layout, |ui| self.layout.show(ui));
+    }
 
+    fn configuration(&mut self, ui: &mut Ui) {
         ui.separator_text("Style");
         ui.radio_value("Dark", &mut self.theme, Theme::Dark);
         ui.same_line();
@@ -107,21 +176,15 @@ impl Demo {
         ui.checkbox("Rounded", &mut self.rounded);
         ui.same_line();
         ui.checkbox("Borders", &mut self.borders);
-        ui.align_text_to_frame();
-        ui.text("Font scale");
-        ui.same_line();
-        if ui.button("-") {
-            self.font_scale = (self.font_scale - 0.1).max(0.5);
-        }
-        ui.same_line();
-        ui.text_fmt(format_args!("{:.0} %", self.font_scale * 100.0));
-        ui.same_line();
-        if ui.button("+") {
-            self.font_scale = (self.font_scale + 0.1).min(2.0);
+        let mut percent = (self.font_scale * 100.0).round() as i32;
+        let slider = Slider::new("Font scale", &mut percent, 50..=200);
+        if slider.format("%d %%").show(ui) {
+            self.font_scale = percent as f32 / 100.0;
         }
 
-        ui.separator_text("Configuration");
+        ui.separator_text("Behavior");
         let config = &mut self.config;
+        ui.checkbox("Keyboard navigation", &mut config.keyboard_navigation);
         ui.checkbox("Smooth scrolling", &mut config.smooth_scrolling);
         ui.checkbox(
             "Move windows from anywhere",
@@ -134,6 +197,10 @@ impl Demo {
         ui.checkbox(
             "Scrollbars scroll by page",
             &mut config.scrollbar_scrolls_by_page,
+        );
+        ui.checkbox(
+            "Click a drag to type a value",
+            &mut config.drag_click_to_input_text,
         );
 
         ui.separator_text("This window");
@@ -148,8 +215,5 @@ impl Demo {
         ] {
             ui.checkbox_flags(label, &mut self.flags, flag);
         }
-
-        self.widgets.show(ui);
-        self.layout.show(ui);
     }
 }

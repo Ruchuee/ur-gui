@@ -139,6 +139,11 @@ fn hash_bytes(seed: u64, bytes: &[u8]) -> u64 {
     mix(hash, 0xA076_1D64_78BD_642F)
 }
 
+/// For finding out whether a text has changed.
+pub(crate) fn hash_text(text: &str) -> u64 {
+    hash_bytes(MIX, text.as_bytes())
+}
+
 struct IdHasher(u64);
 
 impl Hasher for IdHasher {

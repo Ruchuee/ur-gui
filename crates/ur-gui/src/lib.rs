@@ -13,12 +13,17 @@
 
 mod anim;
 mod context;
+mod debug;
+mod dragdrop;
 pub mod draw;
 pub mod id;
 pub mod input;
 mod item;
 mod layout;
 pub mod math;
+mod multiselect;
+mod nav;
+mod popup;
 mod scopes;
 pub mod style;
 pub mod text;
@@ -27,9 +32,18 @@ mod widgets;
 mod window;
 
 pub use context::{
-    Config, Context, FrameOutput, MouseCursor, Repaint, RepaintHandle, SettingsHandler,
-    SettingsWriter, Ui,
+    Clipboard, Config, Context, FrameOutput, Messages, MouseCursor, Repaint, RepaintHandle,
+    SettingsHandler, SettingsWriter, TextInputArea, Ui,
 };
+pub use dragdrop::DragDropFlags;
 pub use item::{HoveredFlags, Item, ItemFlags};
-pub use widgets::{Button, ButtonFlags, ButtonResponse, Image, ImageButton, ProgressBar};
+pub use multiselect::{MultiSelect, MultiSelectFlags, Selection, SelectionStorage};
+pub use popup::{Popup, PopupFlags};
+pub use widgets::{
+    Button, ButtonFlags, ButtonResponse, Clipper, ColorButton, ColorEdit, ColorEditFlags,
+    ColorPicker, ColorValue, Combo, ComboHeight, Drag, Image, ImageButton, InputNumber, InputText,
+    InputTextFlags, InputTextResponse, ListBox, Menu, MenuItem, Plot, ProgressBar, Scalar,
+    ScalarValue, Selectable, SelectableFlags, Slider, SliderFlags, Tab, TabBar, TabBarFlags,
+    TabFlags, TextEditor, TextFilter, TreeNode, TreeNodeFlags,
+};
 pub use window::{Child, ChildFlags, Cond, FocusedFlags, Window, WindowFlags};

@@ -3,7 +3,8 @@
 //! A [`Platform`] goes with one window of the application, which owns the window and the
 //! event loop. It translates [`WindowEvent`]s into [`Event`]s, tells the [`Context`] the size and
 //! the scale factor, sets the mouse cursor, and lets the event loop sleep for as long as nothing
-//! changes. Clipboard, IME position and additional windows follow once the core asks for them.
+//! changes. [`SystemClipboard`] connects the clipboard. Additional windows follow once the core
+//! asks for them.
 //!
 //! ```no_run
 //! # use std::sync::Arc;
@@ -33,16 +34,19 @@
 //! For [`RepaintHandle`](ur_gui::RepaintHandle)s to work, let them wake the event loop with
 //! `ctx.set_waker(move || window.request_redraw())`.
 
-#![forbid(unsafe_code)]
+// Only the clipboard needs it, to share the connection of the window with Wayland.
+#![deny(unsafe_code)]
 
+mod clipboard;
 mod keys;
 
 use std::time::{Duration, Instant};
 
+pub use clipboard::SystemClipboard;
 use ur_gui::input::{Event, Key, Modifiers, MouseButton, WheelDelta};
 use ur_gui::math::{Vec2, vec2};
-use ur_gui::{Context, FrameOutput, MouseCursor, Repaint};
-use winit::dpi::PhysicalSize;
+use ur_gui::{Context, FrameOutput, MouseCursor, Repaint, TextInputArea};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
 use winit::event::{ElementState, Ime, KeyEvent, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ControlFlow;
 use winit::keyboard::{ModifiersState, PhysicalKey};
@@ -62,6 +66,8 @@ pub struct Platform {
     /// The mouse has left the window while a button was held.
     left_window: bool,
     cursor: MouseCursor,
+    /// Where the input method was told that text is typed.
+    text_input: Option<TextInputArea>,
     /// When the next frame is needed without anything happening.
     wake_at: Option<Instant>,
 }
@@ -80,6 +86,7 @@ impl Platform {
             modifiers: Modifiers::empty(),
             left_window: false,
             cursor: MouseCursor::Arrow,
+            text_input: None,
             wake_at: None,
         }
     }
@@ -106,13 +113,34 @@ impl Platform {
         ctx.set_display(self.size(), self.scale);
     }
 
-    /// Does what a frame asks for: sets the mouse cursor, and requests another frame if there
-    /// has to be one right away.
+    /// Does what a frame asks for: sets the mouse cursor, tells input methods where text is
+    /// typed, opens links, and requests another frame if there has to be one right away.
     pub fn end_frame(&mut self, output: &FrameOutput, window: &Window) {
         if output.cursor != self.cursor {
             self.cursor = output.cursor;
             window.set_cursor_visible(output.cursor != MouseCursor::Hidden);
             window.set_cursor(translate_cursor(output.cursor));
+        }
+        if output.text_input != self.text_input {
+            if output.text_input.is_some() != self.text_input.is_some() {
+                window.set_ime_allowed(output.text_input.is_some());
+            }
+            if let Some(TextInputArea { cursor }) = output.text_input {
+                let (pos, size) = (cursor.min, cursor.size());
+                window.set_ime_cursor_area(
+                    LogicalPosition::new(pos.x, pos.y),
+                    LogicalSize::new(size.x, size.y),
+                );
+            }
+            self.text_input = output.text_input;
+        }
+        if let Some(pos) = output.set_mouse_pos {
+            // Not all platforms allow it, Wayland for example. Then it stays where it is.
+            let _ = window.set_cursor_position(LogicalPosition::new(pos.x, pos.y));
+        }
+        if let Some(url) = &output.open_url {
+            // If there is no browser, nothing happens.
+            let _ = open::that_detached(url);
         }
         self.wake_at = wake_time(output.repaint, Instant::now());
         if output.repaint == Repaint::Now {

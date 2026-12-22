@@ -3,6 +3,7 @@
 //!
 //! Ported from `imgui.cpp`, "MAIN CODE" (`NewFrame`, `EndFrame`, `Render`) and "SETTINGS".
 
+mod clipboard;
 mod config;
 mod frame;
 mod output;
@@ -11,20 +12,29 @@ mod settings;
 
 use std::time::{Duration, Instant};
 
-pub use config::Config;
-pub use output::{FrameOutput, MouseCursor};
+pub(crate) use clipboard::AnyClipboard;
+pub use clipboard::Clipboard;
+pub use config::{Config, Messages};
+pub use output::{FrameOutput, MouseCursor, TextInputArea};
 pub(crate) use repaint::RepaintRequests;
 pub use repaint::{Repaint, RepaintHandle};
 pub(crate) use settings::{Settings, WindowSettings};
 pub use settings::{SettingsHandler, SettingsWriter};
 
 use crate::anim::Animations;
+use crate::debug::Capture;
+use crate::dragdrop::DragDrop;
 use crate::draw::{DrawList, DrawShared, RendererCapabilities, TextGamma};
+use crate::id::{Id, Storage};
 use crate::input::{Event, Input, Router};
 use crate::item::Items;
 use crate::math::{PixelGrid, Rect, Vec2, vec2};
+use crate::multiselect::MultiSelectState;
+use crate::nav::Nav;
+use crate::popup::Popups;
 use crate::style::Style;
 use crate::text::{Atlas, FontId, Fonts, TextStyle};
+use crate::widgets::{ColorEditState, Lines, NumberEdit, TabBarState, TextEdit};
 use crate::window::{WindowIdx, Windows};
 
 /// Everything a user interface consists of: its windows, fonts, style and input. Applications
@@ -81,6 +91,8 @@ impl Context {
             ui: Ui {
                 background: DrawList::new(&shared, 1.0),
                 foreground: DrawList::new(&shared, 1.0),
+                dim: DrawList::new(&shared, 1.0),
+                dim_ratio: 0.0,
                 shared,
                 style: Style::default(),
                 config: Config::default(),
@@ -92,12 +104,33 @@ impl Context {
                 items: Items::default(),
                 windows: Windows::default(),
                 animations: Animations::default(),
+                nav: Nav::default(),
+                popups: Popups::default(),
+                drag_drop: DragDrop::default(),
+                multi_select: MultiSelectState::default(),
+                text_edit: TextEdit::default(),
+                other_lines: Lines::default(),
+                number_edit: NumberEdit::default(),
+                color_edit: ColorEditState::default(),
+                tree_open: Storage::new(),
+                tab_bars: Storage::new(),
+                tab_bar_stack: Vec::new(),
+                menus_shown: Vec::new(),
+                clipboard: AnyClipboard::default(),
+                text_input_area: None,
+                open_url: None,
                 settings: Settings::default(),
                 repaint: RepaintRequests::default(),
                 cursor: MouseCursor::Arrow,
                 mouse_available: true,
                 scratch: String::new(),
+                capture: None,
                 shortened: String::new(),
+                number_text: String::new(),
+                input_text_buffer: String::new(),
+                shortcut_text: String::new(),
+                width_buffer: Vec::new(),
+                alpha_before_disabled: 1.0,
                 frame_count: 0,
                 time: 0.0,
                 delta_time: 0.0,
@@ -238,6 +271,11 @@ impl Context {
         self.ui.shared.atlas_mut()
     }
 
+    /// Sets what text is copied to and pasted from. Platform backends provide one.
+    pub fn set_clipboard(&mut self, clipboard: impl Clipboard + 'static) {
+        self.ui.clipboard = AnyClipboard(Box::new(clipboard));
+    }
+
     /// Requests frames from other threads.
     pub fn repaint_handle(&self) -> RepaintHandle {
         self.repaint_handle.clone()
@@ -284,6 +322,10 @@ pub struct Ui {
     pub(crate) background: DrawList,
     /// In front of all windows.
     pub(crate) foreground: DrawList,
+    /// Darkens what is behind a modal window.
+    pub(crate) dim: DrawList,
+    /// How far that has been faded in.
+    pub(crate) dim_ratio: f32,
     /// As changed by the scopes we are in, with everything on the pixel grid.
     pub(crate) style: Style,
     pub(crate) config: Config,
@@ -295,6 +337,26 @@ pub struct Ui {
     pub(crate) items: Items,
     pub(crate) windows: Windows,
     pub(crate) animations: Animations,
+    pub(crate) nav: Nav,
+    pub(crate) popups: Popups,
+    pub(crate) drag_drop: DragDrop,
+    pub(crate) multi_select: MultiSelectState,
+    pub(crate) text_edit: TextEdit,
+    /// Of a text with several lines that is not being edited.
+    pub(crate) other_lines: Lines,
+    pub(crate) number_edit: NumberEdit,
+    pub(crate) color_edit: ColorEditState,
+    /// Which tree nodes and headers are open, as far as anyone has changed that.
+    pub(crate) tree_open: Storage<bool>,
+    pub(crate) tab_bars: Storage<TabBarState>,
+    /// The ones that are being added to.
+    pub(crate) tab_bar_stack: Vec<Id>,
+    /// Menus that were shown in this frame, in case more is added to one of them.
+    pub(crate) menus_shown: Vec<Id>,
+    pub(crate) clipboard: AnyClipboard,
+    /// Where text is being typed.
+    pub(crate) text_input_area: Option<TextInputArea>,
+    pub(crate) open_url: Option<String>,
     pub(crate) settings: Settings,
     pub(crate) repaint: RepaintRequests,
     pub(crate) cursor: MouseCursor,
@@ -302,8 +364,19 @@ pub struct Ui {
     pub(crate) mouse_available: bool,
     /// For formatting text without allocating.
     pub(crate) scratch: String,
+    /// Set while the content is wanted as text.
+    pub(crate) capture: Option<Capture>,
     /// For text that ends with an ellipsis.
     pub(crate) shortened: String,
+    /// For rounding numbers.
+    pub(crate) number_text: String,
+    /// For text inputs whose text does not belong to the application.
+    pub(crate) input_text_buffer: String,
+    pub(crate) shortcut_text: String,
+    /// For widths that have to be shared.
+    pub(crate) width_buffer: Vec<f32>,
+    /// The opacity outside of [`disabled`](Self::disabled).
+    pub(crate) alpha_before_disabled: f32,
     pub(crate) frame_count: u64,
     /// In seconds.
     pub(crate) time: f64,

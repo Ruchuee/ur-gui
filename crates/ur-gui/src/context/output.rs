@@ -1,5 +1,6 @@
 use super::Repaint;
 use crate::draw::DrawData;
+use crate::math::{Rect, Vec2};
 use crate::texture::TextureRequest;
 
 /// The result of a frame: what to draw, and what the backends have to do.
@@ -17,6 +18,14 @@ pub struct FrameOutput {
     /// A widget is using the keyboard. An application with shortcuts of its own should ignore
     /// the keyboard then.
     pub wants_keyboard: bool,
+    /// Text is being typed, and this is where. Platform backends turn on input methods and
+    /// on-screen keyboards for it.
+    pub text_input: Option<TextInputArea>,
+    /// The mouse should be put here. Only with
+    /// [`Config::navigation_moves_mouse`](super::Config::navigation_moves_mouse).
+    pub set_mouse_pos: Option<Vec2>,
+    /// The user has clicked a link to this address, which should be opened.
+    pub open_url: Option<String>,
     /// When the next frame is needed.
     pub repaint: Repaint,
     /// The user has moved windows or changed other settings, and it is time to store what
@@ -33,10 +42,20 @@ impl Default for FrameOutput {
             cursor: MouseCursor::Arrow,
             wants_mouse: false,
             wants_keyboard: false,
+            text_input: None,
+            set_mouse_pos: None,
+            open_url: None,
             repaint: Repaint::Now,
             save_settings: false,
         }
     }
+}
+
+/// Where text is being typed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextInputArea {
+    /// The cursor, in logical pixels. The window of an input method goes next to it.
+    pub cursor: Rect,
 }
 
 /// The shape of the mouse cursor.

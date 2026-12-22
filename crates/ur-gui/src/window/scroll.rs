@@ -14,6 +14,14 @@ const GLIDE_TIME: f32 = 0.035;
 /// Lines of text that a notch of the mouse wheel scrolls.
 const LINES_PER_NOTCH: Vec2 = vec2(2.0, 5.0);
 
+/// Where to put what is scrolled to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScrollAlign {
+    /// Only move as far as necessary.
+    Edge,
+    Center,
+}
+
 /// A position to scroll to.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ScrollTarget {
@@ -110,7 +118,19 @@ impl WindowState {
         })
     }
 
-    pub(super) fn set_scroll(&mut self, axis: usize, pos: f32) {
+    /// How far it will be scrolled in the next frame.
+    pub(crate) fn next_scroll(&self) -> Vec2 {
+        let next = |axis: usize, now: f32, max: f32| match self.scroll_target[axis] {
+            Some(target) => self.resolve_scroll_target(axis, target).clamp(0.0, max),
+            None => now,
+        };
+        vec2(
+            next(0, self.scroll.x, self.scroll_max.x),
+            next(1, self.scroll.y, self.scroll_max.y),
+        )
+    }
+
+    pub(crate) fn set_scroll(&mut self, axis: usize, pos: f32) {
         self.scroll_target[axis] = Some(ScrollTarget {
             pos,
             ratio: 0.0,
@@ -199,10 +219,15 @@ impl Ui {
     ///
     /// Ported from `ScrollToRectEx`.
     pub fn scroll_to_rect(&mut self, rect: Rect) {
+        self.scroll_window_to_rect(self.current_window(), rect, ScrollAlign::Edge);
+    }
+
+    pub(crate) fn scroll_window_to_rect(&mut self, idx: WindowIdx, rect: Rect, align: ScrollAlign) {
         let spacing = self.style.item_spacing;
         let grid = self.grid;
         let mut rect = rect;
-        let mut next = Some(self.current_window());
+        let mut align = align;
+        let mut next = Some(idx);
         while let Some(idx) = next {
             let window = &mut self.windows[idx];
             let view = window.inner_rect.expand(Vec2::splat(grid.pixel()));
@@ -211,14 +236,20 @@ impl Ui {
             let fits = |size: f32, space: f32, view: f32| size + space * 2.0 <= view;
             if window.has_scrollbar[0] {
                 let start = view.min.x - before.x;
-                if rect.min.x < view.min.x || !fits(rect.width(), spacing.x, view.width()) {
+                let is_visible = rect.min.x >= view.min.x && rect.max.x <= view.max.x;
+                let is_wide = !fits(rect.width(), spacing.x, view.width());
+                if !is_visible && (rect.min.x < view.min.x || is_wide) {
                     after.x = rect.min.x - spacing.x - start;
                 } else if rect.max.x > view.max.x {
                     after.x = rect.max.x + spacing.x - start - view.width();
                 }
             }
             let start = view.min.y - before.y;
-            if rect.min.y < view.min.y || !fits(rect.height(), spacing.y, view.height()) {
+            let is_visible = rect.min.y >= view.min.y && rect.max.y <= view.max.y;
+            let is_high = !fits(rect.height(), spacing.y, view.height());
+            if align == ScrollAlign::Center && !is_high {
+                after.y = grid.round1(rect.center().y - start - view.height() * 0.5);
+            } else if !is_visible && (rect.min.y < view.min.y || is_high) {
                 after.y = rect.min.y - spacing.y - start;
             } else if rect.max.y > view.max.y {
                 after.y = rect.max.y + spacing.y - start - view.height();
@@ -231,6 +262,7 @@ impl Ui {
                 window.set_scroll(1, after.y);
             }
             rect = rect.translate(before - after);
+            align = ScrollAlign::Edge;
             next = window.parent.filter(|_| window.is_child);
         }
     }

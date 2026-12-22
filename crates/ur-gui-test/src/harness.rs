@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ur_gui::draw::TextGamma;
-use ur_gui::input::{Event, Key, KeyChord, MouseButton, WheelDelta};
+use ur_gui::input::{Event, Key, KeyChord, Modifiers, MouseButton, WheelDelta};
 use ur_gui::math::Vec2;
 use ur_gui::{Context, FrameOutput, Repaint, Ui};
 
@@ -135,6 +135,18 @@ impl Harness {
         self.press_key(key, true);
         self.press_key(key, false);
         self.ctx.push_event(Event::Modifiers(Default::default()));
+    }
+
+    /// Holds these modifiers from now on.
+    pub fn hold(&mut self, modifiers: Modifiers) {
+        self.ctx.push_event(Event::Modifiers(modifiers));
+    }
+
+    /// Types a text, one character after the other.
+    pub fn type_text(&mut self, text: &str) {
+        for c in text.chars() {
+            self.ctx.push_event(Event::Text(c.to_string()));
+        }
     }
 
     pub fn press_key(&mut self, key: Key, pressed: bool) {

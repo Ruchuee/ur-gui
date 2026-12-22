@@ -14,6 +14,8 @@ bitflags::bitflags! {
         /// Any window will do.
         const ANY_WINDOW = 1 << 2;
         const ROOT_AND_CHILD_WINDOWS = Self::ROOT_WINDOW.bits() | Self::CHILD_WINDOWS.bits();
+        /// Popups do not count as children of the window that they were opened from.
+        const NO_POPUP_HIERARCHY = 1 << 3;
     }
 }
 
@@ -48,6 +50,7 @@ impl Ui {
                 focused,
                 flags.contains(FocusedFlags::ROOT_WINDOW),
                 flags.contains(FocusedFlags::CHILD_WINDOWS),
+                !flags.contains(FocusedFlags::NO_POPUP_HIERARCHY),
             )
     }
 
@@ -59,7 +62,7 @@ impl Ui {
     }
 
     /// Whether the mouse is over a window. Of the flags, only those for windows,
-    /// `WHEN_BLOCKED_BY_ACTIVE_ITEM` and `STATIONARY` have a meaning.
+    /// `WHEN_BLOCKED_BY_POPUP`, `WHEN_BLOCKED_BY_ACTIVE_ITEM` and `STATIONARY` have a meaning.
     ///
     /// Ported from `IsWindowHovered`.
     pub fn window_hovered(&mut self, flags: HoveredFlags) -> bool {
@@ -71,8 +74,9 @@ impl Ui {
                 hovered,
                 flags.contains(HoveredFlags::ROOT_WINDOW),
                 flags.contains(HoveredFlags::CHILD_WINDOWS),
+                !flags.contains(HoveredFlags::NO_POPUP_HIERARCHY),
             );
-        if !is_meant {
+        if !is_meant || !self.is_content_hoverable(hovered, flags) {
             return false;
         }
         let items = &self.items;
@@ -92,13 +96,20 @@ impl Ui {
         true
     }
 
-    fn is_meant(&self, window: WindowIdx, from_root: bool, with_children: bool) -> bool {
+    fn is_meant(
+        &self,
+        window: WindowIdx,
+        from_root: bool,
+        with_children: bool,
+        with_popups: bool,
+    ) -> bool {
         let mut current = self.current_window();
         if from_root {
-            current = self.windows[current].root;
+            current = self.windows.root_with_popups(current, with_popups);
         }
         if with_children {
             self.windows.is_child_of(window, current)
+                || with_popups && self.windows.is_popup_of(window, current)
         } else {
             window == current
         }

@@ -83,8 +83,8 @@ let output: &FrameOutput = ctx.frame(|ui| build_ui(ui));
 
 - draw data, for each viewport once there are several,
 - texture create, update and destroy requests,
-- platform requests: the cursor shape and whether it is time to save the settings;
-  later also IME position, clipboard writes, and windows to create or move for
+- platform requests: the cursor shape, where text is being typed, a link to open, and
+  whether it is time to save the settings; later also windows to create or move for
   multi-viewport,
 - whether the UI wants mouse and keyboard input (so a host can route the rest
   to its own code),
@@ -153,6 +153,35 @@ between two physical ones at a scale of, say, 1.25.
 
 This replaces ImGui's mix of per-platform coordinate conventions,
 `FontScaleDpi` and `ConfigDpiScaleFonts`.
+
+## Windows of all kinds
+
+Popups, menus, tooltips and child windows are windows like any other, with a `Role` that
+says what is different about them. Three relations are kept apart, which are one or two in
+upstream:
+
+- the *parent*, together with which a window is drawn and brought to the front,
+- the *opener*, inside of whose content it was begun; a click there does not close it,
+- the *root*, the window at the top that it is a part of.
+
+Open popups form a stack. `Popups::depth` is how many of them are being added to, so the
+entry at that place is the one that `ui.popup` would show.
+
+## Keyboard navigation
+
+A key becomes a request at the start of a frame, such as "the next item to the right".
+While items are submitted, each one compares itself with the best answer so far, and the
+start of the next frame moves the focus there. That takes a frame longer than the mouse, but
+nothing has to remember where all the items are.
+
+Items that take part in a selection share a *focus scope*. It tells whether a move stayed
+within the list, which is what makes Shift with an arrow key select a range.
+
+## Clipboard
+
+The core asks a `Clipboard` that the application passes in with `Context::set_clipboard`,
+because pasting needs the answer at once. Without one, copying works within the
+application.
 
 ## Errors
 

@@ -103,6 +103,25 @@ pub struct KeyChord {
     pub key: Key,
 }
 
+/// As in a menu: `Ctrl+Shift+S`.
+impl std::fmt::Display for KeyChord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let is_mac = cfg!(target_os = "macos");
+        let names = [
+            (Modifiers::CTRL, "Ctrl"),
+            (Modifiers::ALT, if is_mac { "Option" } else { "Alt" }),
+            (Modifiers::SHIFT, "Shift"),
+            (Modifiers::SUPER, if is_mac { "Cmd" } else { "Super" }),
+        ];
+        for (modifier, name) in names {
+            if self.modifiers.contains(modifier) {
+                write!(f, "{name}+")?;
+            }
+        }
+        write!(f, "{}", self.key)
+    }
+}
+
 impl std::ops::Add<Key> for Modifiers {
     type Output = KeyChord;
 
@@ -153,6 +172,59 @@ pub enum Key {
     AppForward,
     /// The extra key next to the left shift key of keyboards that are not American.
     Oem102,
+}
+
+/// What is printed on the key.
+impl std::fmt::Display for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use Key::*;
+        let index = *self as usize;
+        if (Digit0 as usize..=Digit9 as usize).contains(&index) {
+            return write!(f, "{}", index - Digit0 as usize);
+        }
+        if (Keypad0 as usize..=Keypad9 as usize).contains(&index) {
+            return write!(f, "Num {}", index - Keypad0 as usize);
+        }
+        f.write_str(match self {
+            LeftArrow => "Left",
+            RightArrow => "Right",
+            UpArrow => "Up",
+            DownArrow => "Down",
+            PageUp => "Page Up",
+            PageDown => "Page Down",
+            LeftCtrl | RightCtrl => "Ctrl",
+            LeftShift | RightShift => "Shift",
+            LeftAlt | RightAlt => "Alt",
+            LeftSuper | RightSuper => "Super",
+            Apostrophe => "'",
+            Comma => ",",
+            Minus => "-",
+            Period => ".",
+            Slash => "/",
+            Semicolon => ";",
+            Equal => "=",
+            LeftBracket => "[",
+            Backslash => "\\",
+            RightBracket => "]",
+            GraveAccent => "`",
+            CapsLock => "Caps Lock",
+            ScrollLock => "Scroll Lock",
+            NumLock => "Num Lock",
+            PrintScreen => "Print Screen",
+            KeypadDecimal => "Num .",
+            KeypadDivide => "Num /",
+            KeypadMultiply => "Num *",
+            KeypadSubtract => "Num -",
+            KeypadAdd => "Num +",
+            KeypadEnter => "Num Enter",
+            KeypadEqual => "Num =",
+            AppBack => "Back",
+            AppForward => "Forward",
+            Oem102 => "<",
+            // Letters, function keys and the like are called what they are.
+            other => return write!(f, "{other:?}"),
+        })
+    }
 }
 
 impl Key {

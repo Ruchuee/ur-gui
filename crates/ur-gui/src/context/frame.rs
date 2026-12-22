@@ -32,6 +32,7 @@ impl Ui {
         let density = self.grid.density();
         self.background.reset(&self.shared, density);
         self.foreground.reset(&self.shared, density);
+        self.dim.reset(&self.shared, density);
         self.set_font(Default::default(), self.style.font_size_base);
 
         let had_events = self
@@ -42,6 +43,17 @@ impl Ui {
             self.repaint.now();
         }
         self.router.begin_frame(&mut self.input);
+        self.nav_note_mouse();
+        self.multi_select.begin_frame(self.frame_count);
+        self.drag_drop.begin_frame();
+        self.popups.begin_frame();
+        self.menus_shown.clear();
+        self.tab_bar_stack.clear();
+        self.text_input_area = None;
+        self.open_url = None;
+        self.alpha_before_disabled = self.style.alpha;
+        let frame = self.frame_count;
+        self.tab_bars.retain(|_, bar| !bar.is_forgotten(frame));
         self.animations.begin_frame(self.frame_count);
         self.items.begin_frame(
             self.frame_count,
@@ -53,8 +65,11 @@ impl Ui {
 
         self.windows
             .begin_frame(self.time - f64::from(self.config.memory_compact_delay));
+        self.cancel_drag_drop();
+        self.nav_update();
         self.update_hovered_window();
         self.update_moving_window_begin_frame();
+        self.update_dim_ratio();
         self.update_mouse_wheel();
 
         // When the focused window has been closed, the one below it gets the focus.
@@ -89,9 +104,13 @@ impl Ui {
                 self.focus_window(None);
             }
         }
+        self.nav_end_frame();
+        self.show_windowing_list();
+        self.end_drag_drop();
         self.end_window();
 
         self.update_moving_window_end_frame();
+        self.close_popups_by_right_click();
         self.windows.sort_by_parent();
         self.request_repaint_to_settle();
 
@@ -99,7 +118,10 @@ impl Ui {
             .draw_data
             .begin([0.0, 0.0], self.display_size, self.grid.density());
         output.draw_data.add_list(&mut self.background);
-        self.windows.draw(&mut output.draw_data);
+        let dim = self.draw_dim_background();
+        let front = self.nav_windows_in_front();
+        let dim = dim.map(|behind| (behind, &mut self.dim));
+        self.windows.draw(&mut output.draw_data, dim, front);
         output.draw_data.add_list(&mut self.foreground);
         output.texture_requests.clear();
         self.shared
@@ -107,8 +129,15 @@ impl Ui {
 
         output.cursor = self.cursor;
         output.wants_mouse = self.mouse_available
-            && (self.windows.hovered.is_some() || self.input.is_any_mouse_down());
-        output.wants_keyboard = self.items.active.is_some();
+            && (self.windows.hovered.is_some()
+                || self.input.is_any_mouse_down()
+                || self.is_any_popup_open());
+        output.wants_keyboard = self.items.active.is_some()
+            || self.nav_is_active()
+            || self.popups.top_modal(&self.windows).is_some();
+        output.text_input = self.text_input_area;
+        output.set_mouse_pos = self.nav.set_mouse_pos;
+        output.open_url = self.open_url.take();
         output.save_settings = self.update_settings();
         if self.input.has_queued_events() {
             self.repaint.now();
@@ -120,7 +149,10 @@ impl Ui {
     /// Asks for another frame if the next one will be different without anything happening. For
     /// example, a window only knows then how much was added to it in this one.
     fn request_repaint_to_settle(&mut self) {
-        if self.items.needs_another_frame() || self.windows.needs_another_frame(self.grid) {
+        if self.items.needs_another_frame()
+            || self.nav.needs_another_frame()
+            || self.windows.needs_another_frame(self.grid)
+        {
             self.repaint.now();
         }
     }

@@ -74,6 +74,7 @@ pub struct Input {
     queue: Vec<Event>,
 
     mouse_pos: Option<Vec2>,
+    last_mouse_pos: Vec2,
     previous_mouse_pos: Option<Vec2>,
     mouse_delta: Vec2,
     pub(super) stationary_time: f32,
@@ -86,6 +87,9 @@ pub struct Input {
     keys: [KeyState; Key::COUNT],
     modifiers: Modifiers,
     text: String,
+    /// What an input method is composing, and which part of that is selected.
+    composition: String,
+    composition_cursor: Option<(usize, usize)>,
     has_focus: bool,
 
     // Copied from the configuration.
@@ -99,6 +103,7 @@ impl Input {
         Self {
             queue: Vec::new(),
             mouse_pos: None,
+            last_mouse_pos: Vec2::ZERO,
             previous_mouse_pos: None,
             mouse_delta: Vec2::ZERO,
             stationary_time: 0.0,
@@ -108,6 +113,8 @@ impl Input {
             keys: [KeyState::default(); Key::COUNT],
             modifiers: Modifiers::empty(),
             text: String::new(),
+            composition: String::new(),
+            composition_cursor: None,
             has_focus: true,
             double_click_time: 0.0,
             double_click_distance: 0.0,
@@ -232,8 +239,13 @@ impl Input {
                     self.text.push_str(text);
                     typed = true;
                 }
-                // Handled along with text inputs, which do not exist yet.
-                Event::Compose { .. } => {}
+                Event::Compose { text, cursor } => {
+                    if typed {
+                        break;
+                    }
+                    self.composition.clone_from(text);
+                    self.composition_cursor = *cursor;
+                }
                 Event::Focus(focus) => {
                     self.has_focus = *focus;
                     focus_lost = !focus;
@@ -259,6 +271,7 @@ impl Input {
         }
         self.modifiers = Modifiers::empty();
         self.text.clear();
+        self.composition.clear();
         self.wheel = Vec2::ZERO;
         self.smooth_wheel = Vec2::ZERO;
     }
@@ -267,6 +280,7 @@ impl Input {
     fn update_mouse(&mut self, time: f64, delta_time: f32, grid: PixelGrid) {
         // Nothing that follows the mouse should leave the pixel grid.
         self.mouse_pos = self.mouse_pos.map(|pos| grid.floor(pos));
+        self.last_mouse_pos = self.mouse_pos.unwrap_or(self.last_mouse_pos);
         // Appearing somewhere is not a movement.
         self.mouse_delta = match (self.mouse_pos, self.previous_mouse_pos) {
             (Some(pos), Some(previous)) => pos - previous,
@@ -424,6 +438,52 @@ impl Input {
     /// Whether the window has the keyboard focus.
     pub fn has_focus(&self) -> bool {
         self.has_focus
+    }
+
+    /// What an input method is composing. It is not part of any text yet.
+    pub fn composition(&self) -> &str {
+        &self.composition
+    }
+
+    /// The selected bytes of the [`composition`](Self::composition), or where its cursor is if the
+    /// range is empty.
+    pub fn composition_cursor(&self) -> Option<(usize, usize)> {
+        self.composition_cursor
+    }
+
+    /// Where the mouse is, or was before it left.
+    pub(crate) fn last_mouse_pos(&self) -> Vec2 {
+        self.last_mouse_pos
+    }
+
+    /// Whether any key was pressed in this frame.
+    pub(crate) fn is_any_key_pressed(&self) -> bool {
+        self.keys.iter().any(|key| key.pressed)
+    }
+
+    pub(crate) fn clear_button_owner(&mut self, button: MouseButton) {
+        self.buttons[button as usize].owner = Ownership::default();
+    }
+
+    /// Whether the mouse has been moved this far since the button was pressed.
+    pub(crate) fn was_dragged_past(&self, button: MouseButton, distance: f32) -> bool {
+        self.is_mouse_down(button)
+            && self.buttons[button as usize].drag_distance_sq >= distance * distance
+    }
+
+    /// Takes what was typed, so that nothing else reacts to it.
+    pub(crate) fn take_text(&mut self) -> String {
+        std::mem::take(&mut self.text)
+    }
+
+    /// Keeps the memory for the next time.
+    pub(crate) fn give_back_text(&mut self, text: String) {
+        self.text = text;
+        self.text.clear();
+    }
+
+    pub(crate) fn set_key_owner(&mut self, key: Key, id: Id) {
+        self.keys[key as usize].owner.set(id);
     }
 
     pub(crate) fn mouse_is_in(&self, rect: Rect, padding: Vec2) -> bool {
