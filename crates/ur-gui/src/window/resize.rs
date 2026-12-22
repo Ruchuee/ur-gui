@@ -3,6 +3,7 @@
 use super::{ChildFlags, WindowFlags, WindowIdx, WindowRequest};
 use crate::Ui;
 use crate::context::MouseCursor;
+use crate::draw::inner_rounding;
 use crate::input::MouseButton;
 use crate::math::{Color, Dir, Rect, Vec2, vec2};
 use crate::style::Col;
@@ -380,8 +381,8 @@ impl Ui {
     ) {
         use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
         let window = &mut self.windows[idx];
-        let radius = window.rounding;
         // The middle of the stroke, which stays inside.
+        let radius = inner_rounding(window.rounding, thickness * 0.5);
         let rect = window.rect().expand(Vec2::splat(-thickness * 0.5));
         let inner = rect.expand(Vec2::splat(-radius));
         // In the direction of the outline, which is clockwise.

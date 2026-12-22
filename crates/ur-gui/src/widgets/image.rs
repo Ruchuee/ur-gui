@@ -1,4 +1,5 @@
 use crate::Ui;
+use crate::draw::inner_rounding;
 use crate::math::{Color, Rect, Vec2, vec2};
 use crate::style::Col;
 use crate::texture::TextureId;
@@ -68,7 +69,9 @@ impl Image {
         if !ui.item_add(rect, None) {
             return;
         }
-        self.draw(ui, rect.expand(Vec2::splat(-border)), rounding);
+        // Not below the border, as that would scale the picture.
+        let inner = rect.expand(Vec2::splat(-border));
+        self.draw(ui, inner, inner_rounding(rounding, border));
         if border > 0.0 {
             let color = ui.color(Col::Border);
             ui.draw_list()

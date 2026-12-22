@@ -57,6 +57,7 @@ pub(crate) use data::ListOwner;
 pub use data::{DrawBuffers, DrawData, RendererCapabilities, ScissorRect, Subpixels, TextGamma};
 pub use gradient::{Fill, Gradient, GradientStops};
 pub use helpers::ArrowShape;
+pub(crate) use helpers::{below_border, inner_rounding};
 pub use list::{DrawCallback, DrawCmd, DrawList, Vertex};
 pub use painter::{Channels, Painter};
 pub use path::Path;

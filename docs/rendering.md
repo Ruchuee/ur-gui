@@ -67,6 +67,10 @@ Differences from upstream:
   smooths or strokes the others on the wrong side.
 - **Fully rounded rectangles are round.** Upstream keeps a pixel of straight
   edge.
+- **What is inside of a border follows it around the corners.** Resize grips,
+  progress bars and scrollbar tracks end below the middle of the border, which
+  is drawn over them. Upstream gives them the outer radius, which leaves a gap
+  in the corners.
 - **Points in the same place are merged,** lines that turn back on themselves
   keep their width, and lines may have any number of points.
 - **`ImDrawFlags_StrokeLegacy` is gone,** and with it the half-pixel offsets of

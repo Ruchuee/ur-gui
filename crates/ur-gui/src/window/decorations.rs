@@ -6,7 +6,7 @@
 use super::resize::{CORNERS, Grips};
 use super::{Role, WindowFlags, WindowIdx, WindowRequest};
 use crate::Ui;
-use crate::draw::{Corners, Painter, ShapeKind};
+use crate::draw::{Corners, Painter, ShapeKind, below_border};
 use crate::input::{Modifiers, MouseButton};
 use crate::item::ItemFlags;
 use crate::math::{Color, Dir, Rect, Vec2, vec2};
@@ -206,7 +206,8 @@ impl Ui {
             };
             let rect = self.windows[idx].rect();
             let pos = rect.min + rect.size() * corner.at;
-            let ends = [vec2(size, border), vec2(border, size)];
+            let (inset, radius) = below_border(rounding, border);
+            let ends = [vec2(size, inset), vec2(inset, size)];
             // Clockwise around the window.
             let ends = if corner.at.x == 1.0 {
                 ends
@@ -221,8 +222,8 @@ impl Ui {
                     path.line_to(pos + corner.inward * end);
                 }
                 path.arc_to_fast(
-                    pos + corner.inward * (rounding + border),
-                    rounding,
+                    pos + corner.inward * (radius + inset),
+                    radius,
                     corner.arc.0,
                     corner.arc.1,
                 );
@@ -396,7 +397,26 @@ impl Ui {
         let colors = colors.map(|col| self.color(col));
         let color = self.level_color(id, level, colors).multiply_alpha(alpha);
         let corners = Corners::shared_with(rect, outer, border);
-        let rounding = self.windows[idx].rounding;
+        let (inset, rounding) = below_border(self.windows[idx].rounding, border);
+        let below = border - inset;
+        let below_at = |corner| if corners.contains(corner) { below } else { 0.0 };
+        let background_rect = if axis == 0 {
+            Rect::new(
+                [rect.min.x - below_at(Corners::BOTTOM_LEFT), rect.min.y],
+                [
+                    rect.max.x + below_at(Corners::BOTTOM_RIGHT),
+                    rect.max.y + below,
+                ],
+            )
+        } else {
+            Rect::new(
+                [rect.min.x, rect.min.y - below_at(Corners::TOP_RIGHT)],
+                [
+                    rect.max.x + below,
+                    rect.max.y + below_at(Corners::BOTTOM_RIGHT),
+                ],
+            )
+        };
         let start = self.grid.round1(grab_start(scroll) * length);
         let grab_rect = if axis == 0 {
             Rect::from_min_size([track.min.x + start, track.min.y], [grab, track.height()])
@@ -405,7 +425,7 @@ impl Ui {
         };
         let grab_rounding = self.style.scrollbar_rounding;
         let mut p = self.painter_of(list);
-        p.rect(rect)
+        p.rect(background_rect)
             .rounding(rounding)
             .corners(corners)
             .fill(background);

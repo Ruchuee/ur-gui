@@ -3,7 +3,7 @@
 
 use crate::Ui;
 use crate::debug::{Entry, shown_flags, shown_id, shown_rect};
-use crate::draw::Corners;
+use crate::draw::{Corners, inner_rounding};
 use crate::id::{Id, visible_label};
 use crate::input::MouseButton;
 use crate::item::{HoveredFlags, ItemFlags, ItemStatus};
@@ -1391,7 +1391,9 @@ impl Ui {
             .fill(color);
         if border > 0.0 {
             let color = self.color(Col::Border);
+            // The middle of the stroke, which stays inside.
             let line = shape.expand([-border * 0.5, -border * 0.5]);
+            let rounding = inner_rounding(rounding, border * 0.5);
             let mut p = self.draw_list();
             let mut path = p.path();
             path.line_to([line.min.x, bottom]);

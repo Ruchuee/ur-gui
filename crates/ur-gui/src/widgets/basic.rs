@@ -3,6 +3,7 @@ use std::ops::{BitAnd, BitOr, Not};
 
 use crate::Ui;
 use crate::anim::mix;
+use crate::draw::below_border;
 use crate::id::{Id, visible_label};
 use crate::item::ItemFlags;
 use crate::math::{Color, Rect, Vec2, vec2};
@@ -456,10 +457,20 @@ impl<'a> ProgressBar<'a> {
         };
         let rounding = ui.style.frame_rounding;
         let (background, color) = (ui.color(Col::FrameBg), ui.color(Col::PlotHistogram));
-        ui.draw_frame(rect, background, rounding);
-        let inner = rect.expand(Vec2::splat(-ui.style.frame_border_size));
+        let border = ui.style.frame_border_size;
+        let inner = rect.expand(Vec2::splat(-border));
         let [from, to] = [from, to].map(|t| ui.grid.round1(inner.min.x + inner.width() * t));
-        ui.draw_list().rect_part(inner, [from, to], rounding, color);
+        let (inset, bar_rounding) = below_border(rounding, border);
+        let bar = rect.expand(Vec2::splat(-inset));
+        // At the ends, it goes below the border as well.
+        let start = if from <= inner.min.x { bar.min.x } else { from };
+        let end = if to >= inner.max.x { bar.max.x } else { to };
+        let mut p = ui.draw_list();
+        p.rect(rect).rounding(rounding).fill(background);
+        if from < to {
+            p.rect_part(bar, [start, end], bar_rounding, color);
+        }
+        ui.draw_frame_border(rect, rounding);
 
         let mut buffer = std::mem::take(&mut ui.scratch);
         buffer.clear();

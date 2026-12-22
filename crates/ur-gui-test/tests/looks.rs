@@ -7,7 +7,7 @@ use ur_gui::input::MouseButton;
 use ur_gui::math::{Color, Rect};
 use ur_gui::style::{Col, Style};
 use ur_gui::text::Antialiasing;
-use ur_gui::{Easing, Monitor, Repaint, Transition, Ui, ViewportId};
+use ur_gui::{Easing, Monitor, ProgressBar, Repaint, Transition, Ui, ViewportId, WindowFlags};
 use ur_gui_test::{Harness, Image};
 
 const BLACK: [u8; 4] = [0, 0, 0, 255];
@@ -378,4 +378,70 @@ fn windows_outside_go_by_the_monitor_they_are_on() {
     assert_ne!(outside.id, ViewportId::MAIN);
     assert_eq!(outside.draw_data.subpixels, Subpixels::Bgr);
     assert!(!has_color(&ui.image(BLACK)));
+}
+
+/// What is inside of a border follows it around the corners. The background is red, the border
+/// green and what is inside blue, so red in a corner is a gap between the two.
+#[test]
+fn nothing_shows_between_a_border_and_what_it_surrounds() {
+    let red = Color::rgb(1.0, 0.0, 0.0);
+    let (green, blue) = (Color::rgb(0.0, 1.0, 0.0), Color::rgb(0.0, 0.0, 1.0));
+    let rounding = 10.0;
+    for (scale, border) in [(1.0, 1.0), (1.0, 2.0), (1.5, 1.0), (2.0, 1.0), (3.0, 3.0)] {
+        let mut ui = Harness::new([420.0, 140.0], scale);
+        let style = ui.ctx.style_mut();
+        (style.window_rounding, style.window_border_size) = (rounding, border);
+        (style.frame_rounding, style.frame_border_size) = (rounding, border);
+        style.colors[Col::Border] = green;
+        for col in [Col::WindowBg, Col::FrameBg] {
+            style.colors[col] = red;
+        }
+        for col in [Col::ResizeGrip, Col::ScrollbarBg, Col::PlotHistogram] {
+            style.colors[col] = blue;
+        }
+        let bar = Cell::new(Rect::default());
+        ui.settle(|ui| {
+            ui.window("grip")
+                .pos([10.0, 10.0])
+                .size([120.0, 120.0])
+                .show(|_| {});
+            ui.window("bar")
+                .pos([280.0, 10.0])
+                .size([130.0, 120.0])
+                .flags(WindowFlags::NO_BACKGROUND)
+                .show(|ui| {
+                    let size = [90.0, 40.0];
+                    bar.set(Rect::from_min_size(ui.cursor_pos(), size));
+                    ProgressBar::new(1.0).size(size).show(ui);
+                });
+            ui.window("scrollbar")
+                .pos([150.0, 10.0])
+                .size([120.0, 120.0])
+                .flags(WindowFlags::NO_RESIZE)
+                .show(|ui| ui.dummy([10.0, 500.0]));
+        });
+        let image = ui.image(BLACK);
+        let [min, max] = [bar.get().min, bar.get().max];
+        let corners = [
+            ("grip", [130.0, 130.0], [-1.0, -1.0]),
+            ("scrollbar", [270.0, 130.0], [-1.0, -1.0]),
+            ("start of the bar", [min.x, min.y], [1.0, 1.0]),
+            ("end of the bar", [max.x, max.y], [-1.0, -1.0]),
+        ];
+        for (name, [x, y], [right, down]) in corners {
+            // Diagonally into the corner, where the gap would be the widest.
+            let steps = (rounding * 0.8 * scale) as u32;
+            let pixels: Vec<_> = (0..steps)
+                .map(|i| {
+                    let along = i as f32 + 0.5;
+                    let at = [x * scale + right * along, y * scale + down * along];
+                    image.get(at[0] as u32, at[1] as u32)
+                })
+                .collect();
+            // From the middle of the border on. Outside of it, there is its own smooth edge.
+            let start = (0..pixels.len()).max_by_key(|&i| pixels[i][1]).unwrap();
+            let gap = pixels[start..].iter().map(|pixel| pixel[0]).max().unwrap();
+            assert!(gap <= 20, "{name}: {gap} at {scale} with {border}");
+        }
+    }
 }

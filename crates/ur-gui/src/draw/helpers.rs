@@ -206,6 +206,27 @@ impl Painter<'_> {
     }
 }
 
+/// The radius for the corners of a shape that is this far inside of a rounded one, so that the
+/// distance between them is the same all around. With the outer radius, the corners in between
+/// would be thicker than the sides.
+pub(crate) fn inner_rounding(rounding: f32, inset: f32) -> f32 {
+    (rounding - inset).max(0.0)
+}
+
+/// How far inside of a rounded shape something ends that fills it up to its border, and the radius
+/// of its corners. The border has to be drawn after it.
+///
+/// It goes on below the border up to the middle of that. If both only touched, the smooth edges
+/// of the two would let the background shine through in the corners. Straight edges have no such
+/// gap, so without round corners, it does not go below a border that may be translucent.
+pub(crate) fn below_border(rounding: f32, border: f32) -> (f32, f32) {
+    if rounding > 0.0 {
+        (border * 0.5, inner_rounding(rounding, border * 0.5))
+    } else {
+        (border, 0.0)
+    }
+}
+
 impl Corners {
     /// The corners of `rect` that are also corners of `outer`, give or take `tolerance`.
     ///
