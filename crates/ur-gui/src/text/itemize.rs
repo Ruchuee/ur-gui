@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use harfrust::{Script, unicode};
 use unicode_bidi::ParagraphBidiInfo;
+use unicode_properties::{EmojiStatus, UnicodeEmoji};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::face::Face;
@@ -45,6 +46,8 @@ pub(super) struct Stack {
     own: Table<Option<u32>>,
     /// Characters that the font does not have, and which candidate does, if any.
     others: FastMap<(char, Cjk), Option<u32>>,
+    /// By the first character of an emoji, which candidate has it in color, if any.
+    emoji: FastMap<char, Option<u32>>,
     /// The last fallback for each script. It probably has the other characters too.
     last_of_script: FastMap<(u32, Cjk), u32>,
 }
@@ -102,6 +105,38 @@ fn affects_direction(c: char) -> bool {
             | '\u{10800}'..='\u{10fff}'
             | '\u{1e800}'..='\u{1efff}'
     )
+}
+
+/// Whether a cluster should be shown as an emoji in color, if there is one. Some characters are both
+/// a symbol and an emoji, and another one after them can tell which of them is meant.
+fn is_emoji(cluster: &str) -> bool {
+    const AS_TEXT: char = '\u{fe0e}';
+    const AS_EMOJI: char = '\u{fe0f}';
+    // Before this, there are none that are emoji by themselves.
+    const FIRST: char = '\u{231a}';
+    let mut chars = cluster.chars();
+    let Some(base) = chars.next() else {
+        return false;
+    };
+    let mut is_marked = false;
+    for c in chars {
+        match c {
+            AS_TEXT => return false,
+            AS_EMOJI => is_marked = true,
+            _ => {}
+        }
+    }
+    if is_marked {
+        return base.is_emoji_char();
+    }
+    base >= FIRST
+        && matches!(
+            base.emoji_status(),
+            EmojiStatus::EmojiPresentation
+                | EmojiStatus::EmojiPresentationAndModifierBase
+                | EmojiStatus::EmojiPresentationAndEmojiComponent
+                | EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent
+        )
 }
 
 /// `None` for what is used with several scripts.
@@ -225,30 +260,67 @@ impl Fonts {
             };
             let faces = &mut self.faces;
             let mut face = None;
+            // This is about text, for which color is better than nothing, but not wanted.
+            let mut in_color = None;
             let accept = |found| {
-                face = Face::new(found, &[])
-                    .filter(|face| face.has(c))
-                    .map(|face| intern(faces, face));
-                face.is_some()
+                let Some(found) = Face::new(found, &[]).filter(|face| face.has(c)) else {
+                    return false;
+                };
+                if found.is_only_in_color(c) {
+                    in_color.get_or_insert(found);
+                    return false;
+                }
+                face = Some(intern(faces, found));
+                true
             };
             self.library
                 .find_fallback(c, script, language.as_deref(), attributes, accept);
-            found = face.map(|face| {
-                let candidates = &mut self.slots[font.0 as usize].stacks[stack].candidates;
-                let known = candidates
-                    .iter()
-                    .position(|c| c.face == face && c.entry.is_none());
-                known.unwrap_or_else(|| {
-                    candidates.push(Candidate { face, entry: None });
-                    candidates.len() - 1
-                }) as u32
-            });
+            let face = face.or_else(|| in_color.map(|face| intern(&mut self.faces, face)));
+            found = face.map(|face| self.add_fallback(font, stack, face));
         }
         let stack = &mut self.slots[font.0 as usize].stacks[stack];
         stack.others.insert((c, cjk), found);
         if let Some(found) = found {
             stack.last_of_script.insert(key, found);
         }
+        found
+    }
+
+    fn add_fallback(&mut self, font: FontId, stack: usize, face: u32) -> u32 {
+        let candidates = &mut self.slots[font.0 as usize].stacks[stack].candidates;
+        let mut known = candidates.iter();
+        let known = known.position(|c| c.face == face && c.entry.is_none());
+        known.unwrap_or_else(|| {
+            candidates.push(Candidate { face, entry: None });
+            candidates.len() - 1
+        }) as u32
+    }
+
+    /// The candidate that has an emoji in color.
+    fn find_emoji(&mut self, font: FontId, stack: usize, emoji: char) -> Option<u32> {
+        let slot = &self.slots[font.0 as usize];
+        if let Some(&found) = slot.stacks[stack].emoji.get(&emoji) {
+            return found;
+        }
+        let candidates = &slot.stacks[stack].candidates;
+        let own = candidates.iter().position(|candidate| {
+            let entry = candidate.entry.map(|entry| &slot.font.entries[entry]);
+            entry.is_none_or(|entry| entry.has(emoji))
+                && self.faces[candidate.face as usize].has_in_color(emoji)
+        });
+        let found = own.map(|index| index as u32).or_else(|| {
+            let faces = &mut self.faces;
+            let mut face = None;
+            self.library.find_emoji(|found| {
+                face = Face::new(found, &[])
+                    .filter(|face| face.has_in_color(emoji))
+                    .map(|face| intern(faces, face));
+                face.is_some()
+            });
+            face.map(|face| self.add_fallback(font, stack, face))
+        });
+        let stack = &mut self.slots[font.0 as usize].stacks[stack];
+        stack.emoji.insert(emoji, found);
         found
     }
 
@@ -264,6 +336,11 @@ impl Fonts {
     ) -> Option<u32> {
         let mut chars = cluster.chars().filter(|&c| !is_ignorable(c));
         let base = chars.next()?;
+        if is_emoji(cluster)
+            && let Some(found) = self.find_emoji(font, stack, base)
+        {
+            return Some(found);
+        }
         let first = self.find_candidate(font, stack, base, script, cjk)?;
         if chars.clone().next().is_none() {
             return Some(first);
@@ -313,6 +390,7 @@ impl Fonts {
         };
 
         let mut script = None;
+        let mut is_after_emoji = false;
         let mut add = |fonts: &mut Self, start: usize, cluster: &str| {
             let first = cluster.as_bytes()[0];
             let end = start + cluster.len();
@@ -333,12 +411,12 @@ impl Fonts {
             script = own_script.or(script);
             let last = items.last_mut().filter(|item| !item.is_tab);
             let current = last.as_ref().map(|item| item.candidate);
-            let is_space = first == b' ';
+            // A space does not need to interrupt a run, if there is one in its font. In fonts for
+            // emoji, it can be as wide as those.
+            let stays = first == b' ' && !is_after_emoji;
+            is_after_emoji = cluster.len() > 1 && is_emoji(cluster);
             let candidate = match current {
-                // A space does not need to interrupt a run, if there is one in its font.
-                Some(current) if is_space && fonts.may_use(font, stack, current, ' ') => {
-                    Some(current)
-                }
+                Some(current) if stays && fonts.may_use(font, stack, current, ' ') => Some(current),
                 _ if cluster.len() == 1 => {
                     fonts.find_candidate(font, stack, first.into(), script, cjk)
                 }
@@ -475,6 +553,35 @@ mod tests {
             '\u{1e900}',
         ] {
             assert!(affects_direction(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn emoji_are_told_from_symbols() {
+        for text in [
+            "😀",
+            "👍🏽",
+            "👩\u{200d}🚀",
+            "🇩🇪",
+            "❤\u{fe0f}",
+            "1\u{fe0f}\u{20e3}",
+            "⌚",
+        ] {
+            assert!(is_emoji(text), "{text}");
+        }
+        for text in [
+            "",
+            "a",
+            "1",
+            "é",
+            "日",
+            "❤",
+            "😀\u{fe0e}",
+            "a\u{fe0f}",
+            "✓",
+            "©",
+        ] {
+            assert!(!is_emoji(text), "{text}");
         }
     }
 

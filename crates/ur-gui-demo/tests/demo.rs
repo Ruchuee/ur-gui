@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use ur_gui::draw::Subpixels;
 use ur_gui::input::{Key, Modifiers, MouseButton};
 use ur_gui::math::{Rect, vec2};
 use ur_gui::{Monitor, Repaint};
@@ -127,6 +128,8 @@ fn use_at_random_in(
     let settings = ui.ctx.save_settings();
     let mut other = harness();
     other.ctx.load_settings(&settings);
+    // How far a window can go depends on the height of its title bar.
+    *other.ctx.style_mut() = ui.ctx.style().clone();
     let mut demo = Demo::new();
     other.settle(|ui| demo.show(ui));
     assert_eq!(other.ctx.save_settings(), settings);
@@ -143,6 +146,7 @@ fn use_outside_at_random(seed: u64, open: impl Fn(&mut Demo)) {
                 rect,
                 work_rect: rect,
                 scale,
+                subpixels: Subpixels::Unknown,
             }
         };
         ui.ctx

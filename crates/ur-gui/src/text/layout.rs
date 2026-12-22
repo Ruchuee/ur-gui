@@ -10,6 +10,7 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::font::TextStyle;
+use super::raster::Smoothing;
 use super::{Atlas, FontId, Fonts};
 use crate::math::{F26Dot6, Rect, Vec2, vec2};
 use crate::texture::TextureId;
@@ -80,9 +81,10 @@ pub(crate) struct Line {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GlyphQuad {
     pub rect: Rect,
-    /// Negative, which tells the shader that this is text.
+    /// Negative, which tells the shader that this is text, unless it has colors of its own.
     pub uv: Rect,
     pub texture: TextureId,
+    pub is_color: bool,
 }
 
 /// The distances between lines, in whole physical pixels.
@@ -111,8 +113,9 @@ pub(crate) struct Paragraph {
     /// In logical pixels. Only known if it is one line that has been measured.
     pub(super) size: Option<Vec2>,
     pub quads: Vec<GlyphQuad>,
-    /// The position within a pixel that `quads` are for, and the state of the atlas.
-    quads_for: Option<(F26Dot6, u64)>,
+    /// The position within a pixel that `quads` are for, how they are smoothed, and the state of
+    /// the atlas.
+    quads_for: Option<(F26Dot6, Smoothing, u64)>,
     /// What `quads` are from.
     strikes: Vec<usize>,
 }
@@ -413,10 +416,12 @@ impl Fonts {
         request: &TextRequest<'_>,
         text: &str,
         x: F26Dot6,
+        smoothing: Smoothing,
         atlas: &mut Atlas,
     ) -> &Paragraph {
+        self.last_smoothing = smoothing;
         let index = self.find_paragraph(request, text);
-        let wanted = (x, self.epoch);
+        let wanted = (x, smoothing, self.epoch);
         if self.cache[index].quads_for == Some(wanted) {
             // Keeps them in the atlas.
             for &strike in &self.cache[index].strikes {
@@ -424,7 +429,7 @@ impl Fonts {
             }
         } else {
             let mut paragraph = std::mem::take(&mut self.cache[index]);
-            self.place(request.font, &mut paragraph, x, atlas);
+            self.place(request.font, &mut paragraph, x, smoothing, atlas);
             paragraph.quads_for = Some(wanted);
             self.cache[index] = paragraph;
         }
@@ -432,7 +437,14 @@ impl Fonts {
     }
 
     /// Finds the images for all glyphs, and where they go.
-    fn place(&mut self, font: FontId, paragraph: &mut Paragraph, x: F26Dot6, atlas: &mut Atlas) {
+    fn place(
+        &mut self,
+        font: FontId,
+        paragraph: &mut Paragraph,
+        x: F26Dot6,
+        smoothing: Smoothing,
+        atlas: &mut Atlas,
+    ) {
         let Paragraph {
             glyphs,
             runs,
@@ -484,7 +496,7 @@ impl Fonts {
             let mut bounds: Option<Rect> = None;
             for part in &parts {
                 let run = &runs[part.run];
-                let strike = self.strike(font, run.face, run.size);
+                let strike = self.strike(font, run.face, run.size, smoothing);
                 if !strikes.contains(&strike) {
                     strikes.push(strike);
                 }
@@ -508,13 +520,19 @@ impl Fonts {
                     let uv = image.place.uv();
                     let rect = Rect::from_min_size([image.left, y], uv.size() * image.stretch);
                     bounds = Some(bounds.map_or(rect, |bounds| bounds.union(rect)));
-                    quads.push(GlyphQuad {
-                        rect,
-                        uv: Rect {
+                    let uv = if image.is_color {
+                        uv
+                    } else {
+                        Rect {
                             min: -uv.min,
                             max: -uv.max,
-                        },
+                        }
+                    };
+                    quads.push(GlyphQuad {
+                        rect,
+                        uv,
                         texture: image.place.texture,
+                        is_color: image.is_color,
                     });
                 }
             }

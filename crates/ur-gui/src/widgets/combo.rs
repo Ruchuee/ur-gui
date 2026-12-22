@@ -184,28 +184,27 @@ impl Combo<'_, '_> {
         let split = (rect.max.x - arrow).max(rect.min.x);
         ui.draw_nav_cursor(rect, id);
         if self.show_preview {
-            let color = ui.color(if button.hovered {
-                Col::FrameBgHovered
+            let colors = [Col::FrameBg, Col::FrameBgHovered, Col::FrameBgHovered];
+            let colors = colors.map(|col| ui.color(col));
+            let color = ui.level_color(id, button.hovered.into(), colors);
+            // The arrow may have no background of its own.
+            let is_split = self.arrow_button && !ui.style.colors[Col::ComboArrowBg].is_invisible();
+            let (corners, right) = if is_split {
+                (Corners::LEFT, split)
             } else {
-                Col::FrameBg
-            });
-            let corners = if self.arrow_button {
-                Corners::LEFT
-            } else {
-                Corners::ALL
+                (Corners::ALL, rect.max.x)
             };
             ui.draw_list()
-                .rect(Rect::new(rect.min, [split, rect.max.y]))
+                .rect(Rect::new(rect.min, [right, rect.max.y]))
                 .rounding(rounding)
                 .corners(corners)
                 .fill(color);
         }
         if self.arrow_button {
-            let color = ui.color(if is_open || button.hovered {
-                Col::ButtonHovered
-            } else {
-                Col::Button
-            });
+            let colors = [Col::ComboArrowBg, Col::ButtonHovered, Col::ButtonHovered];
+            let colors = colors.map(|col| ui.color(col));
+            let is_used = is_open || button.hovered;
+            let color = ui.level_color(id.child("##Arrow"), is_used.into(), colors);
             let corners = if width <= arrow {
                 Corners::ALL
             } else {

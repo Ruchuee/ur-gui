@@ -43,7 +43,7 @@ pub struct Scene {
 impl Scene {
     pub fn new(fonts: &mut Fonts) -> Self {
         Self {
-            style: Style::dark(),
+            style: Style::imgui_dark(),
             page: Page::Shapes,
             text_page: TextPage::new(fonts),
             font_size: 14.0,
@@ -117,9 +117,9 @@ impl Scene {
                 Key::Minus | Key::KeypadSubtract => {
                     self.zoom = (self.zoom - ZOOM_STEP).max(0.5);
                 }
-                Key::Digit1 => self.style = Style::dark(),
-                Key::Digit2 => self.style = Style::light(),
-                Key::Digit3 => self.style = Style::classic(),
+                Key::Digit1 => self.style = Style::imgui_dark(),
+                Key::Digit2 => self.style = Style::imgui_light(),
+                Key::Digit3 => self.style = Style::imgui_classic(),
                 _ => {}
             },
             Event::Focus(false) => self.drawing = false,

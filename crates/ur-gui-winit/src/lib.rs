@@ -62,12 +62,13 @@
 //! are, so everything stays in the application's window there.
 
 // The clipboard needs it, to share the connection of the window with Wayland, and so do questions
-// that only Windows can answer.
+// about the system.
 #![deny(unsafe_code)]
 
 mod clipboard;
 mod desktop;
 mod keys;
+mod subpixels;
 mod system;
 mod viewports;
 
@@ -75,6 +76,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub use clipboard::SystemClipboard;
+use subpixels::ScreenPixels;
 use ur_gui::input::{Event, Key, Modifiers, MouseButton, WheelDelta};
 use ur_gui::math::{Vec2, vec2};
 use ur_gui::{
@@ -110,6 +112,8 @@ pub struct Platform {
     text_input: Option<TextInputArea>,
     /// When the next frame is needed without anything happening.
     wake_at: Option<Instant>,
+    /// Known from the first frame on.
+    pixels: Option<ScreenPixels>,
     /// If there can be any.
     viewports: Option<Viewports>,
 }
@@ -131,6 +135,7 @@ impl Platform {
             cursor: MouseCursor::Arrow,
             text_input: None,
             wake_at: None,
+            pixels: None,
             viewports: None,
         }
     }
@@ -164,14 +169,18 @@ impl Platform {
         self.scale
     }
 
-    /// Prepares for a frame.
+    /// Prepares for a frame. This also tells how the pixels of the screen are made up, for sharper
+    /// text. If the window is transparent, call
+    /// [`Context::set_opaque`](ur_gui::Context::set_opaque).
     pub fn begin_frame(&mut self, window: &Window, ctx: &mut Context) {
         let (size, scale) = (self.size(), self.scale);
+        let pixels = (self.pixels).get_or_insert_with(|| ScreenPixels::new(window));
+        ctx.set_subpixels(pixels.of_window(window));
         let Some(viewports) = &mut self.viewports else {
             ctx.set_display(size, scale);
             return;
         };
-        if viewports.begin_frame(window, size, scale, ctx) {
+        if viewports.begin_frame(window, size, scale, pixels, ctx) {
             // Their releases go to somebody else.
             self.held_keys.clear();
             self.held_buttons = 0;

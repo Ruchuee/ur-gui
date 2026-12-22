@@ -31,14 +31,17 @@
 
 mod arc;
 mod baked;
+mod cut;
 mod data;
 mod fill;
+mod gradient;
 mod helpers;
 mod list;
 mod painter;
 mod path;
 mod rect;
 pub mod shader;
+mod shadow;
 mod shapes;
 mod shared;
 mod splitter;
@@ -46,17 +49,17 @@ mod stroke;
 mod text;
 mod triangulate;
 
-pub use data::{DrawBuffers, DrawData, RendererCapabilities, ScissorRect, TextGamma};
+pub use data::{DrawBuffers, DrawData, RendererCapabilities, ScissorRect, Subpixels, TextGamma};
+pub use gradient::{Fill, Gradient, GradientStops};
 pub use helpers::ArrowShape;
 pub use list::{DrawCallback, DrawCmd, DrawList, Vertex};
 pub use painter::{Channels, Painter};
 pub use path::Path;
+pub use shadow::Shadow;
 pub use shapes::{Image, ImageQuad, Shape};
 pub use shared::DrawShared;
 pub(crate) use splitter::Splitter;
 pub use text::Text;
-
-use crate::math::Color;
 
 bitflags::bitflags! {
     /// How shapes are drawn, for a whole list or a scope of it. See [`Painter::with_flags`].
@@ -94,22 +97,6 @@ bitflags::bitflags! {
         const LEFT = Self::TOP_LEFT.bits() | Self::BOTTOM_LEFT.bits();
         const RIGHT = Self::TOP_RIGHT.bits() | Self::BOTTOM_RIGHT.bits();
         const ALL = Self::TOP.bits() | Self::BOTTOM.bits();
-    }
-}
-
-/// What the inside of a shape is filled with.
-///
-/// Gradients will be further variants; `Color` converts into the only one there is so far.
-#[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Fill {
-    Solid(Color),
-}
-
-impl From<Color> for Fill {
-    #[inline]
-    fn from(color: Color) -> Self {
-        Self::Solid(color)
     }
 }
 

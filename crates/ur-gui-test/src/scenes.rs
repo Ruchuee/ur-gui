@@ -4,13 +4,16 @@ use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
 
 use ur_gui::draw::{
-    Corners, DrawData, DrawFlags, DrawList, DrawShared, Painter, StrokePosition, Vertex,
+    Corners, DrawData, DrawFlags, DrawList, DrawShared, Gradient, Painter, RendererCapabilities,
+    Shadow, StrokePosition, Subpixels, Vertex,
 };
 use ur_gui::math::{Color, Rect, Vec2, vec2};
-use ur_gui::text::{Font, FontEntry, HintEngine, Hinting};
+use ur_gui::text::{Antialiasing, Font, FontEntry, HintEngine, Hinting};
 use ur_gui::texture::{TextureFormat, TextureId, TextureKind, TextureRequest};
 
-use crate::fonts::{DEJAVU, HEROS, INTER, INTER_VARIABLE, SCRIPTS, load_fonts};
+use crate::fonts::{
+    COLOR, DEJAVU, EMOJI, HEROS, IMAGES, INTER, INTER_VARIABLE, SCRIPTS, load_fonts,
+};
 
 /// Something to draw.
 #[derive(Clone, Copy, Debug)]
@@ -19,6 +22,8 @@ pub struct Scene {
     /// In logical pixels.
     pub size: [f32; 2],
     pub draw: fn(&mut Painter<'_>),
+    /// If it is not [`Subpixels::Unknown`], only renderers with dual-source blending can draw it.
+    pub subpixels: Subpixels,
 }
 
 impl Scene {
@@ -30,162 +35,72 @@ impl Scene {
 
     /// Every scene.
     pub const ALL: &[Self] = &[
-        Self {
-            name: "line",
-            size: [130.0, 100.0],
-            draw: line,
-        },
-        Self {
-            name: "line_positions",
-            size: [110.0, 90.0],
-            draw: line_positions,
-        },
-        Self {
-            name: "line_h_v",
-            size: [130.0, 80.0],
-            draw: line_h_v,
-        },
-        Self {
-            name: "polyline",
-            size: [220.0, 110.0],
-            draw: polyline,
-        },
-        Self {
-            name: "rect",
-            size: [170.0, 130.0],
-            draw: rect,
-        },
-        Self {
-            name: "rect_rounded",
-            size: [210.0, 130.0],
-            draw: rect_rounded,
-        },
-        Self {
-            name: "rect_corners",
-            size: [220.0, 150.0],
-            draw: rect_corners,
-        },
-        Self {
-            name: "rect_filled",
-            size: [200.0, 110.0],
-            draw: rect_filled,
-        },
-        Self {
-            name: "quad_triangle",
-            size: [170.0, 120.0],
-            draw: quad_triangle,
-        },
-        Self {
-            name: "circle",
-            size: [230.0, 130.0],
-            draw: circle,
-        },
-        Self {
-            name: "ngon",
-            size: [220.0, 90.0],
-            draw: ngon,
-        },
-        Self {
-            name: "ellipse",
-            size: [180.0, 110.0],
-            draw: ellipse,
-        },
-        Self {
-            name: "bezier",
-            size: [220.0, 100.0],
-            draw: bezier,
-        },
-        Self {
-            name: "polygon",
-            size: [200.0, 120.0],
-            draw: polygon,
-        },
-        Self {
-            name: "path",
-            size: [230.0, 120.0],
-            draw: path,
-        },
-        Self {
-            name: "image",
-            size: [190.0, 110.0],
-            draw: image,
-        },
-        Self {
-            name: "mesh",
-            size: [60.0, 60.0],
-            draw: mesh,
-        },
-        Self {
-            name: "clip_rect",
-            size: [110.0, 60.0],
-            draw: clip_rect,
-        },
-        Self {
-            name: "channels",
-            size: [70.0, 60.0],
-            draw: channels,
-        },
-        Self {
-            name: "flags",
-            size: [150.0, 60.0],
-            draw: flags,
-        },
-        Self {
-            name: "gradient_transform",
-            size: [130.0, 60.0],
-            draw: gradient_transform,
-        },
-        Self {
-            name: "text",
-            size: [330.0, 190.0],
-            draw: text,
-        },
-        Self {
-            name: "text_hinting",
-            size: [330.0, 215.0],
-            draw: text_hinting,
-        },
-        Self {
-            name: "text_layout",
-            size: [330.0, 170.0],
-            draw: text_layout,
-        },
-        Self {
-            name: "text_colors",
-            size: [330.0, 110.0],
-            draw: text_colors,
-        },
-        Self {
-            name: "text_large",
-            size: [220.0, 160.0],
-            draw: text_large,
-        },
-        Self {
-            name: "text_styles",
-            size: [330.0, 150.0],
-            draw: text_styles,
-        },
-        Self {
-            name: "text_scripts",
-            size: [330.0, 190.0],
-            draw: text_scripts,
-        },
-        Self {
-            name: "text_options",
-            size: [330.0, 150.0],
-            draw: text_options,
-        },
+        Self::new("line", [130.0, 100.0], line),
+        Self::new("line_positions", [110.0, 90.0], line_positions),
+        Self::new("line_h_v", [130.0, 80.0], line_h_v),
+        Self::new("polyline", [220.0, 110.0], polyline),
+        Self::new("rect", [170.0, 130.0], rect),
+        Self::new("rect_rounded", [210.0, 130.0], rect_rounded),
+        Self::new("rect_corners", [220.0, 150.0], rect_corners),
+        Self::new("rect_filled", [200.0, 110.0], rect_filled),
+        Self::new("quad_triangle", [170.0, 120.0], quad_triangle),
+        Self::new("circle", [230.0, 130.0], circle),
+        Self::new("ngon", [220.0, 90.0], ngon),
+        Self::new("ellipse", [180.0, 110.0], ellipse),
+        Self::new("bezier", [220.0, 100.0], bezier),
+        Self::new("polygon", [200.0, 120.0], polygon),
+        Self::new("path", [230.0, 120.0], path),
+        Self::new("image", [190.0, 110.0], image),
+        Self::new("mesh", [60.0, 60.0], mesh),
+        Self::new("clip_rect", [110.0, 60.0], clip_rect),
+        Self::new("channels", [70.0, 60.0], channels),
+        Self::new("flags", [150.0, 60.0], flags),
+        Self::new("gradient_transform", [130.0, 60.0], gradient_transform),
+        Self::new("gradients", [330.0, 190.0], gradients),
+        Self::new("shadows", [330.0, 230.0], shadows),
+        Self::new("text", [330.0, 190.0], text),
+        Self::new("text_hinting", [330.0, 215.0], text_hinting),
+        Self::new("text_layout", [330.0, 170.0], text_layout),
+        Self::new("text_colors", [330.0, 110.0], text_colors),
+        Self::new("text_large", [220.0, 160.0], text_large),
+        Self::new("text_styles", [330.0, 150.0], text_styles),
+        Self::new("text_scripts", [330.0, 190.0], text_scripts),
+        Self::new("text_options", [330.0, 150.0], text_options),
+        Self::new("text_lcd", [330.0, 190.0], text).with_subpixels(Subpixels::Rgb),
+        Self::new("text_lcd_colors", [330.0, 110.0], text_colors).with_subpixels(Subpixels::Bgr),
+        Self::new("text_lcd_layout", [330.0, 170.0], text_layout).with_subpixels(Subpixels::Rgb),
+        Self::new("text_smoothing", [330.0, 100.0], text_smoothing).with_subpixels(Subpixels::Rgb),
+        Self::new("text_in_color", [330.0, 170.0], text_in_color),
     ];
+
+    const fn new(name: &'static str, size: [f32; 2], draw: fn(&mut Painter<'_>)) -> Self {
+        Self {
+            name,
+            size,
+            draw,
+            subpixels: Subpixels::Unknown,
+        }
+    }
+
+    const fn with_subpixels(self, subpixels: Subpixels) -> Self {
+        Self { subpixels, ..self }
+    }
 
     /// Everything a renderer needs to draw the scene.
     pub fn build(&self, density: f32) -> (Vec<TextureRequest>, DrawData) {
         let mut shared = DrawShared::new();
         load_fonts(shared.fonts_mut());
+        shared.set_renderer(RendererCapabilities {
+            dual_source_blending: true,
+            max_texture_size: 4096,
+        });
+        shared.set_subpixels(self.subpixels);
         let mut requests = vec![picture()];
         let mut list = DrawList::new(&shared, density);
         (self.draw)(&mut Painter::new(&mut list, &mut shared));
         let mut data = DrawData::default();
         data.begin([0.0, 0.0], self.size, density);
+        data.subpixels = self.subpixels;
         data.add_list(&mut list);
         // Only now it is known which glyphs there have to be.
         shared.take_texture_requests(&mut requests);
@@ -657,6 +572,117 @@ fn gradient_transform(p: &mut Painter<'_>) {
     });
 }
 
+/// Linear and radial gradients, with several stops and hard edges, on all kinds of shapes.
+fn gradients(p: &mut Painter<'_>) {
+    let clear = Color::TRANSPARENT;
+    let red = Color::hex(0xE04050);
+    // A few triangles, and many.
+    p.rect(([10.0, 10.0], [70.0, 50.0])).fill(Gradient::linear(
+        [10.0, 10.0],
+        [10.0, 50.0],
+        [BLUE, ORANGE],
+    ));
+    p.rect(([80.0, 10.0], [140.0, 50.0]))
+        .rounding(10.0)
+        .fill(Gradient::linear(
+            [80.0, 10.0],
+            [140.0, 50.0],
+            [ORANGE, clear],
+        ));
+    let stops = [
+        (0.0, red),
+        (0.4, ORANGE),
+        (0.5, BLUE),
+        (0.5, WHITE),
+        (1.0, red),
+    ];
+    p.rect(([150.4, 10.4], [210.3, 50.7]))
+        .rounding(6.0)
+        .fill(Gradient::linear([155.0, 0.0], [205.0, 15.0], &stops));
+    // Shorter than the shape, and without any length.
+    p.circle([245.0, 30.0], 22.0)
+        .fill(Gradient::linear([235.0, 0.0], [255.0, 0.0], [BLUE, red]));
+    p.circle([295.0, 30.0], 22.0)
+        .fill(Gradient::linear([0.0, 0.0], [0.0, 0.0], [BLUE, red]));
+
+    p.circle([35.0, 90.0], 25.0)
+        .fill(Gradient::radial([28.0, 82.0], 30.0, [WHITE, BLUE]));
+    p.rect(([70.0, 65.0], [160.0, 115.0]))
+        .fill(Gradient::radial([100.0, 90.0], 40.0, &stops));
+    let rings = [
+        (0.0, clear),
+        (0.5, clear),
+        (0.5, GLASS),
+        (0.8, GLASS),
+        (0.8, ORANGE),
+    ];
+    p.concave_polygon(&star([200.0, 90.0].into(), 30.0, 14.0))
+        .fill(Gradient::radial([200.0, 90.0], 28.0, &rings));
+    p.path()
+        .line_to([240.0, 115.0])
+        .line_to([240.0, 90.0])
+        .arc_to([265.0, 90.0], 25.0, PI, TAU)
+        .line_to([290.0, 115.0])
+        .fill(Gradient::linear([240.0, 0.0], [290.0, 0.0], &stops));
+
+    p.text([10.0, 125.0], "Gradient \u{1f680}")
+        .size(36.0)
+        .fill(Gradient::linear([10.0, 0.0], [170.0, 0.0], &stops));
+    p.text([222.0, 125.0], "Radial")
+        .size(36.0)
+        .fill(Gradient::radial([272.0, 145.0], 60.0, [WHITE, red]));
+}
+
+/// Shadows of all shapes that can have one, with and without the shape.
+fn shadows(p: &mut Painter<'_>) {
+    p.rect(([0.0, 0.0], [330.0, 230.0]))
+        .fill(Color::hex(0xD8DCE2));
+    let black = Color::BLACK;
+    let soft = Shadow::new(black.with_alpha(0.5), 14.0).offset([0.0, 5.0]);
+    let mut card = p.rect(([20.0, 16.0], [90.0, 56.0]));
+    card.shadow(soft);
+    card.fill(WHITE);
+    let mut card = p.rect(([115.0, 16.0], [185.0, 56.0])).rounding(8.0);
+    card.shadow(soft);
+    card.fill(WHITE);
+    // What is translucent shows that there is nothing behind it.
+    let mut card = p.rect(([210.0, 16.0], [280.0, 56.0])).rounding(8.0);
+    card.shadow(soft);
+    card.fill(WHITE.with_alpha(0.3));
+
+    // Without blur, with some spread, and one that is larger than the shape.
+    let mut card = p.rect(([20.0, 90.0], [70.0, 120.0])).rounding(4.0);
+    card.shadow(Shadow::new(BLUE, 0.0).offset([4.0, 4.0]));
+    card.fill(WHITE);
+    let mut card = p.rect(([100.0, 90.0], [150.0, 120.0])).rounding(4.0);
+    card.shadow(Shadow::new(BLUE.with_alpha(0.8), 4.0).spread(4.0));
+    card.fill(WHITE);
+    let mut card = p.rect(([190.0, 95.0], [210.0, 115.0]));
+    card.shadow(Shadow::new(black, 30.0));
+    card.fill(WHITE);
+    p.rect(([255.4, 90.6], [305.2, 120.3]))
+        .rounding(10.0)
+        .corners(Corners::TOP)
+        .shadow(Shadow::new(black.with_alpha(0.7), 8.0));
+
+    let mut circle = p.circle([45.0, 175.0], 20.0);
+    circle.shadow(soft);
+    circle.fill(ORANGE);
+    p.circle([110.0, 175.0], 8.0)
+        .shadow(Shadow::new(black, 12.0).offset([3.0, 0.0]));
+    let mut triangle = p.triangle([[150.0, 195.0], [175.0, 150.0], [200.0, 195.0]]);
+    triangle.shadow(Shadow::new(black.with_alpha(0.7), 10.0).offset([0.0, 4.0]));
+    triangle.fill(ORANGE);
+    // The other way around.
+    p.quad([
+        [230.0, 160.0],
+        [240.0, 200.0],
+        [300.0, 190.0],
+        [290.0, 155.0],
+    ])
+    .shadow(soft);
+}
+
 const PANGRAM: &str = "The quick brown fox jumps over the lazy dog";
 
 /// Each kind of outline at several sizes, among them some that are not whole.
@@ -852,4 +878,54 @@ fn text_options(p: &mut Painter<'_>) {
             .fill(WHITE);
         y += 20.0;
     }
+}
+
+/// The same text with each kind of smoothing. The one with the least counts.
+fn text_smoothing(p: &mut Painter<'_>) {
+    let mut y = 4.0;
+    let sharp = p
+        .fonts()
+        .add(Font::new([DEJAVU]).crisp().antialiasing(Antialiasing::None));
+    for (font, antialiasing) in [
+        (None, Antialiasing::Auto),
+        (None, Antialiasing::Greyscale),
+        (None, Antialiasing::None),
+        (Some(sharp), Antialiasing::Auto),
+    ] {
+        let mut text = p.text([4.0, y], PANGRAM).antialiasing(antialiasing);
+        if let Some(font) = font {
+            text = text.font(font);
+        }
+        text.fill(WHITE);
+        y += 20.0;
+    }
+    p.text([4.0, y], "In a translucent color")
+        .fill(ORANGE.with_alpha(0.6));
+}
+
+/// Glyphs with colors of their own: layers and gradients, images in several sizes, and emoji that
+/// are made of several characters.
+fn text_in_color(p: &mut Painter<'_>) {
+    let font = p.fonts().add(Font::new([INTER, COLOR, IMAGES, EMOJI]));
+    let paintings = "\u{1f600}\u{1f308}\u{1f3a1}\u{1f4a0}\u{1f500}\u{2764}\u{fe0f}";
+    p.text([4.0, 4.0], paintings)
+        .font(font)
+        .size(40.0)
+        .fill(WHITE);
+    let mut x = 4.0;
+    for size in [10.0, 14.0, 20.0, 40.0] {
+        p.text([x, 60.0], "a\u{2b50}b")
+            .font(font)
+            .size(size)
+            .fill(WHITE);
+        x += size * 3.0;
+    }
+    let sentence = "Text \u{1f600} with \u{1f44d}\u{1f3fd} emoji \u{1f469}\u{200d}\u{1f680} \
+                    in \u{1f1e9}\u{1f1ea} it 1\u{fe0f}\u{20e3} \u{1f680}.";
+    p.text([4.0, 118.0], sentence).font(font).fill(BLUE);
+    // The opacity applies to them, but the color does not.
+    p.text([4.0, 140.0], "\u{1f600}\u{1f44d}\u{2764}\u{fe0f} a")
+        .font(font)
+        .size(20.0)
+        .fill(ORANGE.with_alpha(0.5));
 }

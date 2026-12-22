@@ -69,6 +69,19 @@ impl TreeState {
     }
 }
 
+/// The content of a node that is unfolding or folding up.
+#[derive(Clone, Copy, Debug)]
+struct Fold {
+    id: Id,
+    /// How much of it can be seen, from 0 to 1.
+    shown: f32,
+    start: f32,
+    /// Outside of it.
+    clip: Rect,
+    cursor_max: f32,
+    ideal_max: f32,
+}
+
 /// A line that shows more below it when it is opened. See [`Ui::tree_node`] and
 /// [`Ui::collapsing_header`].
 #[must_use = "a node is not shown until `show` is called"]
@@ -170,6 +183,10 @@ impl<'a> TreeNode<'a> {
 
     /// Shows it, and what `content` adds below it if it is open. Returns the result of `content`.
     /// After that, [`Ui::item`] is about the node itself.
+    ///
+    /// The content unfolds when the node is opened, and folds up when it is closed. That is why it
+    /// is still there for a moment then. See
+    /// [`Style::open_duration`](crate::style::Style::open_duration).
     pub fn show<R>(self, ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> Option<R> {
         if ui.is_skipping() || self.visible.as_deref() == Some(&false) {
             return None;
@@ -178,11 +195,13 @@ impl<'a> TreeNode<'a> {
         let has_scope = !self.flags.contains(TreeNodeFlags::NO_SCOPE);
         let (is_open, level) = self.node(ui, id);
         let last = ui.items.last;
-        if !is_open {
+        let fold = ui.begin_fold(id, is_open);
+        if !is_open && fold.is_none() {
             return None;
         }
         if !has_scope {
             let result = content(ui);
+            ui.end_fold(fold);
             ui.items.last = last;
             return Some(result);
         }
@@ -191,6 +210,7 @@ impl<'a> TreeNode<'a> {
         let result = ui.indent(|ui| ui.with_raw_id(id, content));
         ui.change_capture_level(-1);
         ui.end_tree_level();
+        ui.end_fold(fold);
         ui.items.last = last;
         Some(result)
     }
@@ -413,6 +433,7 @@ impl<'a> TreeNode<'a> {
             if toggled {
                 is_open = !is_open;
                 ui.tree_open.insert(id, is_open);
+                ui.start_fold(id, is_open);
                 ui.items.last.status |= ItemStatus::TOGGLED_OPEN;
                 ui.repaint.now();
             }
@@ -432,13 +453,24 @@ impl<'a> TreeNode<'a> {
             return (is_open, level);
         }
 
-        let rounding = if framed { ui.style.frame_rounding } else { 0.0 };
-        if framed || button.hovered || selected {
-            let color = ui.color(button.pick(Col::Header, Col::HeaderHovered, Col::HeaderActive));
-            ui.draw_list().rect(frame).rounding(rounding).fill(color);
-            if framed {
-                ui.draw_frame_border(frame, rounding);
-            }
+        let rounding = if framed {
+            ui.style.frame_rounding
+        } else {
+            ui.style.selectable_rounding
+        };
+        let color = if framed {
+            let colors = [
+                Col::CollapsingHeader,
+                Col::CollapsingHeaderHovered,
+                Col::CollapsingHeaderActive,
+            ];
+            ui.button_color(id, button, colors[0], colors[1], colors[2])
+        } else {
+            ui.header_color(id, button.level(), selected)
+        };
+        ui.draw_list().rect(frame).rounding(rounding).fill(color);
+        if framed {
+            ui.draw_frame_border(frame, rounding);
         }
         if is_multi_select {
             ui.draw_nav_cursor_always(frame, id, rounding);
@@ -454,9 +486,15 @@ impl<'a> TreeNode<'a> {
             let center = text_pos + vec2(-text_x * part, line_height * 0.5);
             ui.draw_list().bullet(center, line_height, color);
         } else if !is_leaf {
-            let dir = if is_open { Dir::Down } else { Dir::Right };
             let arrow = vec2(pos.x + padding.x, text_pos.y);
-            ui.draw_arrow(arrow, line_height, dir);
+            let target = f32::from(u8::from(is_open));
+            let turned = ui.switch_value(id, target, ui.style.open_duration);
+            if turned == target {
+                let dir = if is_open { Dir::Down } else { Dir::Right };
+                ui.draw_arrow(arrow, line_height, dir);
+            } else {
+                ui.draw_turned_arrow(arrow, line_height, turned);
+            }
         }
         ui.draw_line_to_node(vec2(pos.x + padding.x, text_pos.y + line_height * 0.5));
 
@@ -522,8 +560,63 @@ impl Ui {
     /// Opens or closes a node with this label in the current scope.
     pub fn set_tree_node_open(&mut self, label: &str, open: bool) {
         let id = self.id(label);
-        self.tree_open.insert(id, open);
+        if self.tree_open.insert(id, open) == Some(!open) {
+            self.start_fold(id, open);
+        }
         self.repaint.now();
+    }
+
+    /// The content of a node starts to unfold or to fold up.
+    fn start_fold(&mut self, id: Id, open: bool) {
+        // While all is measured or copied, nothing moves.
+        if self.style.open_duration > 0.0 && !self.is_capturing() {
+            self.start_switch(id, f32::from(u8::from(!open)));
+        }
+    }
+
+    /// Starts to show the content of a node that is on its way. `None` if it is not, so that all of
+    /// it is there, or nothing.
+    ///
+    /// Rows of a table are drawn separately, so nothing moves there.
+    fn begin_fold(&mut self, id: Id, is_open: bool) -> Option<Fold> {
+        let target = f32::from(u8::from(is_open));
+        let shown = self.switch_value(id, target, self.style.open_duration);
+        if !self.is_switching(id) || self.layout().table.is_some() || self.is_capturing() {
+            return None;
+        }
+        let clip = self.clip_rect();
+        let start = self.cursor_pos().y;
+        let height = self.grid.round1(self.animations.extent(id) * shown);
+        let layout = self.layout();
+        let fold = Fold {
+            id,
+            shown,
+            start,
+            clip,
+            cursor_max: layout.cursor_max.y,
+            ideal_max: layout.ideal_max.y,
+        };
+        let bottom = clip.max.y.min(start + height).max(clip.min.y);
+        self.set_clip_rect(Rect::new(clip.min, [clip.max.x, bottom]));
+        Some(fold)
+    }
+
+    /// Lets what follows go right below the part that can be seen.
+    fn end_fold(&mut self, fold: Option<Fold>) {
+        let Some(fold) = fold else {
+            return;
+        };
+        self.set_clip_rect(fold.clip);
+        // What is out of sight does not need any time to get there.
+        let visible = (fold.clip.max.y - fold.start).max(0.0);
+        let height = (self.cursor_pos().y - fold.start).clamp(0.0, visible);
+        self.animations.set_extent(fold.id, height);
+        let end = fold.start + self.grid.round1(height * fold.shown);
+        let layout = self.layout();
+        layout.cursor.y = end;
+        layout.previous_cursor.y = layout.previous_cursor.y.min(end);
+        layout.cursor_max.y = fold.cursor_max.max(layout.cursor_max.y.min(end));
+        layout.ideal_max.y = fold.ideal_max.max(layout.ideal_max.y.min(end));
     }
 
     /// How far the text of a tree node is from its left edge.

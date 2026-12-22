@@ -82,7 +82,25 @@ impl Ui {
             Color { a: alpha, ..color }
         };
 
-        if window.collapsed {
+        if !is_child
+            && !is_outside
+            && docked_in.is_none()
+            && !flags.contains(WindowFlags::NO_BACKGROUND)
+        {
+            let mut shadow = if matches!(role, Role::Window | Role::Modal) {
+                self.style.window_shadow
+            } else {
+                self.style.popup_shadow
+            };
+            shadow.color = self.with_opacity(shadow.color);
+            let mut p = self.painter_of(list);
+            // Most of the screen would be behind a window that fills it.
+            if !rect.contains_rect(p.clip_rect()) {
+                p.rect(rect).rounding(rounding).shadow(shadow);
+            }
+        }
+
+        if self.windows[idx].collapsed {
             let color = opaque(self.color(if is_highlighted {
                 Col::TitleBgActive
             } else {
@@ -362,15 +380,18 @@ impl Ui {
         }
 
         let background = self.color(Col::ScrollbarBg);
-        let color = self
-            .color(if button.held {
-                Col::ScrollbarGrabActive
-            } else if button.hovered {
-                Col::ScrollbarGrabHovered
-            } else {
-                Col::ScrollbarGrab
-            })
-            .multiply_alpha(alpha);
+        let level = if button.held {
+            2
+        } else {
+            u8::from(button.hovered)
+        };
+        let colors = [
+            Col::ScrollbarGrab,
+            Col::ScrollbarGrabHovered,
+            Col::ScrollbarGrabActive,
+        ];
+        let colors = colors.map(|col| self.color(col));
+        let color = self.level_color(id, level, colors).multiply_alpha(alpha);
         let corners = Corners::shared_with(rect, outer, border);
         let rounding = self.windows[idx].rounding;
         let start = self.grid.round1(grab_start(scroll) * length);
@@ -400,7 +421,6 @@ impl Ui {
         let id = window.id;
         let style = &self.style;
         let (padding, inner_spacing) = (style.frame_padding, style.item_inner_spacing.x);
-        let align = style.window_title_align;
         let button_size = self.font.line_height;
         let collapse_side = style
             .window_menu_button_position
@@ -452,6 +472,20 @@ impl Ui {
         if close_pos.is_some() || collapse_side == Some(Dir::Right) {
             right -= inner_spacing;
         }
+        let area = Rect::new([left, bar.min.y], [right, bar.max.y]);
+        match self.style.window_title_weight {
+            Some(weight) => {
+                self.with_font_weight(weight, |ui| ui.draw_title(name, flags, bar, area))
+            }
+            None => self.draw_title(name, flags, bar, area),
+        }
+    }
+
+    /// The title itself, in the space that the buttons leave of the title bar.
+    fn draw_title(&mut self, name: &str, flags: WindowFlags, bar: Rect, area: Rect) {
+        let (mut left, mut right) = (area.min.x, area.max.x);
+        let align = self.style.window_title_align;
+        let button_size = self.font.line_height;
         let title = crate::id::visible_label(name);
         let marker_size = if flags.contains(WindowFlags::UNSAVED_DOCUMENT) {
             button_size * 0.8

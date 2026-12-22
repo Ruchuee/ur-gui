@@ -25,7 +25,7 @@ use crate::anim::Animations;
 use crate::debug::Capture;
 use crate::docking::Docking;
 use crate::dragdrop::DragDrop;
-use crate::draw::{DrawShared, RendererCapabilities, TextGamma};
+use crate::draw::{DrawShared, RendererCapabilities, Subpixels, TextGamma};
 use crate::id::{Id, Storage};
 use crate::input::{Event, Input, Router};
 use crate::item::Items;
@@ -267,6 +267,20 @@ impl Context {
     /// Tells what the renderer can do. Without it, nothing is asked of it that only some can.
     pub fn set_renderer(&mut self, capabilities: RendererCapabilities) {
         self.ui.shared.set_renderer(capabilities);
+    }
+
+    /// Tells how the pixels of the screen are made up that the application's window is on, which can
+    /// make text sharper. Platform backends do this. See also
+    /// [`Config::subpixels`], which has the last word.
+    pub fn set_subpixels(&mut self, subpixels: Subpixels) {
+        self.ui.viewports.main_subpixels = subpixels;
+    }
+
+    /// Tells whether what is drawn goes to the screen as it is, which is assumed unless this is
+    /// called. If not, because the window is transparent or because an application draws to a
+    /// texture that it uses for something, text cannot make use of the color stripes of pixels.
+    pub fn set_opaque(&mut self, is_opaque: bool) {
+        self.ui.viewports.is_main_opaque = is_opaque;
     }
 
     /// How text is adjusted to its color.

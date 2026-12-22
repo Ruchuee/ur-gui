@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use crate::draw::Subpixels;
 use crate::{ColorEditFlags, HoveredFlags};
 
 /// Text that ur-gui itself shows.
@@ -164,6 +165,13 @@ pub struct Config {
     /// too.
     pub viewports_focus_windows: bool,
 
+    /// How the pixels of all screens are made up, for text that makes use of it. `None` goes by what
+    /// the platform says.
+    ///
+    /// This is for a setting that lets users try what looks best. Many systems do not know their
+    /// screen, and then text is smoothed without using the color stripes of its pixels.
+    pub subpixels: Option<Subpixels>,
+
     /// How many seconds after a change the [`FrameOutput`](super::FrameOutput) asks to save the
     /// settings.
     pub settings_save_delay: f32,
@@ -212,6 +220,7 @@ impl Default for Config {
             viewports_decoration: false,
             viewports_default_parent: false,
             viewports_focus_windows: true,
+            subpixels: None,
             settings_save_delay: 5.0,
             memory_compact_delay: 60.0,
             highlight_id_conflicts: cfg!(debug_assertions),

@@ -8,11 +8,13 @@
 //! - `HoverFlagsForTooltip*`: they come with the hover flags they are made of.
 
 pub mod presets;
+mod theme;
 
 use std::ops::{Index, IndexMut};
 
-use crate::draw::{DrawFlags, DrawShared};
+use crate::draw::{DrawFlags, DrawShared, Shadow};
 use crate::math::{Color, Dir, PixelGrid, Vec2, vec2};
+use crate::text::{Antialiasing, Weight};
 
 macro_rules! colors {
     ($($(#[$doc:meta])* $name:ident,)*) => {
@@ -64,6 +66,8 @@ colors! {
     CheckMark,
     /// Background of a ticked checkbox; otherwise `FrameBg`.
     CheckboxSelectedBg,
+    /// Background of the arrow at the right of a combo box.
+    ComboArrowBg,
     SliderGrab,
     SliderGrabActive,
     Button,
@@ -74,6 +78,10 @@ colors! {
     Header,
     HeaderHovered,
     HeaderActive,
+    /// Background of a collapsing header.
+    CollapsingHeader,
+    CollapsingHeaderHovered,
+    CollapsingHeaderActive,
     Separator,
     SeparatorHovered,
     SeparatorActive,
@@ -83,6 +91,8 @@ colors! {
     ResizeGripActive,
     /// Text cursor of text inputs.
     InputTextCursor,
+    /// Text of a tab that is neither selected nor hovered.
+    TabText,
     /// Hovered tab.
     TabHovered,
     /// Unselected tab in a focused tab bar.
@@ -188,6 +198,10 @@ pub struct Style {
     pub window_min_size: Vec2,
     /// Alignment of the title: `(0.0, 0.5)` is left and vertically centered.
     pub window_title_align: Vec2,
+    /// How heavy titles are, or `None` for the same weight as other text.
+    pub window_title_weight: Option<Weight>,
+    /// Behind windows, except for docked ones.
+    pub window_shadow: Shadow,
     /// Side of the title bar the collapse button is on, or `None` to hide it.
     pub window_menu_button_position: Option<Dir>,
     pub child_rounding: f32,
@@ -195,6 +209,8 @@ pub struct Style {
     /// Tooltips use `window_rounding`.
     pub popup_rounding: f32,
     pub popup_border_size: f32,
+    /// Behind popups, menus and tooltips.
+    pub popup_shadow: Shadow,
     /// Space between the border and the content of a framed widget.
     pub frame_padding: Vec2,
     pub frame_rounding: f32,
@@ -216,6 +232,13 @@ pub struct Style {
     /// Smallest length of a slider or scrollbar grab.
     pub grab_min_size: f32,
     pub grab_rounding: f32,
+    /// Fill sliders from their start up to the value, instead of showing a grab.
+    pub slider_filled: bool,
+    /// Side of the box of checkboxes, radio buttons and switches, relative to the height of
+    /// other widgets.
+    pub toggle_size: f32,
+    /// Size of the dot in a radio button, relative to the box.
+    pub radio_mark_size: f32,
     /// Size of the dead zone around zero on logarithmic sliders that cross zero.
     pub log_slider_deadzone: f32,
     pub image_rounding: f32,
@@ -231,7 +254,10 @@ pub struct Style {
     /// The same for the other tabs, except that `f32::MAX` never shows the button.
     pub tab_close_button_min_width_unselected: f32,
     pub tab_bar_border_size: f32,
+    /// Thickness of the line at the selected tab.
     pub tab_bar_overline_size: f32,
+    /// Put that line below the tab instead of on top of it.
+    pub tab_underline: bool,
     /// In radians, up to 50 degrees either way.
     pub table_angled_headers_angle: f32,
     pub table_angled_headers_text_align: Vec2,
@@ -273,6 +299,8 @@ pub struct Style {
     /// Stroke width of arrows relative to the space they get, up to 0.5. 0 fills them.
     pub symbol_arrow_thickness_factor: f32,
 
+    /// How the edges of letters are smoothed.
+    pub text_antialiasing: Antialiasing,
     pub anti_aliased_lines: bool,
     /// Nicer for thick lines, but costs more vertices.
     pub anti_aliased_line_ends: bool,
@@ -284,6 +312,16 @@ pub struct Style {
 
     pub colors: Colors,
 
+    /// How long widgets take to change their color when the mouse comes or goes, in seconds. 0 turns
+    /// this animation off, and the same goes for the next ones.
+    pub hover_duration: f32,
+    /// How long check marks, switches and the like take to change.
+    pub toggle_duration: f32,
+    /// How long the content of tree nodes and collapsing headers takes to unfold.
+    pub open_duration: f32,
+    /// How long popups and windows take to appear.
+    pub popup_duration: f32,
+
     /// How long the mouse has to rest before it counts as stationary, in seconds.
     pub hover_stationary_delay: f32,
     /// The short hover delay, in seconds.
@@ -293,29 +331,60 @@ pub struct Style {
 }
 
 impl Default for Style {
+    /// [`dark`](Self::dark).
     fn default() -> Self {
         Self::dark()
     }
 }
 
 impl Style {
-    /// Default sizes with Dear ImGui's dark colors.
+    /// The default look: neutral grays, where color only marks what is chosen or in use, and shadows
+    /// lift what is in front of something else.
     pub fn dark() -> Self {
-        Self::with_colors(presets::dark())
+        theme::with_colors(theme::dark(theme::ACCENT_DARK), 0.5)
     }
 
-    /// Default sizes with Dear ImGui's light colors.
+    /// The same on a light background.
     pub fn light() -> Self {
-        Self::with_colors(presets::light())
+        theme::with_colors(theme::light(theme::ACCENT_LIGHT), 0.22)
     }
 
-    /// Default sizes with Dear ImGui's classic colors.
-    pub fn classic() -> Self {
-        Self::with_colors(presets::classic())
+    /// [`dark`](Self::dark) with another color in the place of blue. It has to be dark enough for
+    /// white text on it.
+    pub fn dark_with_accent(accent: Color) -> Self {
+        Self {
+            colors: theme::dark(accent),
+            ..Self::dark()
+        }
     }
 
-    /// Default sizes with the given colors.
-    pub fn with_colors(colors: Colors) -> Self {
+    /// [`light`](Self::light) with another color in the place of blue. It has to be dark enough for
+    /// white text on it.
+    pub fn light_with_accent(accent: Color) -> Self {
+        Self {
+            colors: theme::light(accent),
+            ..Self::light()
+        }
+    }
+
+    /// The look of Dear ImGui.
+    pub fn imgui_dark() -> Self {
+        Self::imgui_with_colors(presets::dark())
+    }
+
+    /// The light look of Dear ImGui.
+    pub fn imgui_light() -> Self {
+        Self::imgui_with_colors(presets::light())
+    }
+
+    /// The look of early versions of Dear ImGui.
+    pub fn imgui_classic() -> Self {
+        Self::imgui_with_colors(presets::classic())
+    }
+
+    /// The sizes of Dear ImGui with the given colors, without shadows and animations. A theme that
+    /// was made for it can be taken over from here.
+    pub fn imgui_with_colors(colors: Colors) -> Self {
         Self {
             font_size_base: crate::text::DEFAULT_FONT_SIZE,
             font_scale: 1.0,
@@ -328,11 +397,14 @@ impl Style {
             window_border_hover_padding: 4.0,
             window_min_size: vec2(32.0, 32.0),
             window_title_align: vec2(0.0, 0.5),
+            window_title_weight: None,
+            window_shadow: Shadow::NONE,
             window_menu_button_position: Some(Dir::Left),
             child_rounding: 0.0,
             child_border_size: 1.0,
             popup_rounding: 0.0,
             popup_border_size: 1.0,
+            popup_shadow: Shadow::NONE,
             frame_padding: vec2(4.0, 3.0),
             frame_rounding: 0.0,
             frame_border_size: 0.0,
@@ -346,6 +418,9 @@ impl Style {
             scrollbar_padding: 2.0,
             grab_min_size: 12.0,
             grab_rounding: 0.0,
+            slider_filled: false,
+            toggle_size: 1.0,
+            radio_mark_size: 0.67,
             log_slider_deadzone: 4.0,
             image_rounding: 0.0,
             image_border_size: 0.0,
@@ -357,6 +432,7 @@ impl Style {
             tab_close_button_min_width_unselected: 0.0,
             tab_bar_border_size: 1.0,
             tab_bar_overline_size: 1.0,
+            tab_underline: false,
             table_angled_headers_angle: 35.0_f32.to_radians(),
             table_angled_headers_text_align: vec2(0.5, 0.0),
             tree_lines: TreeLines::None,
@@ -385,6 +461,7 @@ impl Style {
             symbol_arrow_size_factor: vec2(0.72, 0.40),
             symbol_arrow_thickness_factor: 0.30,
 
+            text_antialiasing: Antialiasing::Auto,
             anti_aliased_lines: true,
             anti_aliased_line_ends: false,
             anti_aliased_fill: true,
@@ -392,6 +469,11 @@ impl Style {
             circle_tessellation_max_error: 0.30,
 
             colors,
+
+            hover_duration: 0.0,
+            toggle_duration: 0.0,
+            open_duration: 0.0,
+            popup_duration: 0.0,
 
             hover_stationary_delay: 0.15,
             hover_delay_short: 0.15,
@@ -424,6 +506,8 @@ impl Style {
             separator_text_padding display_window_padding display_safe_area_padding
             docking_separator_size mouse_cursor_scale
         }
+        self.window_shadow = self.window_shadow.scaled(factor);
+        self.popup_shadow = self.popup_shadow.scaled(factor);
         // Zero, negative values and `f32::MAX` have special meanings.
         for width in [
             &mut self.tab_close_button_min_width_selected,
@@ -469,6 +553,7 @@ impl Style {
         );
         flags.set(DrawFlags::ANTI_ALIASED_FILL, self.anti_aliased_fill);
         shared.set_initial_flags(flags);
+        shared.set_antialiasing(self.text_antialiasing);
         shared.set_curve_tessellation_max_error(self.curve_tessellation_max_error);
         shared.set_circle_tessellation_max_error(self.circle_tessellation_max_error);
     }
@@ -535,10 +620,12 @@ style_vars! {
     WindowBorderSize(f32) => window_border_size px,
     WindowMinSize(Vec2) => window_min_size px,
     WindowTitleAlign(Vec2) => window_title_align,
+    WindowShadow(Shadow) => window_shadow,
     ChildRounding(f32) => child_rounding px,
     ChildBorderSize(f32) => child_border_size px,
     PopupRounding(f32) => popup_rounding px,
     PopupBorderSize(f32) => popup_border_size px,
+    PopupShadow(Shadow) => popup_shadow,
     FramePadding(Vec2) => frame_padding px,
     FrameRounding(f32) => frame_rounding px,
     FrameBorderSize(f32) => frame_border_size px,
@@ -581,7 +668,7 @@ mod tests {
 
     #[test]
     fn replacing_a_var_returns_the_old_value() {
-        let mut style = Style::default();
+        let mut style = Style::imgui_dark();
         let before = style.clone();
         let old = style.replace_var(StyleVar::FramePadding(vec2(9.0, 9.0)));
         assert_eq!(old, StyleVar::FramePadding(vec2(4.0, 3.0)));
@@ -594,7 +681,7 @@ mod tests {
     fn scaling_keeps_special_values() {
         let mut style = Style {
             tab_close_button_min_width_unselected: f32::MAX,
-            ..Style::default()
+            ..Style::imgui_dark()
         };
         style.scale_all_sizes(1.5);
         assert_eq!(style.window_padding, vec2(12.0, 12.0));

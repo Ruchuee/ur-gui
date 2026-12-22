@@ -34,6 +34,8 @@ pub struct Options {
     pub api: Api,
     /// Use X11 even if there is Wayland, through XWayland.
     x11: bool,
+    /// Let what is behind the window shine through.
+    pub transparent: bool,
 }
 
 impl Options {
@@ -41,13 +43,18 @@ impl Options {
         let mut options = Self {
             api: Api::Wgpu,
             x11: false,
+            transparent: false,
         };
         for argument in std::env::args().skip(1) {
             match argument.as_str() {
                 "wgpu" => options.api = Api::Wgpu,
                 "vulkan" => options.api = Api::Vulkan,
                 "x11" => options.x11 = true,
-                other => return Err(format!("{other} is not wgpu, vulkan or x11").into()),
+                "transparent" => options.transparent = true,
+                other => {
+                    let known = "wgpu, vulkan, x11 or transparent";
+                    return Err(format!("{other} is not {known}").into());
+                }
             }
         }
         Ok(options)
@@ -71,7 +78,8 @@ pub trait Graphics {
     fn begin(&mut self, size: [u32; 2]) -> Result<Next, Box<dyn Error>>;
 
     /// Draws into the image and shows it. Returns whether that has to be done again. Without
-    /// `data`, there is no image, and only the textures are updated.
+    /// `data`, there is no image, and only the textures are updated. The opacity of `background` only
+    /// matters if the window is transparent.
     fn finish(
         &mut self,
         background: Color,
@@ -101,12 +109,13 @@ pub fn graphics(
     api: Api,
     event_loop: &ActiveEventLoop,
     window: &Arc<Window>,
+    transparent: bool,
 ) -> Result<Box<dyn Graphics>, Box<dyn Error>> {
     Ok(match api {
         Api::Wgpu => {
             let display = Box::new(event_loop.owned_display_handle());
-            Box::new(webgpu::WebGpu::new(display, window.clone())?)
+            Box::new(webgpu::WebGpu::new(display, window.clone(), transparent)?)
         }
-        Api::Vulkan => Box::new(vulkan::Vulkan::new(window.clone())?),
+        Api::Vulkan => Box::new(vulkan::Vulkan::new(window.clone(), transparent)?),
     })
 }

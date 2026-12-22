@@ -432,6 +432,13 @@ impl<'a> InputText<'a> {
         ui.draw_nav_cursor(frame, id);
         let background = ui.color(Col::FrameBg);
         ui.draw_frame(frame, background, rounding);
+        let border = ui.style.frame_border_size;
+        if border > 0.0 && ui.items.active == Some(id) {
+            // Text goes here, which is worth more than a blinking line.
+            let color = ui.color(Col::NavCursor);
+            let mut p = ui.draw_list();
+            p.rect(frame).rounding(rounding).stroke(color, border);
+        }
         let clip = Rect::new(
             [area.origin.x, frame.min.y],
             [area.origin.x + area.inner_width, frame.max.y],

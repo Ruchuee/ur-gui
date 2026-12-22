@@ -36,9 +36,10 @@ together.
 | `unicode-linebreak` | 0.1 | Where lines may end |
 | `unicode-segmentation` | 1.13 | What readers see as one character |
 | `sys-locale` | 0.3 | The language of the user |
+| `unicode-properties` | 0.1 | Which characters are emoji |
+| `png` | 0.18 | The images of emoji |
 
-Scripts of characters come from harfrust. PNG decoding (for bitmap emoji) needs one
-more small crate, chosen when its stage starts.
+Scripts of characters come from harfrust.
 
 ## Pipeline
 
@@ -81,8 +82,11 @@ work without configuration. The search happens once per character. The first one
 some 70 ms if there are hundreds of fonts, because each has to be opened.
 `Fonts::use_system_fonts(false)` keeps an application to the fonts it brings.
 
-Glyphs that only exist in color are passed over until color glyphs can be drawn. Emoji
-come from fonts that have them as outlines, if there are any.
+**Emoji.** What Unicode wants to be shown as an emoji comes from the first family of the stack
+that has it in color, or else from the system's font for emoji. Some characters are both a symbol
+and an emoji, such as ❤. They are symbols, unless U+FE0F comes after them. Symbols are taken from a
+font that has them as outlines, and in color only if there is no such font. A space after an
+emoji is from the font of the text, because in some fonts for emoji it is as wide as those.
 
 **Options per entry.** An entry of the stack (`FontEntry`) can be restricted to ranges of
 characters, which is how icon fonts are mixed in, and can scale, move and space its
@@ -167,9 +171,10 @@ contextual forms, complex scripts. `Font::feature` turns OpenType features on an
 
 - Advances and pen positions are 26.6. A glyph is drawn at the pen position
   split into a whole pixel and a fraction.
-- The fraction selects a **subpixel bin**: by default 4 horizontal bins for
-  greyscale and 3 for LCD. Each bin is its own rasterization with the outline
-  shifted by that amount, so glyphs keep their true spacing and stay sharp.
+- The fraction selects a **subpixel bin**: 4 horizontal bins for greyscale, 3 for LCD, and
+  a single one without antialiasing. Each bin is its own rasterization with the outline
+  shifted by that amount, so glyphs keep their true spacing and stay sharp. Glyphs in color
+  only sit on whole pixels.
 - Vertically, glyphs always sit on whole pixels. Hinting assumes a
   pixel-aligned baseline.
 - `round_advances` rounds every advance to whole pixels and uses a single bin.
@@ -182,6 +187,11 @@ contextual forms, complex scripts. `Font::feature` turns OpenType features on an
 2. **Coverage.** zeno rasterizes the outline to an 8-bit coverage mask at the
    bin's subpixel offset.
 3. **Store.** The mask is packed into the atlas.
+
+How the edges are smoothed is an `Antialiasing`: `Auto`, `Greyscale` or `None`. It can be set for
+a font, in the style, for a part of the interface (`ui.with_text_antialiasing`) and for a single
+text, and the least smoothing wins. Without any, a pixel is either covered or not, and a font that
+is never smoothed is hinted for that.
 
 ### Hinting
 
@@ -207,13 +217,14 @@ and blue stripes of each pixel separately.
 
 - The outline is rasterized at 3× horizontal resolution and run through a
   5-tap filter that spreads each sample over its neighbours, which is what
-  keeps color fringes down. The result is one coverage value per color channel.
+  keeps color fringes down. It is the default filter of FreeType. The result is one coverage
+  value per color channel.
   (zeno has a subpixel mask format of its own, but it rasterizes three offset
   copies with no filter, so it is not used.)
 - Blending a per-channel mask needs the renderer to blend each channel with its
   own factor. Backends do this with dual-source blending
   ([rendering.md](rendering.md)).
-- A BGR panel uses the same masks with red and blue swapped at draw time.
+- A BGR panel uses the same masks with red and blue swapped at draw time, by the shader.
 
 **When LCD is used.** Per-channel coverage only makes sense when the pixels
 being drawn are the pixels that reach the screen. It cannot be stored in a
@@ -227,9 +238,19 @@ The mode is therefore chosen per viewport, automatically:
 | The renderer lacks dual-source blending | Greyscale |
 | The subpixel layout is unknown or not striped (macOS, most OLED panels) | Greyscale |
 
+Text that is turned (`Painter::with_transform`), and text that is larger than glyphs are
+rasterized, is greyscale as well.
+
+**Who knows the layout.** The platform backend asks the system. What the user has chosen there
+goes first: ClearType on Windows, `Xft.rgba` on X11, and `rgba` in the configuration of fontconfig.
+Without a choice, the screen is asked, by RandR or `wl_output`. Many systems do not know, and then
+text is greyscale: colored edges on a screen without stripes are worse than text that could be a
+little sharper. `Config::subpixels` overrides all of it, for an application with a setting. A
+renderer cannot find out by itself whether its target is transparent, so the application says so
+with `Context::set_opaque(false)`.
+
 Translucent ur-gui windows on an opaque target still get LCD text: the blend
-reads the real pixels underneath. The application can force greyscale globally
-or per window.
+reads the real pixels underneath.
 
 ### Gamma
 
@@ -279,13 +300,18 @@ the two have to look the same.
 ### Color glyphs
 
 Color glyphs go to a separate atlas page that holds color rather than coverage
-and are drawn without tinting (text alpha still applies). Three formats, in the
-order they will land:
+and are drawn without tinting (text alpha still applies, and gradients do not). The formats, in the
+order in which they are preferred:
 
-1. Bitmap strikes (sbix, CBDT): decode and scale.
-2. COLR v0: solid-color layers, each a coverage mask.
-3. COLR v1: gradients, transforms and compositing, painted by a small
-   compositor over the coverage rasterizer.
+1. COLR v1 and v0: layers, gradients, transforms and compositing. skrifa walks through the
+   painting, and a small compositor over the coverage rasterizer (`text::color`) draws it, with all
+   modes that the format has.
+2. Bitmap strikes (sbix, CBDT): decoded, and averaged down to the size of the text.
+
+Images without color (EBDT) are only used for glyphs that have no outline. SVG is not supported.
+
+Parts of a COLR glyph can be in the color of the text. They are gray here: a glyph is rasterized
+once and not for each color, and the shader could not tell these parts from the others.
 
 ## Atlas
 
@@ -296,10 +322,11 @@ order they will land:
 - **On demand.** Glyphs are rasterized the first time they are drawn. Nothing
   is built up front and there are no glyph ranges to declare.
 - **Key.** A cached glyph is identified by face, glyph id, size (26.6), subpixel
-  bin and hinting, and later by antialiasing mode. A face includes variation coordinates
+  bin, hinting and antialiasing. A face includes variation coordinates
   and synthesis. Glyph ids, not codepoints, because shaping produces glyph ids.
-- **Pages.** Coverage pages hold greyscale and LCD masks (RGBA8 when LCD can be
-  used, R8 otherwise). Color pages hold color glyphs. A page grows until it
+- **Pages.** Coverage pages hold greyscale and LCD masks. They are R8 to begin with, and
+  become RGBA8 with the first LCD glyph. Like growing, that leaves what was drawn before valid.
+  Color pages hold color glyphs, and only exist if there are any. A page grows until it
   reaches the renderer's maximum texture size, then another is added.
 - **Packing.** A skyline packer written for the atlas replaces stb_rect_pack.
 - **Eviction.** When the atlas is three quarters full at the start of a frame,
@@ -310,7 +337,7 @@ order they will land:
   repacking, which are rare, make a new one.
 - **Other content.** The atlas also holds the white pixel, antialiased line
   textures, the shadow falloff ramp, and rectangles the application reserves
-  (`Atlas::insert`).
+  (`Atlas::insert`, or `Atlas::insert_color` for something with colors of its own).
 
 ## What became of `ImFontConfig`
 
@@ -327,7 +354,7 @@ order they will land:
 | `EllipsisChar` | Kept. |
 | FreeType flags: `NoHinting`, `LightHinting`, `MonoHinting`, `NoAutoHint`, `ForceAutoHint` | `Hinting` mode and hint engine choice. |
 | FreeType flags: `Bold`, `Oblique` | Font style, with synthesis when needed. |
-| FreeType flag: `Monochrome` | Antialiasing off. |
+| FreeType flag: `Monochrome` | `Antialiasing::None`. |
 | FreeType flags: `LoadColor`, `Bitmap` | Always on. |
 
 ## Stages
@@ -341,6 +368,6 @@ Text lands in this order. Each stage leaves text usable.
 3. *Done.* Shaping and its cache; fallback for scripts that no family in the stack has;
    weight, width and slant, with variable fonts and synthesized styles; the
    options per stack entry; Unicode line breaking; right-to-left text on display.
-4. LCD antialiasing; antialiasing off.
-5. Color glyphs.
+4. *Done.* LCD antialiasing; antialiasing off.
+5. *Done.* Color glyphs.
 6. The cursor and selection in right-to-left text, and grapheme-aware editing.

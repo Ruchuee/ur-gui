@@ -8,6 +8,9 @@
 //! Windows can be dragged out of the main window on Windows, macOS and X11. Wayland does not allow
 //! that. There, the argument `x11` starts it through XWayland.
 //!
+//! The argument `transparent` lets what is behind the main window shine through. Text is not smoothed
+//! for the color stripes of the screen then.
+//!
 //! Where the windows are is saved in `ur-gui-demo.ini`, in the current directory.
 //!
 //! With wgpu its environment variables work, for example `WGPU_BACKEND=vulkan` and
@@ -20,7 +23,7 @@ use std::error::Error;
 use std::path::Path;
 use std::sync::Arc;
 
-use common::{Api, Graphics, Next, Options};
+use common::{Graphics, Next, Options};
 use ur_gui::Context;
 use ur_gui::math::Color;
 use ur_gui_demo::Demo;
@@ -36,17 +39,18 @@ const BACKGROUND: Color = Color::rgb(0.27, 0.31, 0.36);
 
 fn main() -> Result<(), Box<dyn Error>> {
     let options = Options::from_args()?;
+    let event_loop = options.event_loop()?;
     let mut app = App {
-        api: options.api,
+        options,
         state: None,
         error: None,
     };
-    options.event_loop()?.run_app(&mut app)?;
+    event_loop.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
 }
 
 struct App {
-    api: Api,
+    options: Options,
     /// Windows can only be created once the event loop runs.
     state: Option<State>,
     error: Option<Box<dyn Error>>,
@@ -57,7 +61,7 @@ impl ApplicationHandler for App {
         if self.state.is_some() {
             return;
         }
-        match State::new(self.api, event_loop) {
+        match State::new(&self.options, event_loop) {
             Ok(state) => self.state = Some(state),
             Err(error) => {
                 self.error = Some(error);
@@ -99,6 +103,7 @@ impl ApplicationHandler for App {
 }
 
 struct State {
+    background: Color,
     window: Arc<Window>,
     platform: Platform,
     graphics: Box<dyn Graphics>,
@@ -107,14 +112,17 @@ struct State {
 }
 
 impl State {
-    fn new(api: Api, event_loop: &ActiveEventLoop) -> Result<Self, Box<dyn Error>> {
+    fn new(options: &Options, event_loop: &ActiveEventLoop) -> Result<Self, Box<dyn Error>> {
+        let (api, transparent) = (options.api, options.transparent);
         let attributes = Window::default_attributes()
             .with_title(format!("ur-gui: demo ({})", api.name()))
+            .with_transparent(transparent)
             .with_inner_size(LogicalSize::new(900.0, 680.0));
         let window = Arc::new(event_loop.create_window(attributes)?);
-        let graphics = common::graphics(api, event_loop, &window)?;
+        let graphics = common::graphics(api, event_loop, &window, transparent)?;
         let mut ctx = Context::new();
         ctx.set_renderer(graphics.capabilities());
+        ctx.set_opaque(!transparent);
         ctx.set_waker({
             let window = window.clone();
             move || window.request_redraw()
@@ -126,7 +134,9 @@ impl State {
         let mut platform = Platform::new(&window);
         platform.enable_viewports(event_loop, &mut ctx);
         window.request_redraw();
+        let opacity = if transparent { 0.4 } else { 1.0 };
         Ok(Self {
+            background: BACKGROUND.with_alpha(opacity),
             platform,
             window,
             graphics,
@@ -167,7 +177,7 @@ impl State {
         let window = |id| self.platform.viewport_window(id).cloned();
         let mut again = self
             .graphics
-            .finish(BACKGROUND, &output.texture_requests, data)?;
+            .finish(self.background, &output.texture_requests, data)?;
         again |= self.graphics.draw_viewports(&output.viewports, &window)?;
         if again {
             self.platform.request_redraw(&self.window);

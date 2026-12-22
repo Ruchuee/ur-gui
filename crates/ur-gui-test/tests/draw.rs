@@ -68,6 +68,8 @@ golden_tests! {
     channels
     flags
     gradient_transform
+    gradients
+    shadows
     text
     text_hinting
     text_layout
@@ -76,4 +78,9 @@ golden_tests! {
     text_styles
     text_scripts
     text_options
+    text_lcd
+    text_lcd_colors
+    text_lcd_layout
+    text_smoothing
+    text_in_color
 }

@@ -6,10 +6,11 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use ur_gui::draw::{Gradient, RendererCapabilities, Shadow, Subpixels};
 use ur_gui::id::Id;
 use ur_gui::input::{Key, Modifiers, MouseButton, Route};
 use ur_gui::math::{Color, Dir, Rect, vec2};
-use ur_gui::style::{Col, StyleVar};
+use ur_gui::style::{Col, Style, StyleVar};
 use ur_gui::{
     Button, ChildFlags, Column, HoveredFlags, InputText, Monitor, MultiSelectFlags, Plot,
     ProgressBar, Selectable, SelectableFlags, Selection, Ui,
@@ -202,6 +203,7 @@ fn a_steady_frame_does_not_allocate() {
     tables_do_not_allocate();
     docking_does_not_allocate();
     viewports_do_not_allocate();
+    looks_do_not_allocate();
 }
 
 fn build_docking(ui: &mut Ui) {
@@ -269,6 +271,84 @@ fn docking_does_not_allocate() {
     });
 }
 
+fn build_looks(ui: &mut Ui) {
+    let stops = [
+        (0.0, Color::WHITE),
+        (0.3, Color::BLACK),
+        (1.0, Color::WHITE),
+    ];
+    for i in 0..3 {
+        let name = ["One", "Two", "Three"][i];
+        let pos = vec2(20.0 + i as f32 * 180.0, 20.0 + i as f32 * 60.0);
+        let window = ui.window(name).default_pos(pos);
+        window.default_size([260.0, 400.0]).show(|ui| {
+            ui.collapsing_header("Header", |ui| {
+                ui.tree_node("Node", |ui| ui.text("Content"));
+                ui.button("Button");
+            });
+            ui.checkbox("Checkbox", &mut (ui.frame_count() % 40 < 20));
+            ui.combo("Combo", "\u{1f44d}")
+                .show(|ui| ui.text("\u{1f680}"));
+            ui.tab_bar("tabs").show(|ui| {
+                ui.tab("Tab").show(|ui| ui.text("a"));
+                ui.tab("Other").show(|ui| ui.text("b"));
+            });
+            let center = ui.cursor_pos() + vec2(40.0, 40.0);
+            let mut p = ui.draw_list();
+            p.circle(center, 30.0)
+                .shadow(Shadow::new(Color::BLACK, 12.0));
+            p.circle(center, 30.0)
+                .fill(Gradient::radial(center, 30.0, &stops));
+            p.text(center, "Text")
+                .fill(Gradient::linear(center, center + vec2(30.0, 0.0), &stops));
+        });
+    }
+}
+
+/// The default style, with text for the stripes of the screen.
+fn looks_do_not_allocate() {
+    let mut ui = Harness::new([800.0, 600.0], 1.0);
+    *ui.ctx.style_mut() = Style::dark();
+    ui.ctx.set_renderer(RendererCapabilities {
+        dual_source_blending: true,
+        max_texture_size: 4096,
+    });
+    ui.ctx.set_subpixels(Subpixels::Rgb);
+    let mut count = |what: &str, act: &mut dyn FnMut(&mut Harness, usize)| {
+        for i in 0..240 {
+            act(&mut ui, i);
+            ui.frame(build_looks);
+        }
+        let before = COUNT.load(Ordering::Relaxed);
+        for i in 0..240 {
+            act(&mut ui, i);
+            ui.frame(build_looks);
+        }
+        let count = COUNT.load(Ordering::Relaxed) - before;
+        assert_eq!(count, 0, "{count} allocations with {what}");
+    };
+    count("the default style", &mut |_, _| {});
+    count("changing colors", &mut |ui, i| {
+        ui.move_mouse([30.0 + i as f32 * 2.0, 40.0 + i as f32 * 1.5]);
+    });
+    let click_every = |pos: [f32; 2], frames: usize| {
+        move |ui: &mut Harness, i: usize| match i % frames {
+            0 => ui.move_mouse(pos),
+            1 => ui.press(MouseButton::Left),
+            2 => ui.release(MouseButton::Left),
+            _ => {}
+        }
+    };
+    count(
+        "a header that folds and unfolds",
+        &mut click_every([450.0, 185.0], 30),
+    );
+    count(
+        "a popup that comes and goes",
+        &mut click_every([450.0, 245.0], 30),
+    );
+}
+
 /// Two windows docked outside of the application's window, and one with a menu that sticks out.
 fn viewports_do_not_allocate() {
     let build = |ui: &mut Ui| {
@@ -290,6 +370,7 @@ fn viewports_do_not_allocate() {
         rect,
         work_rect: rect,
         scale: 1.25,
+        subpixels: Subpixels::Unknown,
     }]);
     ui.settle(build);
     ui.click([1020.0, 95.0], build);

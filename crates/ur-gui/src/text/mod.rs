@@ -19,7 +19,9 @@
 //! Takes the place of "ImFontAtlas" and "ImFont" in `imgui_draw.cpp`.
 
 mod atlas;
+mod bitmap;
 mod cache;
+mod color;
 mod face;
 mod font;
 mod hash;
@@ -36,7 +38,8 @@ use std::path::Path;
 pub use atlas::{Atlas, AtlasId, AtlasRect};
 pub(crate) use font::TextStyle;
 pub use font::{
-    DEFAULT_FONT_SIZE, Family, Font, FontEntry, FontError, FontId, HintEngine, Hinting, Weight,
+    Antialiasing, DEFAULT_FONT_SIZE, Family, Font, FontEntry, FontError, FontId, HintEngine,
+    Hinting, Weight,
 };
 pub(crate) use hash::FastMap;
 pub(crate) use layout::{GlyphQuad, TextRequest};
@@ -47,7 +50,8 @@ use face::Face;
 use itemize::{Cjk, Stack};
 use layout::{LineMetrics, Part};
 use library::Library;
-use raster::{Rasterizer, SUBPIXEL_BINS, Strike, StrikeKey};
+pub(crate) use raster::Smoothing;
+use raster::{MAX_SIZE, Rasterizer, Strike, StrikeKey};
 use shape::Shaper;
 
 /// Sizes that have not been used for this many frames may be dropped.
@@ -90,6 +94,8 @@ struct GlyphImage {
     pub top: f32,
     /// How much to enlarge what is in the atlas.
     pub stretch: f32,
+    /// It has colors of its own.
+    pub is_color: bool,
 }
 
 /// All fonts, and the glyphs of them that are in the [`Atlas`].
@@ -106,6 +112,8 @@ pub struct Fonts {
     /// The one asked for last, which is nearly always the next one too.
     last_strike: Option<(StrikeKey, usize)>,
     rasterizer: Rasterizer,
+    /// How the last text was drawn.
+    last_smoothing: Smoothing,
     /// What was asked for last, which is nearly always the font of the whole user interface.
     last_metrics: Option<((FontId, f32, f32), LineMetrics)>,
     shaper: Shaper,
@@ -147,6 +155,7 @@ impl Fonts {
             strike_index: FastMap::default(),
             last_strike: None,
             rasterizer: Rasterizer::default(),
+            last_smoothing: Smoothing::default(),
             last_metrics: None,
             shaper: Shaper::default(),
             cache: ParagraphCache::default(),
@@ -307,15 +316,42 @@ impl Fonts {
         self.language.get_or_insert_with(sys_locale::get_locale);
     }
 
+    /// What it comes down to for a font, if this is asked for around it. `has_stripes` tells
+    /// whether anything is known about the color stripes of the pixels.
+    pub(crate) fn smoothing(
+        &self,
+        font: FontId,
+        antialiasing: Antialiasing,
+        has_stripes: bool,
+    ) -> Smoothing {
+        match self.font(font).antialiasing.min(antialiasing) {
+            Antialiasing::None => Smoothing::None,
+            Antialiasing::Auto if has_stripes => Smoothing::Lcd,
+            _ => Smoothing::Greyscale,
+        }
+    }
+
     /// The glyphs of a face for a font at a physical size. The index stays the same until the
     /// next frame.
-    fn strike(&mut self, font: FontId, face: u32, size: F26Dot6) -> usize {
+    fn strike(
+        &mut self,
+        font: FontId,
+        face: u32,
+        size: F26Dot6,
+        mut smoothing: Smoothing,
+    ) -> usize {
+        if smoothing == Smoothing::Lcd && size > MAX_SIZE {
+            // Stripes that are stretched are as wide as pixels.
+            smoothing = Smoothing::Greyscale;
+        }
         let font = self.font(font);
         let key = StrikeKey {
             face,
             size,
             hinting: font.hinting,
             engine: font.hint_engine,
+            is_sharp: font.antialiasing == Antialiasing::None,
+            smoothing,
         };
         if let Some((last, index)) = self.last_strike
             && last == key
@@ -341,11 +377,11 @@ impl Fonts {
         x: F26Dot6,
         atlas: &mut Atlas,
     ) -> Option<GlyphImage> {
-        const BIN: i32 = 64 / SUBPIXEL_BINS;
-        // To the nearest bin.
-        let x = x + F26Dot6::from_bits(BIN / 2);
-        let bin = x.fract().to_bits() / BIN;
         let strike = &mut self.strikes[strike];
+        let bins = strike.key.smoothing.bins();
+        // To the nearest bin.
+        let x = x + F26Dot6::from_bits(32 / bins);
+        let bin = x.fract().to_bits() * bins / 64;
         let face = &self.faces[strike.key.face as usize];
         let glyph = strike.glyph(id.into(), bin as u32, face, &mut self.rasterizer, atlas)?;
         let stretch = strike.stretch;
@@ -354,6 +390,7 @@ impl Fonts {
             left: x.floor() as f32 + glyph.left as f32 * stretch,
             top: glyph.top as f32 * stretch,
             stretch,
+            is_color: glyph.is_color,
         })
     }
 

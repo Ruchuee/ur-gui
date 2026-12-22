@@ -16,6 +16,7 @@ const LANGUAGES: [&str; 5] = [
 pub struct Widgets {
     clicks: u32,
     checked: bool,
+    switched: bool,
     choice: u32,
     counter: i32,
     flags: u32,
@@ -42,6 +43,8 @@ impl Widgets {
                 ui.text("Thanks for clicking me!");
             }
             ui.checkbox("Checkbox", &mut self.checked);
+            ui.same_line();
+            ui.switch("Switch", &mut self.switched);
             for (i, name) in ["Radio a", "Radio b", "Radio c"].into_iter().enumerate() {
                 if i > 0 {
                     ui.same_line();
@@ -127,6 +130,8 @@ impl Widgets {
         ui.with_italic(|ui| ui.text("italic"));
         ui.same_line();
         ui.with_bold(|ui| ui.with_italic(|ui| ui.text("and both")));
+
+        ui.text("Emoji 😀 👍🏽 👩‍🚀 🇩🇪 ❤️ are part of the text.");
 
         // From fonts of the system, if there are any for them.
         ui.separator_text("Languages");

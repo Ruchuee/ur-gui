@@ -15,20 +15,46 @@
 mod docking;
 mod layout;
 mod lists;
+mod looks;
 mod popups;
 mod tables;
 mod values;
 mod widgets;
 mod windows;
 
-use ur_gui::style::Style;
+use ur_gui::draw::{Shadow, Subpixels};
+use ur_gui::math::Color;
+use ur_gui::style::{Col, Style};
+use ur_gui::text::Antialiasing;
 use ur_gui::{Config, Context, Slider, Ui, ViewportId, WindowFlags};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Theme {
     Dark,
     Light,
-    Classic,
+    ImGuiDark,
+    ImGuiLight,
+    ImGuiClassic,
+}
+
+impl Theme {
+    const ALL: [(&'static str, Self); 5] = [
+        ("Dark", Self::Dark),
+        ("Light", Self::Light),
+        ("Dear ImGui, dark", Self::ImGuiDark),
+        ("Dear ImGui, light", Self::ImGuiLight),
+        ("Dear ImGui, classic", Self::ImGuiClassic),
+    ];
+
+    fn style(self) -> Style {
+        match self {
+            Self::Dark => Style::dark(),
+            Self::Light => Style::light(),
+            Self::ImGuiDark => Style::imgui_dark(),
+            Self::ImGuiLight => Style::imgui_light(),
+            Self::ImGuiClassic => Style::imgui_classic(),
+        }
+    }
 }
 
 /// The demo window and the ones that can be opened from it, along with everything that can be
@@ -36,8 +62,11 @@ enum Theme {
 #[derive(Debug)]
 pub struct Demo {
     theme: Theme,
-    rounded: bool,
-    borders: bool,
+    /// Instead of blue, for the themes that have one color.
+    accent: Option<Color>,
+    has_shadows: bool,
+    is_animated: bool,
+    antialiasing: Antialiasing,
     font_scale: f32,
     config: Config,
     flags: WindowFlags,
@@ -52,6 +81,7 @@ pub struct Demo {
     lists: lists::Lists,
     tables: tables::Tables,
     popups: popups::Popups,
+    looks: looks::Looks,
     layout: layout::Layout,
     windows: windows::Windows,
     docking: docking::Docking,
@@ -67,8 +97,10 @@ impl Demo {
     pub fn new() -> Self {
         Self {
             theme: Theme::Dark,
-            rounded: false,
-            borders: false,
+            accent: None,
+            has_shadows: true,
+            is_animated: true,
+            antialiasing: Antialiasing::Auto,
             font_scale: 1.0,
             config: Config::default(),
             flags: WindowFlags::empty(),
@@ -81,6 +113,7 @@ impl Demo {
             lists: Default::default(),
             tables: Default::default(),
             popups: Default::default(),
+            looks: Default::default(),
             layout: Default::default(),
             windows: Default::default(),
             docking: Default::default(),
@@ -90,19 +123,22 @@ impl Demo {
     /// Applies the style and the configuration that were chosen in the demo window. Call it
     /// before each frame.
     pub fn configure(&self, ctx: &mut Context) {
-        let mut style = match self.theme {
-            Theme::Dark => Style::dark(),
-            Theme::Light => Style::light(),
-            Theme::Classic => Style::classic(),
+        let mut style = match (self.theme, self.accent) {
+            (Theme::Dark, Some(accent)) => Style::dark_with_accent(accent),
+            (Theme::Light, Some(accent)) => Style::light_with_accent(accent),
+            (theme, _) => theme.style(),
         };
-        if self.rounded {
-            style.window_rounding = 8.0;
-            style.child_rounding = 5.0;
-            style.frame_rounding = 4.0;
+        if !self.has_shadows {
+            style.window_shadow = Shadow::NONE;
+            style.popup_shadow = Shadow::NONE;
         }
-        if self.borders {
-            style.frame_border_size = 1.0;
+        if !self.is_animated {
+            style.hover_duration = 0.0;
+            style.toggle_duration = 0.0;
+            style.open_duration = 0.0;
+            style.popup_duration = 0.0;
         }
+        style.text_antialiasing = self.antialiasing;
         style.font_scale = self.font_scale;
         *ctx.style_mut() = style;
         // What the user has chosen for color inputs stays.
@@ -132,13 +168,14 @@ impl Demo {
     }
 
     /// The names of the headers in the demo window.
-    pub const SECTIONS: [&'static str; 7] = [
+    pub const SECTIONS: [&'static str; 8] = [
         "Configuration",
         "Basic widgets",
         "Numbers, text and colors",
         "Lists, trees and tabs",
         "Tables",
         "Popups and tooltips",
+        "Drawing and animation",
         "Layout and scrolling",
     ];
 
@@ -197,6 +234,7 @@ impl Demo {
             lists,
             tables,
             popups,
+            looks,
             layout,
         ] = Self::SECTIONS;
         ui.collapsing_header(configuration, |ui| self.configuration(ui));
@@ -212,24 +250,71 @@ impl Demo {
             });
         });
         ui.collapsing_header(popups, |ui| self.popups.show(ui));
+        ui.collapsing_header(looks, |ui| self.looks.show(ui));
         ui.collapsing_header(layout, |ui| self.layout.show(ui));
     }
 
     fn configuration(&mut self, ui: &mut Ui) {
         ui.separator_text("Style");
-        ui.radio_value("Dark", &mut self.theme, Theme::Dark);
+        let theme = Theme::ALL.iter().find(|(_, theme)| *theme == self.theme);
+        ui.combo("Theme", theme.map_or("", |(name, _)| name))
+            .show(|ui| {
+                for (name, theme) in Theme::ALL {
+                    ui.selectable_value(name, &mut self.theme, theme);
+                }
+            });
+        if matches!(self.theme, Theme::Dark | Theme::Light) {
+            let mut accent = self
+                .accent
+                .unwrap_or(self.theme.style().colors[Col::CheckboxSelectedBg]);
+            if ui.color_edit("Accent", &mut accent) {
+                self.accent = Some(accent);
+            }
+        }
+        ui.checkbox("Shadows", &mut self.has_shadows);
         ui.same_line();
-        ui.radio_value("Light", &mut self.theme, Theme::Light);
-        ui.same_line();
-        ui.radio_value("Classic", &mut self.theme, Theme::Classic);
-        ui.checkbox("Rounded", &mut self.rounded);
-        ui.same_line();
-        ui.checkbox("Borders", &mut self.borders);
+        ui.checkbox("Animations", &mut self.is_animated);
         let mut percent = (self.font_scale * 100.0).round() as i32;
         let slider = Slider::new("Font scale", &mut percent, 50..=200);
         if slider.format("%d %%").show(ui) {
             self.font_scale = percent as f32 / 100.0;
         }
+
+        ui.separator_text("Text");
+        for (name, antialiasing) in [
+            ("Smooth", Antialiasing::Auto),
+            ("Gray only", Antialiasing::Greyscale),
+            ("Sharp", Antialiasing::None),
+        ] {
+            ui.radio_value(name, &mut self.antialiasing, antialiasing);
+            ui.same_line();
+        }
+        ui.new_line();
+        let orders = [
+            ("As the system says", None),
+            ("Red, green, blue", Some(Subpixels::Rgb)),
+            ("Blue, green, red", Some(Subpixels::Bgr)),
+            ("Not known", Some(Subpixels::Unknown)),
+        ];
+        let order = &mut self.config.subpixels;
+        let current = orders.iter().find(|(_, other)| other == order);
+        ui.combo("Stripes", current.map_or("", |(name, _)| name))
+            .show(|ui| {
+                for (name, option) in orders {
+                    ui.selectable_value(name, order, option);
+                }
+            });
+        ui.item_tooltip(
+            "How the pixels of the screen are made up. If that is known, smooth text can make use \
+             of it, which makes it sharper.",
+        );
+
+        let uses_stripes = ui.viewport().subpixels != Subpixels::Unknown;
+        ui.text(if uses_stripes && self.antialiasing == Antialiasing::Auto {
+            "Text is smoothed for the color stripes of the screen."
+        } else {
+            "Text does not make use of the color stripes of the screen."
+        });
 
         ui.separator_text("Behavior");
         let config = &mut self.config;

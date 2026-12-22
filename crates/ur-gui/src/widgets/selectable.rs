@@ -2,7 +2,6 @@ use crate::Ui;
 use crate::id::visible_label;
 use crate::item::{ItemFlags, ItemOptions, ItemStatus};
 use crate::math::{Rect, Vec2, vec2};
-use crate::style::Col;
 use crate::widgets::ButtonFlags;
 
 bitflags::bitflags! {
@@ -200,16 +199,13 @@ impl<'a> Selectable<'a> {
         if is_visible {
             let highlighted = button.hovered || self.flags.contains(SelectableFlags::HIGHLIGHT);
             let rounding = self.rounding.unwrap_or(ui.style.selectable_rounding);
-            if highlighted || selected {
-                let color = ui.color(if button.held && highlighted {
-                    Col::HeaderActive
-                } else if highlighted {
-                    Col::HeaderHovered
-                } else {
-                    Col::Header
-                });
-                ui.draw_list().rect(rect).rounding(rounding).fill(color);
-            }
+            let level = match (highlighted, button.held) {
+                (true, true) => 2,
+                (true, false) => 1,
+                (false, _) => 0,
+            };
+            let color = ui.header_color(id, level, selected);
+            ui.draw_list().rect(rect).rounding(rounding).fill(color);
             if is_multi_select {
                 ui.draw_nav_cursor_always(rect, id, rounding);
             } else {

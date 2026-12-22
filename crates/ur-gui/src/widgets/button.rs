@@ -76,13 +76,19 @@ pub struct ButtonResponse {
 }
 
 impl ButtonResponse {
-    /// Picks one of three colors for something that is drawn like a button.
-    pub fn pick(self, normal: Col, hovered: Col, active: Col) -> Col {
+    /// 2 for pressed, 1 for hovered, 0 otherwise.
+    pub(crate) fn level(self) -> u8 {
         match (self.held && self.hovered, self.hovered) {
-            (true, _) => active,
-            (_, true) => hovered,
-            _ => normal,
+            (true, _) => 2,
+            (_, true) => 1,
+            _ => 0,
         }
+    }
+
+    /// Picks one of three colors for something that is drawn like a button.
+    /// [`Ui::button_color`] does the same, with a smooth transition between them.
+    pub fn pick(self, normal: Col, hovered: Col, active: Col) -> Col {
+        [normal, hovered, active][usize::from(self.level())]
     }
 }
 
@@ -138,8 +144,8 @@ impl Ui {
     ///         return false;
     ///     }
     ///     let button = ui.button_behavior(rect, id, ButtonFlags::empty());
-    ///     let color = button.pick(Col::Button, Col::ButtonHovered, Col::ButtonActive);
-    ///     let color = ui.color(color);
+    ///     let colors = [Col::Button, Col::ButtonHovered, Col::ButtonActive];
+    ///     let color = ui.button_color(id, button, colors[0], colors[1], colors[2]);
     ///     ui.draw_list().circle(rect.center(), 10.0).fill(color);
     ///     button.pressed
     /// }
@@ -438,7 +444,8 @@ impl Ui {
             return false;
         }
         let button = self.button_behavior(rect, id, flags);
-        let color = self.color(button.pick(Col::Button, Col::ButtonHovered, Col::ButtonActive));
+        let (normal, hovered, active) = (Col::Button, Col::ButtonHovered, Col::ButtonActive);
+        let color = self.button_color(id, button, normal, hovered, active);
         self.draw_nav_cursor(rect, id);
         self.draw_frame(rect, color, self.style.frame_rounding);
         let symbol = self.font.line_height;
@@ -454,6 +461,21 @@ impl Ui {
             thickness: self.style.symbol_arrow_thickness_factor,
         };
         self.draw_list().arrow(pos, size, dir, shape, color);
+    }
+
+    /// An arrow on its way from pointing right, at 0, to pointing down, at 1.
+    pub(crate) fn draw_turned_arrow(&mut self, pos: Vec2, size: f32, turned: f32) {
+        let color = self.color(Col::Text);
+        let shape = ArrowShape {
+            size: self.style.symbol_arrow_size_factor,
+            thickness: self.style.symbol_arrow_thickness_factor,
+        };
+        let center = pos + Vec2::splat(size * 0.5);
+        let angle = turned * std::f32::consts::FRAC_PI_2;
+        self.draw_list()
+            .with_transform(center, angle, Vec2::ZERO, |p| {
+                p.arrow(pos, size, Dir::Right, shape, color);
+            });
     }
 
     /// The background of a widget, with the border that the style asks for.
@@ -498,11 +520,18 @@ impl Ui {
         if !is_visible {
             return button.pressed;
         }
-        let background = self.color(if button.held {
-            Col::ButtonActive
+        let level = if button.hovered && button.held {
+            2
         } else {
-            Col::ButtonHovered
-        });
+            u8::from(button.hovered)
+        };
+        let colors = [
+            Color::TRANSPARENT,
+            self.color(Col::ButtonHovered),
+            self.color(Col::ButtonActive),
+        ];
+        let background = self.level_color(id, level, colors);
+        let rounding = self.style.frame_rounding;
         let color = self.color(Col::Text);
         let thickness = self.grid.length(1.0);
         let (center, arm) = (
@@ -510,10 +539,8 @@ impl Ui {
             size * 0.5 * std::f32::consts::FRAC_1_SQRT_2 - 1.0,
         );
         let mut p = self.draw_list();
-        if button.hovered {
-            p.rect(rect).fill(background);
-        }
-        self.draw_nav_cursor_with(rect, id, 0.0, true);
+        p.rect(rect).rounding(rounding).fill(background);
+        self.draw_nav_cursor_with(rect, id, rounding, true);
         let mut p = self.draw_list();
         for arm in [vec2(arm, arm), vec2(arm, -arm)] {
             p.line(center - arm, center + arm).stroke(color, thickness);
@@ -535,12 +562,17 @@ impl Ui {
         let is_visible = self.item_add(rect, Some(id));
         let button = self.button_behavior(rect, id, ButtonFlags::empty());
         if is_visible {
-            if button.hovered || button.held {
-                let color = button.pick(Col::Button, Col::ButtonHovered, Col::ButtonActive);
-                let color = self.color(color);
-                self.draw_list().rect(rect).fill(color);
-            }
-            self.draw_nav_cursor_with(rect, id, 0.0, true);
+            let idle = if button.held {
+                self.color(Col::Button)
+            } else {
+                Color::TRANSPARENT
+            };
+            let hovered = self.color(Col::ButtonHovered);
+            let colors = [idle, hovered, self.color(Col::ButtonActive)];
+            let color = self.level_color(id, button.level(), colors);
+            let rounding = self.style.frame_rounding;
+            self.draw_list().rect(rect).rounding(rounding).fill(color);
+            self.draw_nav_cursor_with(rect, id, rounding, true);
             if node.is_some() {
                 let color = self.color(Col::Text);
                 self.draw_list().menu_arrow(rect.min, size, color);
@@ -638,7 +670,8 @@ impl<'a> Button<'a> {
             return false;
         }
         let button = ui.button_behavior(rect, id, self.flags);
-        let color = ui.color(button.pick(Col::Button, Col::ButtonHovered, Col::ButtonActive));
+        let (normal, hovered, active) = (Col::Button, Col::ButtonHovered, Col::ButtonActive);
+        let color = ui.button_color(id, button, normal, hovered, active);
         ui.draw_nav_cursor(rect, id);
         ui.draw_frame(rect, color, ui.style.frame_rounding);
         ui.mark_next_text("[", "]");

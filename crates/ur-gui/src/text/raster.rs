@@ -6,20 +6,51 @@ use skrifa::outline::{
     DrawSettings, Engine, HintingInstance, HintingOptions, OutlinePen, SmoothMode, Target,
 };
 use skrifa::prelude::Size;
+use skrifa::raw::TableProvider;
 use zeno::{Command, Mask, Placement, Scratch, Vector};
 
+use super::bitmap::{self, Bitmap};
+use super::color::{self, ColorImage};
 use super::face::Face;
 use super::font::{HintEngine, Hinting};
 use super::table::Table;
 use super::{Atlas, AtlasId};
 use crate::math::F26Dot6;
 
-/// Positions of a glyph within a pixel that get a rasterization of their own.
-pub(super) const SUBPIXEL_BINS: i32 = 4;
+/// How much of each pixel a glyph covers, and in which detail that is known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Smoothing {
+    /// All or nothing.
+    None,
+    #[default]
+    Greyscale,
+    /// For each of the three color stripes of a pixel.
+    Lcd,
+}
+
+/// No more than this many [`bins`](Smoothing::bins).
+const MAX_BINS: u32 = 4;
+
+impl Smoothing {
+    /// Positions of a glyph within a pixel that get a rasterization of their own.
+    pub fn bins(self) -> i32 {
+        match self {
+            // Without partly covered pixels, they would only differ in their mistakes.
+            Self::None => 1,
+            Self::Greyscale => MAX_BINS as i32,
+            // One for each stripe.
+            Self::Lcd => 3,
+        }
+    }
+}
+
+/// Spreads the coverage of a stripe over its neighbors, so that the colors of letters are not as
+/// visible. This is the default filter of FreeType. Its sum is 256.
+const LCD_FILTER: [u32; 5] = [0x08, 0x4d, 0x56, 0x4d, 0x08];
 
 /// Larger glyphs than this many physical pixels per em are stretched, which keeps huge text
 /// from filling the atlas.
-const MAX_SIZE: F26Dot6 = F26Dot6::from_int(512);
+pub(super) const MAX_SIZE: F26Dot6 = F26Dot6::from_int(512);
 
 /// All that decides what a glyph looks like, except for its position within a pixel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -29,6 +60,9 @@ pub(super) struct StrikeKey {
     pub size: F26Dot6,
     pub hinting: Hinting,
     pub engine: HintEngine,
+    /// The font is never smoothed, so its instructions can be told.
+    pub is_sharp: bool,
+    pub smoothing: Smoothing,
 }
 
 /// A rasterized glyph.
@@ -38,6 +72,8 @@ pub(super) struct Glyph {
     /// The upper-left corner relative to the pixel that the glyph's origin is in.
     pub left: i32,
     pub top: i32,
+    /// It has colors of its own.
+    pub is_color: bool,
 }
 
 /// The glyphs of one face at one size.
@@ -52,9 +88,11 @@ pub(super) struct Strike {
     hinter: Option<HintingInstance>,
     /// By glyph ID, the widths after hinting.
     advances: Table<Option<F26Dot6>>,
-    /// By glyph ID times [`SUBPIXEL_BINS`], plus the bin. `None` for glyphs without a shape,
-    /// such as spaces.
+    /// By glyph ID times [`MAX_BINS`], plus the bin. `None` for glyphs without a shape, such as
+    /// spaces.
     glyphs: Table<Option<Glyph>>,
+    /// What these take up in the atlas.
+    atlas_ids: Vec<AtlasId>,
 }
 
 impl Strike {
@@ -75,6 +113,7 @@ impl Strike {
             hinter,
             advances: Table::default(),
             glyphs: Table::default(),
+            atlas_ids: Vec::new(),
         }
     }
 
@@ -101,7 +140,8 @@ impl Strike {
         advance
     }
 
-    /// The glyph in one of the [`SUBPIXEL_BINS`], rasterized if it is not in the atlas yet.
+    /// The glyph in one of the [`bins`](Smoothing::bins), rasterized if it is not in the atlas
+    /// yet.
     #[inline]
     pub fn glyph(
         &mut self,
@@ -111,16 +151,99 @@ impl Strike {
         rasterizer: &mut Rasterizer,
         atlas: &mut Atlas,
     ) -> Option<Glyph> {
-        let index = id.to_u32() * SUBPIXEL_BINS as u32 + bin;
+        let index = id.to_u32() * MAX_BINS + bin;
         if let Some(glyph) = self.glyphs.get(index) {
             return glyph;
         }
-        let glyph = self.rasterize(id, bin, face, rasterizer, atlas);
-        self.glyphs.insert(index, glyph);
-        glyph
+        self.add_glyph(id, bin, face, rasterizer, atlas)
     }
 
     #[cold]
+    fn add_glyph(
+        &mut self,
+        id: GlyphId,
+        bin: u32,
+        face: &Face,
+        rasterizer: &mut Rasterizer,
+        atlas: &mut Atlas,
+    ) -> Option<Glyph> {
+        let index = id.to_u32() * MAX_BINS;
+        let image = if face.has_images() {
+            self.image(id, face, atlas)
+        } else {
+            None
+        };
+        let Some(image) = image else {
+            let glyph = self.rasterize(id, bin, face, rasterizer, atlas);
+            self.atlas_ids.extend(glyph.map(|glyph| glyph.id));
+            self.glyphs.insert(index + bin, glyph);
+            return glyph;
+        };
+        self.atlas_ids.push(image.id);
+        // Always on whole pixels. The same one does for all positions, some of which are closer to
+        // the next pixel.
+        let bins = self.key.smoothing.bins() as u32;
+        for bin in 0..bins {
+            let left = image.left + i32::from(bin * 2 >= bins);
+            self.glyphs
+                .insert(index + bin, Some(Glyph { left, ..image }));
+        }
+        self.glyphs.get(index + bin).flatten()
+    }
+
+    /// The glyph as a painting or an image, if the font has it as one of these and it should be
+    /// used.
+    fn image(&self, id: GlyphId, face: &Face, atlas: &mut Atlas) -> Option<Glyph> {
+        let font = face.font();
+        let size = self.size.ppem().unwrap_or_default();
+        let units = font.head().ok()?.units_per_em();
+        let color = font.color_glyphs().get(id);
+        let color = color.and_then(|glyph| color::paint(&glyph, face, size));
+        let bitmap = match color {
+            Some(image) => Bitmap::Color(image),
+            None => bitmap::draw(&font.bitmap_strikes(), id, size, units)?,
+        };
+        let is_color = matches!(bitmap, Bitmap::Color(_));
+        let ColorImage {
+            left,
+            top,
+            width,
+            height,
+            pixels,
+        } = match bitmap {
+            Bitmap::Color(image) => image,
+            // Those are for screens from a time without smooth letters.
+            Bitmap::Coverage(_) if face.has_outline(id) => return None,
+            Bitmap::Coverage(image) => image,
+        };
+        let pack = |channel: f32| (channel * 255.0 + 0.5) as u8;
+        let row_of = |row: u32| pixels.chunks_exact(width as usize).nth(row as usize);
+        let id = if is_color {
+            let id = atlas.insert_color(width, height)?;
+            atlas.write_rows(id, |row, texels| {
+                let texels = texels.as_chunks_mut::<4>().0.iter_mut();
+                for (texel, pixel) in texels.zip(row_of(row).unwrap_or_default()) {
+                    *texel = pixel.map(pack);
+                }
+            });
+            id
+        } else {
+            let id = atlas.insert(width, height)?;
+            atlas.write_rows(id, |row, texels| {
+                for (texel, pixel) in texels.iter_mut().zip(row_of(row).unwrap_or_default()) {
+                    *texel = pack(pixel[3]);
+                }
+            });
+            id
+        };
+        Some(Glyph {
+            id,
+            left,
+            top,
+            is_color,
+        })
+    }
+
     fn rasterize(
         &self,
         id: GlyphId,
@@ -147,7 +270,15 @@ impl Strike {
             path.embolden(extra, hinted);
         }
 
-        let offset = Vector::new(bin as f32 / SUBPIXEL_BINS as f32, 0.0);
+        let smoothing = self.key.smoothing;
+        let mut offset = Vector::new(bin as f32 / smoothing.bins() as f32, 0.0);
+        if smoothing == Smoothing::Lcd {
+            // Each stripe is like a pixel of its own.
+            offset.x *= 3.0;
+            for point in path.commands.iter_mut().flat_map(points_of) {
+                point.x *= 3.0;
+            }
+        }
         let Rasterizer {
             path,
             scratch,
@@ -163,24 +294,81 @@ impl Strike {
                 size = [width, height];
             });
         let [width, height] = size;
-        let id = atlas.insert(width, height)?;
+        if width == 0 || height == 0 {
+            return None;
+        }
         mask.clear();
         mask.resize(width as usize * height as usize, 0);
-        let Placement { left, top, .. } = builder.render_into(mask, None);
-        atlas.write_rows(id, |row, texels| {
+        let Placement { mut left, top, .. } = builder.render_into(mask, None);
+        let row_of = |row: u32| {
             let start = row as usize * width as usize;
-            texels.copy_from_slice(&mask[start..start + width as usize]);
-        });
-        Some(Glyph { id, left, top })
+            &mask[start..start + width as usize]
+        };
+        let id = match smoothing {
+            Smoothing::None => {
+                let id = atlas.insert(width, height)?;
+                atlas.write_rows(id, |row, texels| {
+                    for (texel, coverage) in texels.iter_mut().zip(row_of(row)) {
+                        *texel = if *coverage >= 128 { 255 } else { 0 };
+                    }
+                });
+                id
+            }
+            Smoothing::Greyscale => {
+                let id = atlas.insert(width, height)?;
+                atlas.write_rows(id, |row, texels| texels.copy_from_slice(row_of(row)));
+                id
+            }
+            Smoothing::Lcd => {
+                // The filter reaches two stripes further on either side.
+                let first = (left - 2).div_euclid(3);
+                let last = (left + width as i32 + 1).div_euclid(3);
+                let id = atlas.insert((last - first + 1) as u32, height)?;
+                atlas.write_rows_per_channel(id, |row, texels| {
+                    filter_lcd(row_of(row), first * 3 - left, texels);
+                });
+                left = first;
+                id
+            }
+        };
+        Some(Glyph {
+            id,
+            left,
+            top,
+            is_color: false,
+        })
     }
 
     /// The space the glyphs take up in the atlas.
     pub fn atlas_area(&self, atlas: &Atlas) -> u64 {
-        self.atlas_ids().map(|id| atlas.area(id)).sum()
+        self.atlas_ids.iter().map(|&id| atlas.area(id)).sum()
     }
 
     pub fn atlas_ids(&self) -> impl Iterator<Item = AtlasId> {
-        self.glyphs.values().flatten().map(|glyph| glyph.id)
+        self.atlas_ids.iter().copied()
+    }
+}
+
+/// Turns coverage per stripe into texels with one value for each of red, green and blue. The first
+/// texel starts at `start` in the coverage, which can be outside of it.
+fn filter_lcd(coverage: &[u8], start: i32, texels: &mut [u8]) {
+    let at = |stripe: i32| {
+        let coverage = usize::try_from(stripe).ok().and_then(|i| coverage.get(i));
+        coverage.map_or(0, |&coverage| u32::from(coverage))
+    };
+    for (texel, stripe) in texels
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip((start..).step_by(3))
+    {
+        let filtered = |channel: i32| {
+            let taps = (stripe + channel - 2..).zip(LCD_FILTER);
+            let sum: u32 = taps.map(|(stripe, weight)| at(stripe) * weight).sum();
+            (sum >> 8) as u8
+        };
+        let [r, g, b] = [0, 1, 2].map(filtered);
+        *texel = [r, g, b, g];
     }
 }
 
@@ -205,6 +393,10 @@ fn hinting_options(key: StrikeKey, size: F26Dot6, face: &mut Face) -> Option<Hin
     } else {
         Engine::Auto(Some(face.glyph_styles()))
     };
+    if key.is_sharp && key.hinting == Hinting::Full {
+        let target = Target::Mono;
+        return Some(HintingOptions { engine, target });
+    }
     let target = Target::Smooth {
         mode,
         // Fonts take this as permission to make horizontal strokes a fraction of a pixel
@@ -225,8 +417,8 @@ pub(super) struct Rasterizer {
 
 /// An outline with y pointing down.
 #[derive(Default)]
-struct Path {
-    commands: Vec<Command>,
+pub(super) struct Path {
+    pub commands: Vec<Command>,
     /// The points of one contour, for making it bold.
     points: Vec<Vector>,
 }
@@ -307,7 +499,7 @@ impl Path {
     }
 }
 
-fn points_of(command: &mut Command) -> impl Iterator<Item = &mut Vector> {
+pub(super) fn points_of(command: &mut Command) -> impl Iterator<Item = &mut Vector> {
     let points = match command {
         Command::MoveTo(a) | Command::LineTo(a) => [Some(a), None, None],
         Command::QuadTo(a, b) => [Some(a), Some(b), None],
@@ -394,6 +586,23 @@ mod tests {
             assert_eq!(bounds(&mut path, 0), [0.0, 10.5, -10.0, 0.0]);
             assert_eq!(bounds(&mut path, 1), [3.5, 7.0, -7.0, -3.0]);
         }
+    }
+
+    #[test]
+    fn coverage_is_spread_over_neighboring_stripes() {
+        // A pixel that is covered completely, from its second stripe on.
+        let mut texels = [0; 12];
+        filter_lcd(&[255; 3], -4, &mut texels);
+        let channels: Vec<u8> = texels.chunks(4).flat_map(|t| [t[0], t[1], t[2]]).collect();
+        let sum: u32 = channels.iter().map(|&c| u32::from(c)).sum();
+        // All of it, but for rounding down.
+        assert!((3 * 250..=3 * 255).contains(&sum), "{sum}");
+        assert_eq!(channels[..2], [0, 0]);
+        let covered = &channels[2..9];
+        // The same from both sides.
+        assert!(covered.iter().eq(covered.iter().rev()));
+        assert_eq!(covered.iter().max(), Some(&covered[3]));
+        assert!(covered[0] > 0);
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! Ported from `Begin` and `End` in `imgui.cpp`.
 
 use super::{
-    ChildFlags, Cond, HOST_CONTENT, Role, StackEntry, WindowFlags, WindowIdx, WindowRequest,
+    ChildFlags, Cond, Entrance, HOST_CONTENT, Role, StackEntry, WindowFlags, WindowIdx,
+    WindowRequest,
 };
 use crate::Ui;
 use crate::id::Id;
@@ -156,6 +157,7 @@ impl Ui {
         window.begin_count += 1;
         if is_first {
             self.update_window_visibility(idx);
+            self.update_entrance(idx);
         }
         // Set by items. What has been drawn up to now does not count.
         self.windows[idx].write_accessed = false;
@@ -921,6 +923,49 @@ impl Ui {
             // Still what it was when it could be seen.
             window.nav.next_layers = window.nav.layers;
         }
+    }
+
+    /// Windows and popups fade in, and popups grow a little from where they were opened. It only
+    /// changes how they are drawn, so they can be used right away.
+    fn update_entrance(&mut self, idx: WindowIdx) {
+        let duration = self.style.popup_duration;
+        let frame = self.frame_count;
+        let window = &mut self.windows[idx];
+        window.entrance = None;
+        if duration <= 0.0 || window.is_inside_parent() {
+            return;
+        }
+        let (id, role) = (window.id, window.role);
+        // What is there when the application starts has not just been opened.
+        if window.appearing && (role != Role::Window || frame > 3) {
+            self.start_switch(id, 0.0);
+        }
+        if self.windows[idx].hidden {
+            self.animations.hold(id, frame);
+            return;
+        }
+        let shown = self.switch_value(id, 1.0, duration);
+        // Around one with a window of the system, there is nothing that could be seen through it.
+        let is_outside = self.windows[self.windows[idx].dock_root].owns_viewport;
+        if shown >= 1.0 || is_outside {
+            return;
+        }
+        let rect = self.windows[idx].rect();
+        let origin = if role.is_popup() && role != Role::Modal {
+            let popup = &self.popups.open[self.popups.depth - 1];
+            popup.pos.clamp(rect.min, rect.max)
+        } else {
+            rect.center()
+        };
+        let scale = match role {
+            Role::Tooltip => 1.0,
+            _ => 0.95 + 0.05 * shown,
+        };
+        self.windows[idx].entrance = Some(Entrance {
+            origin,
+            scale,
+            alpha: shown,
+        });
     }
 
     /// Lets the application ask about the title bar right after the window has begun.

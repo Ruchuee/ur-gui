@@ -300,12 +300,7 @@ impl Ui {
                 // This is where it is going to appear, whether it gets the focus or not.
                 viewports.bring_to_front(id);
                 self.update_viewport_monitor(id);
-                let density = self.viewports[id].grid.density();
-                let viewport = &mut self.viewports[id];
-                self.shared.set_full_clip_rect(rect);
-                viewport.background.reset(&self.shared, density);
-                viewport.foreground.reset(&self.shared, density);
-                viewport.dim.reset(&self.shared, density);
+                self.viewports[id].reset_lists(&mut self.shared);
                 id
             }
         };

@@ -30,6 +30,10 @@ impl<'p, 'a, G> Shape<'p, 'a, G> {
             options: StrokeOptions::default(),
         }
     }
+
+    pub(super) fn parts(&mut self) -> (&G, &mut Painter<'a>) {
+        (&self.geometry, self.painter)
+    }
 }
 
 /// A shape with an outline.
@@ -105,11 +109,12 @@ impl<G: Stroke> Shape<'_, '_, G> {
 
 impl<G: Filled> Shape<'_, '_, G> {
     /// Fills the inside.
-    pub fn fill(&mut self, fill: impl Into<Fill>) {
-        let Fill::Solid(color) = fill.into();
-        self.geometry.fill(FillArgs {
-            painter: self.painter,
-            color,
+    pub fn fill<'s>(&mut self, fill: impl Into<Fill<'s>>) {
+        let Self {
+            painter, geometry, ..
+        } = self;
+        painter.fill_with(fill.into(), |painter, color| {
+            geometry.fill(FillArgs { painter, color });
         });
     }
 }
@@ -213,9 +218,9 @@ impl Shape<'_, '_, Polyline<'_>> {
 
 #[derive(Debug)]
 pub struct RectShape {
-    rect: Rect,
-    rounding: f32,
-    corners: Corners,
+    pub(super) rect: Rect,
+    pub(super) rounding: f32,
+    pub(super) corners: Corners,
 }
 
 impl RectShape {

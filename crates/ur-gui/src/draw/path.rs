@@ -400,19 +400,21 @@ impl<'p, 'a> Path<'p, 'a> {
     }
 
     /// Fills the shape, which has to be convex, and clears the path.
-    pub fn fill(&mut self, fill: impl Into<Fill>) {
-        let Fill::Solid(color) = fill.into();
+    pub fn fill<'s>(&mut self, fill: impl Into<Fill<'s>>) {
         let points = self.painter.take_path();
-        self.painter.add_convex_filled(&points, color, false);
+        self.painter.fill_with(fill.into(), |painter, color| {
+            painter.add_convex_filled(&points, color, false);
+        });
         self.painter.recycle_path(points);
     }
 
     /// Fills the shape, which may be concave but must not have holes or intersect itself,
     /// and clears the path. Takes time quadratic in the number of points.
-    pub fn fill_concave(&mut self, fill: impl Into<Fill>) {
-        let Fill::Solid(color) = fill.into();
+    pub fn fill_concave<'s>(&mut self, fill: impl Into<Fill<'s>>) {
         let points = self.painter.take_path();
-        self.painter.add_concave_filled(&points, color);
+        self.painter.fill_with(fill.into(), |painter, color| {
+            painter.add_concave_filled(&points, color);
+        });
         self.painter.recycle_path(points);
     }
 

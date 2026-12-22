@@ -141,22 +141,25 @@ Constraints that are already reflected in the design:
 
 ### Results
 
-After milestone 9, in microseconds per frame on one core of a
-notebook processor, and what it was after milestone 8:
+After milestone 11, in microseconds per frame on one core of a
+notebook processor. The first two columns are in the style of Dear ImGui, which draws the same with
+both. The last one is in the default style, which has round corners, borders and shadows:
 
-| Scene | Dear ImGui | ur-gui | Ratio | Before |
+| Scene | Dear ImGui | ur-gui | Ratio | Default style |
 | --- | ---: | ---: | ---: | ---: |
-| 240 visible widgets | 31 | 45 | 1.5 | 47 |
-| 100 windows | 81 | 102 | 1.3 | 99 |
-| 5000 buttons, most out of sight | 151 | 158 | 1.0 | 155 |
+| 240 visible widgets | 31 | 48 | 1.6 | 80 |
+| 100 windows | 80 | 110 | 1.4 | 190 |
+| 5000 buttons, most out of sight | 153 | 161 | 1.1 | 165 |
 | 4800 characters of text | 25 | 22 | 0.9 | 22 |
-| 210 sliders, inputs, combo boxes and the like | 55 | 87 | 1.6 | 88 |
-| 450 visible cells of a table with 100,000 rows | 76 | 82 | 1.1 | 80 |
-| 48 docked windows, three to a place | 34 | 56 | 1.6 | |
+| 210 sliders, inputs, combo boxes and the like | 55 | 90 | 1.6 | 115 |
+| 450 visible cells of a table with 100,000 rows | 73 | 79 | 1.1 | 74 |
+| 48 docked windows, three to a place | 34 | 59 | 1.7 | 59 |
 
 Text is faster than in Dear ImGui now, although it is shaped. Goal 1 is not reached yet for
 the rest: the number of vertices and draw commands is the same, but smooth shapes, above
 all circles and rounded corners, take longer to compute.
+
+A shadow takes about 0.8 µs per window.
 
 Text that was not there in the last frames has to be shaped first. That takes about 0.1 µs
 per character for Latin letters and 0.4 µs for Arabic ones.

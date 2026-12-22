@@ -13,7 +13,7 @@ use crate::input::{Owner, RouteContext};
 use crate::item::ItemFlags;
 use crate::math::{Color, Rect, Vec2};
 use crate::style::{Col, Style, StyleVar};
-use crate::text::{FontId, TextStyle, Weight};
+use crate::text::{Antialiasing, FontId, TextStyle, Weight};
 
 impl Ui {
     pub(crate) fn id_scope(&self) -> Id {
@@ -175,6 +175,20 @@ impl Ui {
         self.set_font_style(style);
         let result = content(self);
         self.set_font_style(previous);
+        result
+    }
+
+    /// Changes how the edges of letters are smoothed. A font that wants less smoothing than this
+    /// still gets less.
+    pub fn with_text_antialiasing<R>(
+        &mut self,
+        antialiasing: Antialiasing,
+        content: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let previous = self.shared.antialiasing();
+        self.shared.set_antialiasing(antialiasing);
+        let result = content(self);
+        self.shared.set_antialiasing(previous);
         result
     }
 

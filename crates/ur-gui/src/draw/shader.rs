@@ -23,7 +23,7 @@
 //!
 //! There are two variants of each, for devices with and without dual-source blending.
 
-use super::DrawData;
+use super::{DrawData, Subpixels};
 use crate::texture::{TextureFormat, TextureId, TextureKind};
 
 macro_rules! dual_source {
@@ -93,7 +93,9 @@ pub struct ViewportInfo {
     /// [`TextGamma`](super::TextGamma).
     gamma: f32,
     contrast: f32,
-    padding: [f32; 2],
+    /// 1 if the stripes of a pixel are blue, green and red.
+    is_bgr: u32,
+    padding: f32,
 }
 
 impl ViewportInfo {
@@ -115,7 +117,8 @@ impl ViewportInfo {
             offset: [-1.0 - data.pos.x * scale[0], -1.0 - data.pos.y * scale[1]],
             gamma: data.text_gamma.gamma,
             contrast: data.text_gamma.contrast,
-            padding: [0.0; 2],
+            is_bgr: (data.subpixels == Subpixels::Bgr).into(),
+            padding: 0.0,
         }
     }
 }

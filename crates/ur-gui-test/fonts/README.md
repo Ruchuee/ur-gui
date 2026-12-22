@@ -18,6 +18,9 @@ and common punctuation, those for other scripts little more than the texts in
 | `NotoSansDevanagari.ttf` | Noto Sans Devanagari, the regular instance | As above | Reordered and combined letters |
 | `NotoSansThai.ttf` | Noto Sans Thai, the regular instance | As above | Marks in two levels |
 | `NotoSansCJKjp.otf` | Noto Sans CJK JP 2.004, the regular instance | As above | Line breaks without spaces |
+| `NotoColorEmoji.ttf` | Noto Color Emoji 2.051 | [SIL Open Font License 1.1](Noto.LICENSE.txt) | Glyphs as images, and emoji of several characters |
+| `TestColor.ttf` | `make_color_fonts.py` | Part of ur-gui | Glyphs as layers, gradients and combinations of them |
+| `TestImages.ttf` | `make_color_fonts.py` | Part of ur-gui | Images in the format of macOS, in two sizes |
 
 TeX Gyre Heros: copyright 2006, 2009 B. Jackowski and J.M. Nowacki, on behalf of
 the TeX users groups. The complete original fonts are available from

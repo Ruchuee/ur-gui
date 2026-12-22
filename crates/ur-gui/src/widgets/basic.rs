@@ -2,14 +2,16 @@ use std::fmt::Write;
 use std::ops::{BitAnd, BitOr, Not};
 
 use crate::Ui;
-use crate::id::visible_label;
+use crate::anim::mix;
+use crate::id::{Id, visible_label};
 use crate::item::ItemFlags;
-use crate::math::{Rect, Vec2, vec2};
+use crate::math::{Color, Rect, Vec2, vec2};
 use crate::style::Col;
 use crate::widgets::{ButtonFlags, ButtonResponse};
 
 /// A square or round box with a label.
 struct ToggleBox {
+    id: Id,
     rect: Rect,
     response: ButtonResponse,
 }
@@ -17,20 +19,23 @@ struct ToggleBox {
 impl Ui {
     /// What checkboxes and radio buttons have in common. `None` if it cannot be seen.
     ///
-    /// `mark` stands for its state where there is only text.
-    fn toggle_box(&mut self, label: &str, mark: &'static str) -> Option<ToggleBox> {
+    /// `mark` stands for its state where there is only text, and `width` is how wide the box is
+    /// compared to its height.
+    fn toggle_box(&mut self, label: &str, mark: &'static str, width: f32) -> Option<ToggleBox> {
         if self.is_skipping() {
             return None;
         }
         let id = self.id(label);
         let label = visible_label(label);
         let label_size = self.text_size(label);
-        let side = self.frame_height();
+        let frame_height = self.frame_height();
+        let side = self.grid.length(frame_height * self.style.toggle_size);
+        let box_size = vec2(self.grid.round1(side * width), side);
         let spacing = self.style.item_inner_spacing.x;
         let width = if label.is_empty() {
-            side
+            box_size.x
         } else {
-            side + spacing + label_size.x
+            box_size.x + spacing + label_size.x
         };
         let pos = self.cursor_pos();
         let height = label_size.y + self.style.frame_padding.y * 2.0;
@@ -45,14 +50,38 @@ impl Ui {
         }
         self.draw_nav_cursor(rect, id);
         let color = self.color(Col::Text);
-        let label_pos = pos + vec2(side + spacing, self.style.frame_padding.y);
+        let label_pos = pos + vec2(box_size.x + spacing, self.style.frame_padding.y);
         self.mark_next_text(mark, "");
         self.note_text(label_pos, label);
         self.draw_list().text(label_pos, label).fill(color);
+        let top = self.grid.round1((frame_height - side) * 0.5);
         Some(ToggleBox {
-            rect: Rect::from_min_size(pos, [side, side]),
+            id,
+            rect: Rect::from_min_size(pos + vec2(0.0, top), box_size),
             response,
         })
+    }
+
+    /// How far something is on, from 0 to 1, right after it may have been `pressed`.
+    fn toggled(&mut self, id: Id, on: bool, pressed: bool) -> f32 {
+        let target = f32::from(u8::from(on));
+        let duration = self.style.toggle_duration;
+        if pressed && duration > 0.0 {
+            self.start_switch(id, 1.0 - target);
+        }
+        self.switch_value(id, target, duration)
+    }
+
+    /// The background of something that is on, off or in between.
+    fn toggle_color(&mut self, id: Id, response: ButtonResponse, on: f32) -> Color {
+        let selected = self.color(Col::CheckboxSelectedBg);
+        let text = self.color(Col::Text);
+        // It stays recognizable as being on, and gets a little lighter, or darker if text is dark.
+        let selected = [0.0, 0.12, 0.2].map(|t| selected.lerp(text.with_alpha(selected.a), t));
+        let normal = [Col::FrameBg, Col::FrameBgHovered, Col::FrameBgActive];
+        let normal = normal.map(|col| self.color(col));
+        let colors = std::array::from_fn(|i| mix(normal[i], selected[i], on));
+        self.level_color(id, response.level(), colors)
     }
 
     /// A box to be ticked. Returns whether it was clicked, and thereby `value` changed.
@@ -64,20 +93,15 @@ impl Ui {
         } else {
             "[ ]"
         };
-        let Some(ToggleBox { rect, response }) = self.toggle_box(label, mark) else {
+        let Some(ToggleBox { id, rect, response }) = self.toggle_box(label, mark, 1.0) else {
             return false;
         };
         if response.pressed {
             *value = !*value;
         }
         let is_mixed = self.items.last.flags.contains(ItemFlags::MIXED_VALUE);
-        let background = if *value || is_mixed {
-            Col::CheckboxSelectedBg
-        } else {
-            Col::FrameBg
-        };
-        let background = response.pick(background, Col::FrameBgHovered, Col::FrameBgActive);
-        let background = self.color(background);
+        let on = self.toggled(id, *value || is_mixed, response.pressed && !is_mixed);
+        let background = self.toggle_color(id, response, on);
         self.draw_frame(rect, background, self.style.frame_rounding);
         let color = self.color(Col::CheckMark);
         let side = rect.width();
@@ -86,10 +110,51 @@ impl Ui {
         if is_mixed {
             let square = rect.expand(Vec2::splat(-large));
             self.draw_list().rect(square).fill(color);
-        } else if *value {
-            let pos = rect.min + Vec2::splat(small);
-            self.draw_list().check_mark(pos, side - small * 2.0, color);
+        } else if on > 0.0 {
+            // It grows while it appears.
+            let size = (side - small * 2.0) * (0.6 + 0.4 * on);
+            let pos = if on < 1.0 {
+                rect.center() - Vec2::splat(size * 0.5)
+            } else {
+                rect.min + Vec2::splat(small)
+            };
+            self.draw_list()
+                .check_mark(pos, size, color.multiply_alpha(on));
         }
+        response.pressed
+    }
+
+    /// A switch, for something that takes effect right away. Otherwise it is like a
+    /// [`checkbox`](Self::checkbox). Returns whether it was clicked, and thereby `value` changed.
+    pub fn switch(&mut self, label: &str, value: &mut bool) -> bool {
+        let mark = if *value { "[on]" } else { "[off]" };
+        let Some(ToggleBox { id, rect, response }) = self.toggle_box(label, mark, 1.75) else {
+            return false;
+        };
+        if response.pressed {
+            *value = !*value;
+        }
+        let on = self.toggled(id, *value, response.pressed);
+        let background = self.toggle_color(id, response, on);
+        self.draw_frame(rect, background, rect.height() * 0.5);
+        // In between, the knob is a little longer, as if it was made of something soft.
+        let gap = self
+            .grid
+            .length(rect.height() * 0.15)
+            .max(self.grid.pixel());
+        let radius = rect.height() * 0.5 - gap;
+        let stretch = radius * (1.0 - (on * 2.0 - 1.0).abs()) * 0.4;
+        let left = rect.min.x + gap + (rect.width() - rect.height()) * on - stretch * on;
+        let knob = Rect::new(
+            [left, rect.min.y + gap],
+            [left + radius * 2.0 + stretch, rect.max.y - gap],
+        );
+        let color = mix(
+            self.color(Col::TextDisabled),
+            self.color(Col::CheckMark),
+            on,
+        );
+        self.draw_list().rect(knob).rounding(radius).fill(color);
         response.pressed
     }
 
@@ -122,22 +187,28 @@ impl Ui {
     /// whether it was clicked.
     pub fn radio_button(&mut self, label: &str, selected: bool) -> bool {
         let mark = if selected { "(x)" } else { "( )" };
-        let Some(ToggleBox { rect, response }) = self.toggle_box(label, mark) else {
+        let Some(ToggleBox { id, rect, response }) = self.toggle_box(label, mark, 1.0) else {
             return false;
         };
-        let background = response.pick(Col::FrameBg, Col::FrameBgHovered, Col::FrameBgActive);
-        let background = self.color(background);
+        let is_mixed = self.items.last.flags.contains(ItemFlags::MIXED_VALUE);
+        // The application only knows in the next frame that it is the chosen one now.
+        if response.pressed && !selected && self.style.toggle_duration > 0.0 {
+            self.start_switch(id, 0.0);
+        }
+        let target = f32::from(u8::from(selected && !is_mixed));
+        let on = self.switch_value(id, target, self.style.toggle_duration);
+        let background = self.toggle_color(id, response, on);
         let color = self.color(Col::CheckMark);
         let border = self.style.frame_border_size;
         let (border_color, shadow) = (self.color(Col::Border), self.color(Col::BorderShadow));
-        let is_mixed = self.items.last.flags.contains(ItemFlags::MIXED_VALUE);
         let pixel = self.grid.pixel();
-        let inset = self.grid.floor1(rect.width() / 6.0).max(pixel);
         let (center, radius) = (rect.center(), (rect.width() - pixel) * 0.5);
+        let mark = rect.width() * (1.0 - self.style.radio_mark_size) * 0.5;
+        let inset = self.grid.floor1(mark).max(pixel);
         let mut p = self.draw_list();
         p.circle(center, radius).fill(background);
-        if selected && !is_mixed {
-            p.circle(center, radius - inset).fill(color);
+        if on > 0.0 {
+            p.circle(center, (radius - inset) * on).fill(color);
         }
         if border > 0.0 {
             if !shadow.is_invisible() {

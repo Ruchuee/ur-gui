@@ -16,6 +16,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
 use crate::desktop::{self, Desktop};
+use crate::subpixels::ScreenPixels;
 use crate::system::System;
 
 /// How often to look for monitors that have come or gone, or have another task bar.
@@ -120,6 +121,7 @@ impl Viewports {
         main: &Window,
         size: Vec2,
         scale: f32,
+        pixels: &mut ScreenPixels,
         ctx: &mut Context,
     ) -> bool {
         let is_minimized = main.is_minimized().unwrap_or(false);
@@ -132,8 +134,11 @@ impl Viewports {
         if self.screens_updated.is_none_or(is_old) {
             self.screens_updated = Some(now);
             let system = &self.system;
-            self.desktop
-                .update_screens(main, |monitor, rect| system.work_rect(monitor, rect));
+            self.desktop.update_screens(
+                main,
+                |monitor, rect| system.work_rect(monitor, rect),
+                |monitor| pixels.of_monitor(main, monitor),
+            );
         }
         // Where a minimized window is does not mean anything on some systems.
         if !is_minimized && let Some(pos) = desktop::content_pos(main) {

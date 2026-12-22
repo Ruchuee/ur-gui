@@ -35,6 +35,10 @@ pub(super) const CIRCLE_MAX_ERROR: f32 = 0.30;
 
 const WHITE_SIZE: u32 = 3;
 
+/// The profile of a blurred edge, with this many steps. It only depends on the horizontal position,
+/// and has three rows so that filtering does not reach what is above and below.
+const SHADOW_SIZE: [u32; 2] = [128, 3];
+
 /// The size of the whole block. Corners are on top, with lines and the white square below.
 pub(super) const SIZE: [u32; 2] = {
     let mut size = [LINES_SIZE[0] + WHITE_SIZE, LINES_SIZE[1]];
@@ -52,6 +56,7 @@ pub(super) const SIZE: [u32; 2] = {
         size[1] += height;
         thickness += 1;
     }
+    size[1] += SHADOW_SIZE[1];
     size
 };
 
@@ -73,6 +78,8 @@ pub(super) struct BakedUvs {
     lines: [LineUv; DETAILED_LINES + WIDE_LINES],
     /// By thickness, 0 being filled, then by radius - 1.
     corners: [[Rect; MAX_CORNER_RADIUS]; MAX_CORNER_THICKNESS + 1],
+    /// From no shadow to all of it.
+    pub shadow: [Vec2; 2],
 }
 
 impl BakedUvs {
@@ -116,6 +123,7 @@ pub(super) fn bake(texture: &mut TextureData, origin: [u32; 2]) -> BakedUvs {
         white: Vec2::ZERO,
         lines: [LineUv::default(); DETAILED_LINES + WIDE_LINES],
         corners: [[Rect::default(); MAX_CORNER_RADIUS]; MAX_CORNER_THICKNESS + 1],
+        shadow: [Vec2::ZERO; 2],
     };
 
     let [left, mut y] = origin;
@@ -200,7 +208,41 @@ pub(super) fn bake(texture: &mut TextureData, origin: [u32; 2]) -> BakedUvs {
             inv_width,
         };
     });
+    y += area.height;
+
+    let ramp = TextureRect {
+        x: left,
+        y,
+        width: SHADOW_SIZE[0],
+        height: SHADOW_SIZE[1],
+    };
+    let last = (ramp.width - 1) as f32;
+    texture.write_rows(ramp, |_, texels| {
+        for (i, texel) in texels.iter_mut().enumerate() {
+            *texel = (blurred_edge(i as f32 / last) * 255.0 + 0.5) as u8;
+        }
+    });
+    // The centers of the first and the last texel.
+    let start = vec2(left as f32 + 0.5, y as f32 + SHADOW_SIZE[1] as f32 * 0.5);
+    uvs.shadow = [start, start + vec2(last, 0.0)];
     uvs
+}
+
+/// How dark the blurred edge of a shadow is, from 0 at its outer end to 1 at its inner end. This is
+/// a Gaussian blur whose standard deviation is a quarter of the way, as for shadows in CSS.
+fn blurred_edge(at: f32) -> f32 {
+    // Integrates the bell curve from the outer end up to here.
+    const STEPS: usize = 64;
+    let sum = |to: f32| -> f32 {
+        let step = to / STEPS as f32;
+        (0..STEPS)
+            .map(|i| {
+                let x = ((i as f32 + 0.5) * step - 0.5) * 4.0;
+                (-x * x * 0.5).exp() * step
+            })
+            .sum()
+    };
+    sum(at) / sum(1.0)
 }
 
 /// The outline of an upper-left corner as the half planes left of its segments.

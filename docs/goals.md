@@ -54,7 +54,7 @@ this table and the document it points to.
 | Drawing API | `DrawList` is data; a `Painter` borrows it to draw. Shapes are builders finished by `stroke` or `fill`. |
 | Colors | One `Color` type of four `f32`, packed to 8 bits per channel in vertices. |
 | Font rasterizer | Pure Rust: skrifa (outlines, hinting) and zeno (coverage). No FreeType, no stb_truetype. One built-in implementation, not a plug-in interface. |
-| Text antialiasing | LCD subpixel on opaque targets, greyscale on transparent ones, chosen automatically. |
+| Text antialiasing | LCD subpixel on opaque targets, greyscale on transparent ones, chosen automatically. Greyscale also if the system does not know the screen. An option overrides that. |
 | Font size | The em size, as in CSS, not the line height as in ImGui. 14 px by default. |
 | Size precision | Quantized to 1/64 px. Glyph advances kept in 1/64 px. A per-font option rounds both to whole pixels. |
 | Glyph positioning | Horizontal subpixel offsets, cached per offset bin. |
@@ -65,6 +65,8 @@ this table and the document it points to.
 | Language of Chinese characters | That of the system, unless the application sets one. |
 | Default font | The system UI font, when the application loads none. No font data is embedded. |
 | Looks | ImGui's style system and presets, a new default theme, plus shadows, gradients and animation. |
+| Default theme | Neutral gray with one accent color, and dark unless the application chooses the light one. |
+| Animation | Colors, check marks and tabs change gradually, tree nodes unfold, popups grow from where they were opened. All within 0.2 seconds, and each kind can be turned off. |
 | Performance | Low CPU per frame, lean GPU output, idle when nothing changes. Dirty-region rendering is a later optimization, not a requirement. |
 | First backends | `ur-gui-wgpu`, `ur-gui-ash`, `ur-gui-winit`. |
 | Targets | Windows, Linux, macOS, including use inside a host's render loop. |
@@ -119,6 +121,9 @@ What the user of an application notices, apart from the decisions above:
 - A window that is dropped to be docked is only docked once.
 - Shortcuts of the window with the dock space also work in the windows that are docked in it.
 - Passwords are left out when the interface is captured as text.
+- A selected radio button has the background of a ticked checkbox.
+- There is a `switch`, which is a checkbox that looks like one.
+- The content of a tree node is still there for a moment after it was closed, while it folds up.
 
 ## Non-goals
 

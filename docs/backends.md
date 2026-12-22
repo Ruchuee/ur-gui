@@ -81,9 +81,10 @@ them to what the shader expects, for clip spaces with either direction of Y.
 
 ### Target alpha
 
-Whether a render target is opaque decides whether LCD text is allowed. The
-platform backend knows this for windows it creates. When a host renders ur-gui
-into its own target, the host states it. The default is opaque.
+Whether a render target is opaque decides whether LCD text is allowed. That is always so for the
+windows that ur-gui asks for. Whoever creates the main window or another target for the main
+viewport knows whether it is transparent, or composited later, and says so with
+`Context::set_opaque(false)`. The default is opaque. What is drawn has premultiplied alpha.
 
 ## Platform contract
 
@@ -134,9 +135,9 @@ implementation of the trait `Clipboard`, which the application hands to
 
 ### Monitors
 
-A backend that can show several windows reports each monitor's bounds, work area and scale
-factor with `Context::set_monitors`. The subpixel layout, which feeds the LCD decision in
-[text.md](text.md), comes with that.
+A backend that can show several windows reports each monitor's bounds, work area, scale
+factor and subpixel layout with `Context::set_monitors`. The layout feeds the LCD decision in
+[text.md](text.md). For the main window, `Context::set_subpixels` has it.
 
 ### Idle
 
@@ -263,7 +264,8 @@ windows transparent while they are docked only works inside the main window.
   arboard, and on Wayland with smithay-clipboard. There, only a program whose window has the
   focus gets to see the clipboard, so it has to use winit's connection. Handing that over is
   `unsafe`.
-- Nor does winit report the subpixel layout. The backend will add small per-OS queries.
+- Nor does winit report the subpixel layout. The backend asks fontconfig, X11, Wayland and Windows
+  (`subpixels.rs`), once when the application starts and again when there is a new screen.
 - Multi-viewport needs global window positions, which Wayland does not
   provide. On Wayland the backend does not advertise viewports; X11, Windows
   and macOS do. Upstream has the same limit. A program can choose X11 on Wayland, as the demo

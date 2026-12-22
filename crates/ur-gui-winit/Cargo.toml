@@ -20,8 +20,12 @@ open = "5.4"
 [target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
 # On Wayland, only what has a window gets the clipboard.
 smithay-clipboard = "0.7"
-# Where the mouse is on the desktop, and which part of that is free. The version of winit.
-x11rb = "0.13"
+# Where the mouse is on the desktop, which part of that is free, and what the pixels of the screen
+# are like. The version of winit.
+x11rb = { version = "0.13", features = ["randr", "render", "resource_manager"] }
+# What the pixels of the screen are like. Also the versions of winit, and that of fontique.
+wayland-client = "0.31"
+yeslogic-fontconfig-sys = { version = "6.0", features = ["dlopen"] }
 
 [target.'cfg(windows)'.dependencies]
 # The same for Windows.

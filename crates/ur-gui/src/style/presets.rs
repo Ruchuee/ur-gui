@@ -1,4 +1,5 @@
-//! The Dark, Light and Classic color presets.
+//! The colors of Dear ImGui: dark, light and classic. What it has no color for is like something
+//! that has one.
 //!
 //! Ported from `imgui_draw.cpp`, "Style functions".
 
@@ -40,6 +41,15 @@ pub fn dark() -> Colors {
     c[Col::Header] = rgba(0.26, 0.59, 0.98, 0.31);
     c[Col::HeaderHovered] = rgba(0.26, 0.59, 0.98, 0.80);
     c[Col::HeaderActive] = rgba(0.26, 0.59, 0.98, 1.00);
+    for (own, other) in [
+        (Col::CollapsingHeader, Col::Header),
+        (Col::CollapsingHeaderHovered, Col::HeaderHovered),
+        (Col::CollapsingHeaderActive, Col::HeaderActive),
+        (Col::ComboArrowBg, Col::Button),
+        (Col::TabText, Col::Text),
+    ] {
+        c[own] = c[other];
+    }
     c[Col::Separator] = c[Col::Border];
     c[Col::SeparatorHovered] = rgba(0.10, 0.40, 0.75, 0.78);
     c[Col::SeparatorActive] = rgba(0.10, 0.40, 0.75, 1.00);
@@ -109,6 +119,15 @@ pub fn classic() -> Colors {
     c[Col::Header] = rgba(0.40, 0.40, 0.90, 0.45);
     c[Col::HeaderHovered] = rgba(0.45, 0.45, 0.90, 0.80);
     c[Col::HeaderActive] = rgba(0.53, 0.53, 0.87, 0.80);
+    for (own, other) in [
+        (Col::CollapsingHeader, Col::Header),
+        (Col::CollapsingHeaderHovered, Col::HeaderHovered),
+        (Col::CollapsingHeaderActive, Col::HeaderActive),
+        (Col::ComboArrowBg, Col::Button),
+        (Col::TabText, Col::Text),
+    ] {
+        c[own] = c[other];
+    }
     c[Col::Separator] = rgba(0.50, 0.50, 0.50, 0.60);
     c[Col::SeparatorHovered] = rgba(0.60, 0.60, 0.70, 1.00);
     c[Col::SeparatorActive] = rgba(0.70, 0.70, 0.90, 1.00);
@@ -178,6 +197,15 @@ pub fn light() -> Colors {
     c[Col::Header] = rgba(0.26, 0.59, 0.98, 0.31);
     c[Col::HeaderHovered] = rgba(0.26, 0.59, 0.98, 0.80);
     c[Col::HeaderActive] = rgba(0.26, 0.59, 0.98, 1.00);
+    for (own, other) in [
+        (Col::CollapsingHeader, Col::Header),
+        (Col::CollapsingHeaderHovered, Col::HeaderHovered),
+        (Col::CollapsingHeaderActive, Col::HeaderActive),
+        (Col::ComboArrowBg, Col::Button),
+        (Col::TabText, Col::Text),
+    ] {
+        c[own] = c[other];
+    }
     c[Col::Separator] = rgba(0.39, 0.39, 0.39, 0.62);
     c[Col::SeparatorHovered] = rgba(0.14, 0.44, 0.80, 0.78);
     c[Col::SeparatorActive] = rgba(0.14, 0.44, 0.80, 1.00);

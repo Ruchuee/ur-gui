@@ -18,7 +18,7 @@ use std::ops::{Index, IndexMut};
 
 use crate::Ui;
 use crate::context::CurrentFont;
-use crate::draw::{DrawData, DrawList, DrawShared, Painter};
+use crate::draw::{DrawData, DrawList, DrawShared, Painter, Subpixels};
 use crate::math::{PixelGrid, Rect, Vec2};
 use crate::style::Style;
 use crate::window::WindowIdx;
@@ -46,6 +46,8 @@ pub struct Viewport {
     pub work_rect: Rect,
     /// Physical pixels per logical pixel.
     pub scale: f32,
+    /// How the pixels are made up, if text in it can make use of that.
+    pub subpixels: Subpixels,
 }
 
 /// A monitor, for keeping windows on the screen. See
@@ -59,6 +61,8 @@ pub struct Monitor {
     pub work_rect: Rect,
     /// Physical pixels per logical pixel.
     pub scale: f32,
+    /// How the pixels are made up, for text in windows on it that are not the main one.
+    pub subpixels: Subpixels,
 }
 
 bitflags::bitflags! {
@@ -136,6 +140,8 @@ pub(crate) struct ViewportState {
     pub size: Vec2,
     pub grid: PixelGrid,
     pub monitor: Option<usize>,
+    /// Of the pixels that text in it is drawn to.
+    pub subpixels: Subpixels,
     pub flags: ViewportFlags,
     pub parent: Option<ViewportId>,
     last_active: u64,
@@ -170,6 +176,7 @@ impl ViewportState {
             size: Vec2::ZERO,
             grid: PixelGrid::new(1.0),
             monitor: None,
+            subpixels: Subpixels::Unknown,
             flags: ViewportFlags::empty(),
             parent: None,
             last_active: 0,
@@ -189,6 +196,21 @@ impl ViewportState {
 
     pub fn rect(&self) -> Rect {
         Rect::from_min_size(self.pos, self.size)
+    }
+
+    /// Prepares for drawing into it.
+    pub fn configure(&self, shared: &mut DrawShared) {
+        shared.set_full_clip_rect(self.rect());
+        shared.set_subpixels(self.subpixels);
+    }
+
+    /// Empties the lists that do not belong to a window.
+    fn reset_lists(&mut self, shared: &mut DrawShared) {
+        self.configure(shared);
+        let density = self.grid.density();
+        self.background.reset(shared, density);
+        self.foreground.reset(shared, density);
+        self.dim.reset(shared, density);
     }
 }
 
@@ -221,6 +243,10 @@ pub(crate) struct Viewports {
     pub events: Vec<(ViewportId, ViewportEvent)>,
     /// How far the main viewport was moved since the last frame.
     pub main_moved_by: Vec2,
+    /// Of the screen that the main viewport is on.
+    pub main_subpixels: Subpixels,
+    /// The main viewport goes to the screen as it is, without anything behind it.
+    pub is_main_opaque: bool,
     /// The one that is being added to.
     pub current: ViewportId,
     /// The one that the mouse is used in, and the only one with windows that can be hovered.
@@ -263,6 +289,8 @@ impl Viewports {
             is_on: false,
             events: Vec::new(),
             main_moved_by: Vec2::ZERO,
+            main_subpixels: Subpixels::Unknown,
+            is_main_opaque: true,
             current: ViewportId::MAIN,
             mouse: ViewportId::MAIN,
             under_mouse: ViewportId::MAIN,
@@ -364,6 +392,7 @@ impl Ui {
             rect: state.rect(),
             work_rect: self.viewport_work_rect(id),
             scale: state.grid.density(),
+            subpixels: state.subpixels,
         }
     }
 
@@ -401,9 +430,9 @@ impl Ui {
     /// Ported from `SetCurrentViewport`.
     pub(crate) fn switch_viewport(&mut self, id: ViewportId, entered: &mut EnteredViewport) {
         let viewport = &self.viewports[id];
-        let (rect, grid) = (viewport.rect(), viewport.grid);
+        let grid = viewport.grid;
+        viewport.configure(&mut self.shared);
         self.viewports.current = id;
-        self.shared.set_full_clip_rect(rect);
         if grid == self.grid {
             return;
         }
@@ -427,8 +456,7 @@ impl Ui {
     /// Goes back to the viewport from before.
     pub(crate) fn leave_viewport(&mut self, entered: EnteredViewport) {
         self.viewports.current = entered.previous;
-        let rect = self.viewports[entered.previous].rect();
-        self.shared.set_full_clip_rect(rect);
+        self.viewports[entered.previous].configure(&mut self.shared);
         if entered.has_outside
             && let Some(outside) = self.viewports.outside.pop()
         {

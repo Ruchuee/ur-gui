@@ -130,6 +130,18 @@ pub(crate) struct TabBarState {
     /// Tabs in the middle are cut off here.
     scroll_area: (f32, f32),
     reorder: Option<(Id, isize)>,
+    /// The line at the selected tab.
+    line: TabLine,
+}
+
+/// The line at the selected tab, which moves when another one is selected. Positions are relative to
+/// the tab bar.
+#[derive(Clone, Copy, Debug, Default)]
+struct TabLine {
+    tab: Option<Id>,
+    /// Where it started, from left to right.
+    from: [f32; 2],
+    at: [f32; 2],
 }
 
 /// Where a tab bar goes, and what it looks like there.
@@ -470,7 +482,9 @@ impl Ui {
         if border > 0.0 {
             let [left, right] = place.line;
             let line = Rect::new([left, rect.max.y - border], [right, rect.max.y]);
-            let color = self.color(if place.is_focused {
+            let color = self.color(if self.style.tab_underline {
+                Col::Border
+            } else if place.is_focused {
                 Col::TabSelected
             } else {
                 Col::TabDimmedSelected
@@ -1185,24 +1199,29 @@ impl Ui {
             }
         }
 
-        let color = self.color(if button.held || button.hovered {
-            Col::TabHovered
-        } else {
-            match (tab.is_visible, tab.is_focused) {
-                (true, true) => Col::TabSelected,
-                (true, false) => Col::TabDimmedSelected,
-                (false, true) => Col::Tab,
-                (false, false) => Col::TabDimmed,
-            }
-        });
+        let idle = match (tab.is_visible, tab.is_focused) {
+            (true, true) => Col::TabSelected,
+            (true, false) => Col::TabDimmedSelected,
+            (false, true) => Col::Tab,
+            (false, false) => Col::TabDimmed,
+        };
+        let is_used = button.held || button.hovered;
+        let colors = [idle, Col::TabHovered, Col::TabHovered].map(|col| self.color(col));
+        let color = self.level_color(id, is_used.into(), colors);
         self.draw_tab(rect, tab.is_button, color);
-        if tab.is_visible && bar_flags.contains(TabBarFlags::SELECTED_OVERLINE) {
+        let has_line =
+            self.style.tab_underline || bar_flags.contains(TabBarFlags::SELECTED_OVERLINE);
+        if tab.is_visible && has_line {
             let color = self.color(if tab.is_focused {
                 Col::TabSelectedOverline
             } else {
                 Col::TabDimmedSelectedOverline
             });
-            self.draw_tab_overline(rect, color);
+            if self.style.tab_underline {
+                self.draw_tab_underline(bar_id, tab, color);
+            } else {
+                self.draw_tab_overline(rect, color);
+            }
         }
         self.draw_nav_cursor(rect, id);
 
@@ -1352,6 +1371,33 @@ impl Ui {
         }
     }
 
+    /// The line below the selected tab. When another tab is selected, it goes there.
+    fn draw_tab_underline(&mut self, bar_id: Id, tab: TabItem, color: crate::math::Color) {
+        let size = self.style.tab_bar_overline_size;
+        let Some(bar) = self.tab_bars.get_mut(bar_id) else {
+            return;
+        };
+        let start = bar.rect.min.x;
+        let place = [tab.rect.min.x - start, tab.rect.max.x - start];
+        let line_id = bar_id.child("##Line");
+        let was_elsewhere = bar.line.tab.is_some_and(|other| other != tab.id);
+        let duration = self.style.toggle_duration;
+        if was_elsewhere && !bar.is_appearing() && duration > 0.0 {
+            bar.line.from = bar.line.at;
+            self.animations.restart(line_id, 0.0, self.frame_count);
+        }
+        let from = bar.line.from;
+        bar.line.tab = Some(tab.id);
+        let moved = self.switch_value(line_id, 1.0, duration);
+        let at = [0, 1].map(|i| from[i] + (place[i] - from[i]) * moved);
+        if let Some(bar) = self.tab_bars.get_mut(bar_id) {
+            bar.line.at = at;
+        }
+        let bottom = tab.rect.max.y;
+        let line = Rect::new([start + at[0], bottom - size], [start + at[1], bottom]);
+        self.draw_list().rect(line).fill(color);
+    }
+
     fn draw_tab_overline(&mut self, rect: Rect, color: crate::math::Color) {
         let size = self.style.tab_bar_overline_size;
         if size <= 0.0 {
@@ -1440,7 +1486,12 @@ impl Ui {
         }
         let pos = rect.min + padding;
         self.mark_next_text("/", "\\");
-        self.draw_text_ellipsis(pos, right.max(pos.x), label, label_size);
+        let is_marked = tab.is_visible || is_over || tab.is_button;
+        let color = if is_marked { Col::Text } else { Col::TabText };
+        let color = self.style.colors[color];
+        self.with_color(Col::Text, color, |ui| {
+            ui.draw_text_ellipsis(pos, right.max(pos.x), label, label_size);
+        });
         is_closed
     }
 }

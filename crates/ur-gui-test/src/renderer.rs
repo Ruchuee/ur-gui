@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use ur_gui::draw::{DrawData, ScissorRect, TextGamma, Vertex};
+use ur_gui::draw::{DrawData, ScissorRect, Subpixels, TextGamma, Vertex};
 use ur_gui::math::{Vec2, vec2};
 use ur_gui::texture::{TextureFormat, TextureId, TextureKind, TextureRequest};
 
@@ -124,7 +124,8 @@ impl SoftwareRenderer {
                             pos: (v.pos - data.pos) * data.scale,
                             ..v
                         });
-                    draw_triangle(target, scissor, texture, vertices, data.text_gamma);
+                    let text = (data.text_gamma, data.subpixels == Subpixels::Bgr);
+                    draw_triangle(target, scissor, texture, vertices, text);
                 }
             }
             assert_eq!(
@@ -141,7 +142,7 @@ fn draw_triangle(
     scissor: ScissorRect,
     texture: &Texture,
     v: [Vertex; 3],
-    gamma: TextGamma,
+    text: (TextGamma, bool),
 ) {
     let mut v = v;
     assert!(
@@ -213,7 +214,7 @@ fn draw_triangle(
                 mix(|v| f32::from(v.color[3])),
             ]
             .map(|c| c / 255.0);
-            let (source, mask) = shade(texture, uv, color, gamma);
+            let (source, mask) = shade(texture, uv, color, text);
             target.set(x, y, blend(target.get(x, y), source, mask));
         }
     }
@@ -225,7 +226,7 @@ fn shade(
     texture: &Texture,
     uv: Vec2,
     [r, g, b, a]: [f32; 4],
-    gamma: TextGamma,
+    (gamma, is_bgr): (TextGamma, bool),
 ) -> ([f32; 4], [f32; 4]) {
     let is_text = texture.managed && uv.x < 0.0;
     let texel = sample(texture, if is_text { -uv } else { uv });
@@ -233,6 +234,10 @@ fn shade(
         TextureKind::Coverage => {
             let mut coverage = [texel[0], texel[1], texel[2]];
             if is_text {
+                // Glyphs are rasterized for the other order.
+                if is_bgr {
+                    coverage.reverse();
+                }
                 coverage = coverage.map(|c| correct(c, [r, g, b], gamma));
             }
             let mask = coverage.map(|c| c * a);

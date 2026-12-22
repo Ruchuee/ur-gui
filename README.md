@@ -5,7 +5,7 @@
 ur-gui is an immediate-mode GUI library for Rust: [Dear ImGui](https://github.com/ocornut/imgui),
 ported to idiomatic Rust, with text you actually want to read.
 
-![Two ur-gui windows. One shows checkboxes, radio buttons, a progress bar and buttons, the other text in five scripts and four font weights.](docs/images/hero.png)
+![Two ur-gui windows. A dark one shows tabs, a text input, a slider, a combo box, check boxes, a switch and buttons, a light one text in four weights, with emoji and in five scripts.](docs/images/hero.png)
 
 <sub>Drawn by ur-gui, with the software renderer its tests use.</sub>
 
@@ -13,8 +13,11 @@ ported to idiomatic Rust, with text you actually want to read.
 
 - **Rust all the way down.** Not a binding. No C++ toolchain, no global state, and no
   `unsafe` in the core.
-- **Text that looks good.** Hinted, gamma-aware and positioned between pixels. Shaped in
-  any language, right-to-left included, with the fonts your system already has.
+- **Text that looks good.** Hinted, gamma-aware, positioned between pixels, and smoothed for
+  the color stripes of your screen if it has any. Shaped in any language, right-to-left and 👩‍🚀
+  included, with the fonts your system already has.
+- **It looks good by itself.** A calm default theme, dark or light, with soft shadows and quick
+  animations. ImGui's own looks are still there if you miss them.
 - **You can't forget `End()`.** Scopes are closures, so there is nothing to leave open.
 - **It sleeps when you do.** Every frame says when the next one is needed. If nothing
   changes, nothing is drawn.
@@ -52,7 +55,7 @@ cargo run -p ur-gui-demo --example demo -- vulkan    # with plain Vulkan
 ```
 
 Drag a window out of the main window to give it one of its own. Wayland does not allow that; add
-the argument `x11` to try it there.
+the argument `x11` to try it there. With `transparent`, you can see what is behind the main window.
 
 On NixOS, run these inside of `nix develop`, which provides the libraries that are loaded
 at run time. Rust itself has to be installed already.
@@ -63,14 +66,15 @@ ur-gui is **early**. It is not on crates.io yet, and its API will change.
 
 | Works today | Still to come |
 | --- | --- |
-| Windows, child windows, scrolling, layout | Color emoji, LCD antialiasing |
-| Docking: windows as tabs or next to each other, in layouts that are remembered | A look of its own |
-| Windows outside of the main window (Windows, macOS, X11) | Debug tools |
+| Windows, child windows, scrolling, layout | Debug tools |
+| Docking: windows as tabs or next to each other, in layouts that are remembered | The cursor in right-to-left text |
+| Windows outside of the main window (Windows, macOS, X11) | The rest of the demo |
 | Every widget: sliders, text input, color pickers, trees, tabs, lists, plots | |
 | Tables that the user can sort, resize, reorder and scroll | |
 | Popups, modal windows, menus, tooltips, drag and drop | |
 | The keyboard for everything, clipboard, input methods | |
-| Text in any language, bold, italic, variable fonts | |
+| Text in any language, bold, italic, variable fonts, color emoji, LCD antialiasing | |
+| A dark and a light theme, shadows, gradients, animation | |
 | Custom widgets and drawing | |
 | winit with wgpu or Vulkan | |
 

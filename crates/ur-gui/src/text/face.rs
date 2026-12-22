@@ -4,6 +4,7 @@ use fontique::Blob;
 use harfrust::{
     Direction, Feature, Language, Script, ShapePlan, ShapePlanKey, ShaperFont, unicode,
 };
+use skrifa::bitmap::BitmapFormat;
 use skrifa::charmap::MappingIndex;
 use skrifa::instance::Location;
 use skrifa::outline::{DrawSettings, GlyphStyles, OutlinePen};
@@ -45,8 +46,8 @@ pub(super) struct Face {
     pub hints_any_size: bool,
     /// All characters have the same width.
     is_monospace: bool,
-    /// Has glyphs in color, which cannot be drawn yet. Those may have no outline.
-    has_color: bool,
+    /// Some glyphs are paintings or images. Those may have no outline.
+    has_images: bool,
     /// The range of sizes that the font has different shapes for.
     optical_sizes: Option<[f32; 2]>,
     /// What the automatic hinter needs to know about each glyph. It takes a while to find
@@ -116,7 +117,7 @@ impl Face {
             has_instructions: outlines.prefer_interpreter(),
             hints_any_size: outlines.fractional_size_hinting(),
             is_monospace: metrics.is_monospace,
-            has_color: [b"CBDT", b"sbix", b"COLR", b"SVG "]
+            has_images: [b"COLR", b"sbix", b"CBDT", b"EBDT", b"SVG "]
                 .into_iter()
                 .any(has_table),
             optical_sizes,
@@ -164,7 +165,36 @@ impl Face {
             .charmap(&self.font())
             .map(c)
             .filter(|&id| id != GlyphId::NOTDEF)
-            .filter(|&id| !self.has_color || c.is_whitespace() || self.has_outline(id))
+            .filter(|&id| {
+                // Paintings in SVG cannot be drawn.
+                !self.has_images || c.is_whitespace() || self.has_outline(id) || self.has_image(id)
+            })
+    }
+
+    /// Whether glyphs may look different from their outline.
+    pub fn has_images(&self) -> bool {
+        self.has_images
+    }
+
+    fn has_image(&self, id: GlyphId) -> bool {
+        let font = self.font();
+        font.color_glyphs().get(id).is_some()
+            || font
+                .bitmap_strikes()
+                .glyph_for_size(Size::new(16.0), id)
+                .is_some()
+    }
+
+    /// Whether it has a character in color.
+    pub fn has_in_color(&self, c: char) -> bool {
+        self.has_images
+            && self.glyph(c).is_some_and(|id| {
+                let font = self.font();
+                let strikes = font.bitmap_strikes();
+                font.color_glyphs().get(id).is_some()
+                    || (strikes.format() != Some(BitmapFormat::Ebdt)
+                        && strikes.glyph_for_size(Size::new(16.0), id).is_some())
+            })
     }
 
     /// Whether it has a glyph for a character that can be drawn, or for its parts.
@@ -181,7 +211,12 @@ impl Face {
             }
     }
 
-    fn has_outline(&self, id: GlyphId) -> bool {
+    /// Whether it has a character, but not as an outline.
+    pub fn is_only_in_color(&self, c: char) -> bool {
+        self.has_in_color(c) && self.glyph(c).is_some_and(|id| !self.has_outline(id))
+    }
+
+    pub fn has_outline(&self, id: GlyphId) -> bool {
         let mut pen = AnyOutline(false);
         if let Some(outline) = self.font().outline_glyphs().get(id) {
             let settings = DrawSettings::unhinted(Size::new(16.0), self.location());

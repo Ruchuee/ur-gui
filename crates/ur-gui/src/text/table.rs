@@ -32,6 +32,7 @@ impl<T: Copy> Table<T> {
         page[index % PAGE] = Some(value);
     }
 
+    #[cfg(test)]
     pub fn values(&self) -> impl Iterator<Item = &T> {
         self.pages
             .iter()

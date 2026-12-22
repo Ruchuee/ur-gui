@@ -1,6 +1,7 @@
+use super::list::untinted;
 use super::{Fill, Painter};
-use crate::math::{F26Dot6, Rect, Vec2, vec2};
-use crate::text::{FontId, TextRequest, TextStyle, Weight};
+use crate::math::{Color, F26Dot6, Rect, Vec2, vec2};
+use crate::text::{Antialiasing, FontId, TextRequest, TextStyle, Weight};
 
 /// Text about to be drawn. Finish it with [`fill`](Self::fill), or ask for its size with
 /// [`measure`](Self::measure).
@@ -17,11 +18,13 @@ pub struct Text<'p, 'a, 't> {
     size: f32,
     wrap_width: Option<f32>,
     clip_rect: Option<Rect>,
+    antialiasing: Antialiasing,
 }
 
 impl<'p, 'a, 't> Text<'p, 'a, 't> {
     pub(super) fn new(painter: &'p mut Painter<'a>, pos: Vec2, text: &'t str) -> Self {
         let (font, style, size) = painter.shared.default_text;
+        let antialiasing = painter.shared.antialiasing;
         Self {
             painter,
             pos,
@@ -31,6 +34,7 @@ impl<'p, 'a, 't> Text<'p, 'a, 't> {
             size,
             wrap_width: None,
             clip_rect: None,
+            antialiasing,
         }
     }
 
@@ -69,6 +73,12 @@ impl<'p, 'a, 't> Text<'p, 'a, 't> {
         self
     }
 
+    /// How the edges of letters are smoothed. Its size does not depend on it.
+    pub fn antialiasing(mut self, antialiasing: Antialiasing) -> Self {
+        self.antialiasing = antialiasing;
+        self
+    }
+
     fn request(&self) -> TextRequest<'t> {
         TextRequest {
             text: self.text,
@@ -86,14 +96,22 @@ impl<'p, 'a, 't> Text<'p, 'a, 't> {
         self.painter.shared.fonts.measure(&request)
     }
 
-    pub fn fill(self, fill: impl Into<Fill>) {
-        let Fill::Solid(color) = fill.into();
+    pub fn fill<'s>(self, fill: impl Into<Fill<'s>>) {
+        let (color, gradient) = match fill.into() {
+            Fill::Solid(color) => (color, None),
+            Fill::Gradient(gradient) if gradient.is_invisible() => return,
+            Fill::Gradient(gradient) => (Color::WHITE, Some(gradient)),
+        };
         if color.is_invisible() || self.text.is_empty() || self.size <= 0.0 {
             return;
         }
         let color = color.to_rgba8();
         let request = self.request();
         let Painter { list, shared } = self.painter;
+        let gradient = gradient.map(|gradient| {
+            let sectors = gradient.sectors(shared, list.density);
+            (gradient, sectors)
+        });
         let (fonts, atlas) = (&mut shared.fonts, &mut shared.atlas);
         let (density, pixel) = (list.density, list.fringe);
 
@@ -114,6 +132,9 @@ impl<'p, 'a, 't> Text<'p, 'a, 't> {
         let first = (line_at(clip.min.y).floor() - 1.0).max(0.0) as usize;
         let end = (line_at(clip.max.y).ceil() + 1.0).max(0.0) as usize;
 
+        // The stripes are somewhere else once it is turned.
+        let has_stripes = list.has_stripes && !list.transformed;
+        let smoothing = fonts.smoothing(self.font, self.antialiasing, has_stripes);
         let texture = list.header.texture;
         let mut number = 0;
         // Of the whole text. Lines that start at the right need to know.
@@ -133,10 +154,11 @@ impl<'p, 'a, 't> Text<'p, 'a, 't> {
                     continue;
                 }
             }
-            let mut paragraph = fonts.drawable_paragraph(&request, text, left.fract(), atlas);
+            let x = left.fract();
+            let mut paragraph = fonts.drawable_paragraph(&request, text, x, smoothing, atlas);
             if paragraph.is_rtl && width.is_none() {
                 width = Some((fonts.measure(&request).x * density).round() as i32);
-                paragraph = fonts.drawable_paragraph(&request, text, left.fract(), atlas);
+                paragraph = fonts.drawable_paragraph(&request, text, x, smoothing, atlas);
             }
             for line in &paragraph.lines {
                 let baseline = top + number as i32 * metrics.height + metrics.ascent;
@@ -158,7 +180,7 @@ impl<'p, 'a, 't> Text<'p, 'a, 't> {
                 let is_cut = self
                     .clip_rect
                     .is_some_and(|clip| !clip.contains_rect(bounds));
-                if !is_cut && clip.contains_rect(bounds) {
+                if !is_cut && gradient.is_none() && clip.contains_rect(bounds) {
                     list.prim_glyphs(quads, offset, color);
                     continue;
                 }
@@ -176,7 +198,21 @@ impl<'p, 'a, 't> Text<'p, 'a, 't> {
                     if quad.texture != list.header.texture {
                         list.set_texture(quad.texture);
                     }
-                    list.prim_rect_uv(rect, uv, color);
+                    let color = if quad.is_color {
+                        untinted(color)
+                    } else {
+                        color
+                    };
+                    match gradient {
+                        // Emoji keep their colors.
+                        Some((gradient, sectors)) if !quad.is_color => {
+                            let first = (list.buffers.vertices.len(), list.buffers.indices.len());
+                            list.prim_rect_uv(rect, uv, color);
+                            let pieces = &mut shared.pieces;
+                            list.apply_gradient(gradient, sectors, first.0, first.1, pieces);
+                        }
+                        _ => list.prim_rect_uv(rect, uv, color),
+                    }
                 }
             }
         }

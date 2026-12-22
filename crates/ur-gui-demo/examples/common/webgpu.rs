@@ -31,6 +31,7 @@ impl WebGpu {
     pub fn new(
         display: Box<OwnedDisplayHandle>,
         window: Arc<Window>,
+        transparent: bool,
     ) -> Result<Self, Box<dyn Error>> {
         let instance = wgpu::Instance::new(
             wgpu::InstanceDescriptor::new_with_display_handle_from_env(display),
@@ -54,8 +55,15 @@ impl WebGpu {
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .ok_or("the adapter cannot draw to the window")?;
         // The first format is often an sRGB one, which ur-gui does not draw to.
-        config.format = surface
-            .get_capabilities(&adapter)
+        let capabilities = surface.get_capabilities(&adapter);
+        if transparent {
+            // This is what ur-gui draws.
+            config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
+            if !capabilities.alpha_modes.contains(&config.alpha_mode) {
+                return Err("the window cannot be transparent".into());
+            }
+        }
+        config.format = capabilities
             .formats
             .into_iter()
             .find(|format| {
@@ -131,10 +139,10 @@ impl Graphics for WebGpu {
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: background.r.into(),
-                        g: background.g.into(),
-                        b: background.b.into(),
-                        a: 1.0,
+                        r: (background.r * background.a).into(),
+                        g: (background.g * background.a).into(),
+                        b: (background.b * background.a).into(),
+                        a: background.a.into(),
                     }),
                     store: wgpu::StoreOp::Store,
                 },

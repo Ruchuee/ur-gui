@@ -109,7 +109,7 @@ impl State {
             .with_inner_size(LogicalSize::new(724.0, 600.0));
         let window = Arc::new(event_loop.create_window(attributes)?);
         let platform = Platform::new(&window);
-        let graphics = common::graphics(api, event_loop, &window)?;
+        let graphics = common::graphics(api, event_loop, &window, false)?;
         let mut shared = DrawShared::new();
         shared.set_renderer(graphics.capabilities());
         window.request_redraw();

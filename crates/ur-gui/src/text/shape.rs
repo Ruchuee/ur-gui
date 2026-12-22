@@ -195,8 +195,10 @@ impl Fonts {
         let spacing = em(entry.map_or(0.0, |e| e.letter_spacing));
         let offset = [em(offset_x), em(offset_y)];
 
-        // Horizontal hinting changes how wide glyphs are.
-        let strike = is_full.then(|| self.strike(font, face, size));
+        // Horizontal hinting changes how wide glyphs are. How they are smoothed does not matter for
+        // that, so take the one that they are probably drawn with.
+        let smoothing = self.last_smoothing;
+        let strike = is_full.then(|| self.strike(font, face, size, smoothing));
         for i in 0..glyphs.len() {
             let next = glyphs.get(i + 1).map(|glyph| glyph.cluster);
             let glyph = &mut glyphs[i];

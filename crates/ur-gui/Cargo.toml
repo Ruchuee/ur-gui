@@ -25,6 +25,9 @@ zeno = "0.3"
 unicode-bidi = "0.3"
 unicode-linebreak = "0.1"
 unicode-segmentation = "1.13"
+unicode-properties = { version = "0.1", default-features = false, features = ["emoji"] }
+# Images of emoji.
+png = "0.18"
 # The language of the user.
 sys-locale = "0.3"
 

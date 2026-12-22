@@ -34,6 +34,7 @@ mod viewport;
 mod widgets;
 mod window;
 
+pub use anim::{Easing, Transition};
 pub use context::{
     Clipboard, Config, Context, FrameOutput, Messages, MouseCursor, Repaint, RepaintHandle,
     SettingsHandler, SettingsWriter, TextInputArea, Ui,

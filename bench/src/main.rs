@@ -10,6 +10,7 @@ use std::ffi::c_int;
 use std::time::{Duration, Instant};
 
 use ur_gui::math::Dir;
+use ur_gui::style::Style;
 use ur_gui::{Context, ProgressBar, Selectable, Ui};
 use ur_gui_test::fonts::load_fonts;
 
@@ -29,16 +30,21 @@ const TURN: Duration = Duration::from_millis(150);
 fn main() {
     // SAFETY: called once and on this thread only, as are the frames.
     unsafe { imgui_init() };
-    let mut ctx = Context::new();
-    load_fonts(ctx.fonts());
-    ctx.set_display([1600.0, 1000.0], 1.0);
-    ctx.config_mut().highlight_id_conflicts = false;
+    // The same as what Dear ImGui draws, and with the shadows and round corners of the default style.
+    let mut contexts = [Style::imgui_dark(), Style::dark()].map(|style| {
+        let mut ctx = Context::new();
+        load_fonts(ctx.fonts());
+        ctx.set_display([1600.0, 1000.0], 1.0);
+        ctx.config_mut().highlight_id_conflicts = false;
+        *ctx.style_mut() = style;
+        ctx
+    });
     let mut time = Duration::ZERO;
 
     println!("Time of a frame, with vertices and draw commands:\n");
     println!(
-        "{:<10} {:>32} {:>32} {:>8}",
-        "", "Dear ImGui", "ur-gui", "ratio"
+        "{:<10} {:>32} {:>32} {:>8} {:>32}",
+        "", "Dear ImGui", "ur-gui", "ratio", "default style"
     );
     let scenes: [(&str, Scene); 7] = [
         ("widgets", widgets),
@@ -56,32 +62,39 @@ fn main() {
             continue;
         }
         let (mut vertices, mut commands) = (0, 0);
-        let (mut theirs, mut ours) = (Vec::new(), Vec::new());
+        let (mut theirs, mut ours) = (Vec::new(), [Vec::new(), Vec::new()]);
         for _ in 0..ROUNDS {
             measure(&mut theirs, || {
                 // SAFETY: as above. The pointers are valid during the call.
                 unsafe { imgui_frame(i as c_int, &mut vertices, &mut commands) };
             });
-            measure(&mut ours, || {
-                time += Duration::from_micros(16_667);
-                ctx.set_time(time);
-                ctx.frame(scene);
-            });
+            for (ctx, times) in contexts.iter_mut().zip(&mut ours) {
+                measure(times, || {
+                    time += Duration::from_micros(16_667);
+                    ctx.set_time(time);
+                    ctx.frame(scene);
+                });
+            }
         }
-        let [theirs, ours] = [theirs, ours].map(typical);
-        let data = &ctx.output().draw_data;
-        let our_commands: usize = data.lists().iter().map(|l| l.commands.len()).sum();
+        let theirs = typical(theirs);
+        let ours = ours.map(typical);
         let show = |time: Duration, vertices: usize, commands: usize| {
             format!(
                 "{:>8.1} µs {vertices:>7} v {commands:>4} c",
                 time.as_secs_f64() * 1e6
             )
         };
+        let show_ours = |i: usize| {
+            let data = &contexts[i].output().draw_data;
+            let commands = data.lists().iter().map(|l| l.commands.len());
+            show(ours[i], data.total_vertices(), commands.sum())
+        };
         println!(
-            "{name:<10} {:>32} {:>32} {:>8.2}",
+            "{name:<10} {:>32} {:>32} {:>8.2} {:>32}",
             show(theirs, vertices as usize, commands as usize),
-            show(ours, data.total_vertices(), our_commands),
-            ours.as_secs_f64() / theirs.as_secs_f64(),
+            show_ours(0),
+            ours[0].as_secs_f64() / theirs.as_secs_f64(),
+            show_ours(1),
         );
     }
 }

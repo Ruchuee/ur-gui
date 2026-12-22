@@ -122,6 +122,7 @@ impl Library {
             }
             Family::SystemUi => system_ui(),
             Family::Monospace => GenericFamily::Monospace,
+            Family::Emoji => GenericFamily::Emoji,
         };
         self.load_system_fonts();
         // There can be a hundred candidates, best first.
@@ -212,6 +213,29 @@ impl Library {
                 return;
             }
         }
+    }
+
+    /// Goes through the fonts for emoji that are installed, until one is accepted.
+    pub fn find_emoji(&mut self, mut accept: impl FnMut(Found) -> bool) {
+        if !self.use_system_fonts {
+            return;
+        }
+        self.load_system_fonts();
+        let families: Vec<_> = self
+            .collection
+            .generic_families(GenericFamily::Emoji)
+            .collect();
+        let mut query = self.collection.query(&mut self.sources);
+        query.set_families(families);
+        // They come in one style, and are not made bold or italic.
+        query.set_attributes(Attributes::default());
+        query.matches_with(|font| {
+            if accept(Found::new(font)) {
+                QueryStatus::Stop
+            } else {
+                QueryStatus::Continue
+            }
+        });
     }
 
     fn load_system_fonts(&mut self) {

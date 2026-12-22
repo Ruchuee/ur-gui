@@ -19,7 +19,7 @@ impl Painter<'_> {
     /// point, for either winding order.
     ///
     /// Upstream requires clockwise polygons and smooths others inward.
-    fn compute_edges(&mut self, points: &[Vec2]) {
+    pub(super) fn compute_edges(&mut self, points: &[Vec2]) {
         let normals = &mut self.shared.normals;
         let lengths_sq = &mut self.shared.lengths_sq;
         normals.clear();

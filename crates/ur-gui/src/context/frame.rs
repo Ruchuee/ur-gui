@@ -129,6 +129,7 @@ impl Ui {
         output
             .draw_data
             .begin(Vec2::ZERO, size, self.grid.density());
+        output.draw_data.subpixels = self.viewports.main().subpixels;
         self.draw_viewport(ViewportId::MAIN, &mut output.draw_data);
         self.finish_viewports(&mut output.viewports, &output.draw_data);
         output.focus_viewport = self.viewports.wants_focus;

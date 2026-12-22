@@ -7,6 +7,7 @@
 //! macOS has logical coordinates itself.
 
 use ur_gui::Monitor;
+use ur_gui::draw::Subpixels;
 use ur_gui::math::{Rect, Vec2, vec2};
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position, Size};
 use winit::window::Window;
@@ -85,6 +86,7 @@ struct Screen {
     /// The part that the system leaves to applications.
     work_rect: Rect,
     scale: f32,
+    subpixels: Subpixels,
     /// Units of the desktop per logical pixel.
     units: f32,
     /// Where the upper left corner would be if all of the desktop was measured in logical pixels.
@@ -104,11 +106,13 @@ pub(crate) struct Desktop {
 }
 
 impl Desktop {
-    /// Asks the system for the monitors. `work_rect` narrows them down.
+    /// Asks the system for the monitors. `work_rect` narrows them down, and `subpixels` tells how
+    /// their pixels are made up.
     pub fn update_screens(
         &mut self,
         window: &Window,
         mut work_rect: impl FnMut(&winit::monitor::MonitorHandle, Rect) -> Rect,
+        mut subpixels: impl FnMut(&winit::monitor::MonitorHandle) -> Subpixels,
     ) {
         let screens = window.available_monitors().filter_map(|monitor| {
             let (scale, size) = (monitor.scale_factor(), monitor.size());
@@ -117,23 +121,30 @@ impl Desktop {
             }
             let min = to_desktop(monitor.position().cast(), scale);
             let rect = Rect::from_min_size(min, extent(size, scale));
-            Some((rect, work_rect(&monitor, rect), scale as f32))
+            let work_rect = work_rect(&monitor, rect);
+            Some((rect, work_rect, scale as f32, subpixels(&monitor)))
         });
         let screens: Vec<_> = screens.collect();
         self.set_screens(&screens, units);
     }
 
-    fn set_screens(&mut self, screens: &[(Rect, Rect, f32)], units: impl Fn(f32) -> f32) {
+    fn set_screens(
+        &mut self,
+        screens: &[(Rect, Rect, f32, Subpixels)],
+        units: impl Fn(f32) -> f32,
+    ) {
         // With the smallest scale, nothing overlaps: the others are smaller in logical pixels than
         // the place that they have then.
-        let all_units = screens.iter().map(|(_, _, scale)| units(*scale));
+        let all_units = screens.iter().map(|(_, _, scale, _)| units(*scale));
         let smallest = all_units.fold(f32::INFINITY, f32::min);
         self.screens.clear();
+        let screens = screens.iter();
         self.screens
-            .extend(screens.iter().map(|&(rect, work_rect, scale)| Screen {
+            .extend(screens.map(|&(rect, work_rect, scale, subpixels)| Screen {
                 rect,
                 work_rect,
                 scale,
+                subpixels,
                 units: units(scale),
                 logical_pos: rect.min / smallest,
             }));
@@ -166,6 +177,7 @@ impl Desktop {
                 rect: place(screen.rect),
                 work_rect: place(screen.work_rect),
                 scale: screen.scale,
+                subpixels: screen.subpixels,
             }
         })
     }
@@ -242,7 +254,10 @@ mod tests {
 
     fn desktop(screens: &[(Rect, f32)], main: [f32; 2], scale: f32) -> Desktop {
         let mut desktop = Desktop::default();
-        let screens: Vec<_> = screens.iter().map(|&(r, scale)| (r, r, scale)).collect();
+        let screens = screens.iter();
+        let screens: Vec<_> = screens
+            .map(|&(r, scale)| (r, r, scale, Subpixels::Unknown))
+            .collect();
         desktop.set_screens(&screens, |scale| scale);
         desktop.set_main_with(main.into(), vec2(400.0, 300.0), scale);
         desktop

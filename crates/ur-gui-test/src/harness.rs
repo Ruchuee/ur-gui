@@ -3,6 +3,7 @@ use std::time::Duration;
 use ur_gui::draw::TextGamma;
 use ur_gui::input::{Event, Key, KeyChord, Modifiers, MouseButton, WheelDelta};
 use ur_gui::math::{Rect, Vec2};
+use ur_gui::style::Style;
 use ur_gui::{Context, FrameOutput, Repaint, Ui};
 
 use crate::{Image, SoftwareRenderer, fonts};
@@ -13,8 +14,8 @@ const STEP: Duration = Duration::from_nanos(16_666_667);
 const MAX_FRAMES: usize = 200;
 
 /// A user interface without a window, for tests that act like a user: they move the mouse,
-/// run frames and look at what happened. Time only passes with frames, and the fonts are those
-/// of the tests.
+/// run frames and look at what happened. Time only passes with frames, the fonts are those of the
+/// tests, and the style is that of Dear ImGui.
 #[derive(Debug)]
 pub struct Harness {
     pub ctx: Context,
@@ -26,6 +27,8 @@ impl Harness {
     pub fn new(size: impl Into<Vec2>, scale: f32) -> Self {
         let mut ctx = Context::new();
         fonts::load_fonts(ctx.fonts());
+        // Things are where they are because of its sizes, and nothing takes any time.
+        *ctx.style_mut() = Style::imgui_dark();
         ctx.set_display(size, scale);
         ctx.set_time(Duration::ZERO);
         ctx.set_text_gamma(TextGamma::default());

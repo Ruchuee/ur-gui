@@ -1,6 +1,7 @@
 use std::ops::RangeInclusive;
 
 use crate::Ui;
+use crate::draw::Corners;
 use crate::id::{Id, visible_label};
 use crate::input::{Key, Modifiers, MouseButton, Owner, Route};
 use crate::item::{ItemFlags, ItemOptions};
@@ -519,13 +520,14 @@ impl Ui {
     /// The frame, with everything that sliders and drags have in common.
     pub(crate) fn draw_number_frame(&mut self, number: &NumberFrame, marker: Option<Color>) {
         let is_active = self.items.active == Some(number.id);
-        let color = self.color(if is_active {
-            Col::FrameBgActive
-        } else if number.hovered || self.is_nav_highlighted(number.id) {
-            Col::FrameBgHovered
+        let level = if is_active {
+            2
         } else {
-            Col::FrameBg
-        });
+            u8::from(number.hovered || self.is_nav_highlighted(number.id))
+        };
+        let colors = [Col::FrameBg, Col::FrameBgHovered, Col::FrameBgActive];
+        let colors = colors.map(|col| self.color(col));
+        let color = self.level_color(number.id, level, colors);
         let rounding = self.style.frame_rounding;
         self.draw_nav_cursor(number.frame, number.id);
         self.draw_list()
@@ -623,8 +625,12 @@ impl Ui {
             } else {
                 Col::SliderGrab
             });
-            let rounding = self.style.grab_rounding;
-            self.draw_list().rect(grab).rounding(rounding).fill(color);
+            if self.style.slider_filled {
+                self.draw_slider_fill(number.frame, grab, is_vertical, color);
+            } else {
+                let rounding = self.style.grab_rounding;
+                self.draw_list().rect(grab).rounding(rounding).fill(color);
+            }
         }
         if is_vertical {
             // The number is at the top, where it is not covered by the grab most of the time.
@@ -642,6 +648,31 @@ impl Ui {
             self.draw_number_text(&number, *value, format, label);
         }
         changed
+    }
+
+    /// The part of a slider from its start up to the grab, which is very narrow then.
+    fn draw_slider_fill(&mut self, frame: Rect, grab: Rect, is_vertical: bool, color: Color) {
+        let rounding = self.style.frame_rounding;
+        let border = self.style.frame_border_size;
+        let mut p = self.draw_list();
+        if !is_vertical {
+            if grab.min.x > frame.min.x {
+                p.rect_part(frame, [frame.min.x, grab.max.x], rounding, color);
+            }
+        } else if grab.max.y < frame.max.y {
+            // Close to the end, it has to fit into the round corners there.
+            let is_full = grab.min.y < frame.min.y + rounding.max(border);
+            let corners = if is_full {
+                Corners::ALL
+            } else {
+                Corners::BOTTOM
+            };
+            p.rect(Rect::new([frame.min.x, grab.min.y], frame.max))
+                .rounding(rounding)
+                .corners(corners)
+                .fill(color);
+        }
+        self.draw_frame_border(frame, rounding);
     }
 
     /// Lets the mouse and the keyboard change the value. Returns whether they did, and where the
@@ -665,12 +696,21 @@ impl Ui {
         }
 
         let pick = |v: Vec2| if is_vertical { v.y } else { v.x };
-        let padding = self.grid.length(GRAB_PADDING);
+        let is_filled = self.style.slider_filled;
+        let padding = if is_filled {
+            0.0
+        } else {
+            self.grid.length(GRAB_PADDING)
+        };
         let length = pick(frame.size()) - padding * 2.0;
         let is_float = value.is_float();
         let range = (scale.max.to_f64() - scale.min.to_f64()).abs();
-        let mut grab = self.style.grab_min_size;
-        if !is_float {
+        let mut grab = if is_filled {
+            self.grid.pixel()
+        } else {
+            self.style.grab_min_size
+        };
+        if !is_float && !is_filled {
             // If there is enough space, the grab is as long as one step.
             grab = grab.max((f64::from(length) / (range + 1.0)) as f32);
         }

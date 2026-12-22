@@ -3,8 +3,9 @@
 //! Ported from `imgui_draw.cpp`, "ImFontAtlas, ImFontAtlasBuilder", around one change.
 //! Upstream moves everything when the texture grows, and keeps the old texture for a frame
 //! because geometry refers to it. Here texture coordinates are counted in texels and nothing
-//! moves while a frame is built, so growing leaves existing geometry valid. Unused space is
-//! reclaimed between frames, by [`Atlas::repack`].
+//! moves while a frame is built, so growing leaves existing geometry valid. The same goes for
+//! switching to a format with a value for each color channel, which happens when the first glyph
+//! needs it. Unused space is reclaimed between frames, by [`Atlas::repack`].
 
 use super::skyline::Skyline;
 use crate::math::{Rect, vec2};
@@ -71,15 +72,30 @@ struct Page {
     skyline: Skyline,
 }
 
-/// Coverage textures filled with rectangles on demand.
+impl Page {
+    fn new(index: usize, kind: TextureKind, format: TextureFormat, size: [u32; 2]) -> Self {
+        let id = TextureId::Managed(index as u32);
+        Self {
+            texture: TextureData::new(id, size, format, kind),
+            skyline: Skyline::new(size),
+        }
+    }
+}
+
+/// Textures filled with rectangles on demand. Some hold coverage, others color.
 ///
 /// There is always a first page, which also has everything that shapes are drawn with. A page
-/// grows until it reaches the largest texture size, then another one is added.
+/// grows until it reaches the largest texture size, then another one is added. Pages for color
+/// only exist if there is something in color.
 #[derive(Clone, Debug)]
 pub struct Atlas {
     pages: Vec<Page>,
     cells: Vec<Cell>,
     free: Vec<u32>,
+    /// Of the pages for coverage.
+    coverage_format: TextureFormat,
+    /// A row of coverage before it is written to several channels.
+    row: Vec<u8>,
     max_size: u32,
     /// The area of removed rectangles, which can only be used again after repacking.
     dead_area: u64,
@@ -93,11 +109,13 @@ impl Atlas {
             pages: Vec::new(),
             cells: Vec::new(),
             free: Vec::new(),
+            coverage_format: TextureFormat::R8,
+            row: Vec::new(),
             max_size: 4096,
             dead_area: 0,
             retired: Vec::new(),
         };
-        atlas.add_page([MIN_SIZE; 2]);
+        atlas.add_page(TextureKind::Coverage, [MIN_SIZE; 2]);
         atlas
     }
 
@@ -141,10 +159,20 @@ impl Atlas {
     ///
     /// Returns `None` if the size is zero or larger than a texture can be.
     pub fn insert(&mut self, width: u32, height: u32) -> Option<AtlasId> {
+        self.insert_kind(TextureKind::Coverage, width, height)
+    }
+
+    /// The same for something that has colors of its own. It is in another texture than shapes and
+    /// text, so drawing it takes a draw call.
+    pub fn insert_color(&mut self, width: u32, height: u32) -> Option<AtlasId> {
+        self.insert_kind(TextureKind::Color, width, height)
+    }
+
+    fn insert_kind(&mut self, kind: TextureKind, width: u32, height: u32) -> Option<AtlasId> {
         if width == 0 || height == 0 {
             return None;
         }
-        let (page, rect) = self.place(width, height)?;
+        let (page, rect) = self.place(kind, width, height)?;
         let cell = Cell {
             generation: 0,
             live: true,
@@ -167,13 +195,45 @@ impl Atlas {
         Some(AtlasId { index, generation })
     }
 
-    /// Fills a rectangle row by row. `write` receives the number of the row and its texels,
-    /// one byte of coverage each.
+    /// Fills a rectangle row by row. `write` receives the number of the row and its texels:
+    /// one byte of coverage each, or premultiplied red, green, blue and alpha if it was
+    /// [reserved for color](Self::insert_color).
     ///
     /// # Panics
     ///
     /// If the rectangle has been removed.
-    pub fn write_rows(&mut self, id: AtlasId, write: impl FnMut(u32, &mut [u8])) {
+    pub fn write_rows(&mut self, id: AtlasId, mut write: impl FnMut(u32, &mut [u8])) {
+        let cell = *self.cell(id);
+        let texture = &mut self.pages[cell.page].texture;
+        if texture.kind() == TextureKind::Color || texture.format() == TextureFormat::R8 {
+            texture.write_rows(cell.rect, write);
+            return;
+        }
+        let coverage = &mut self.row;
+        coverage.clear();
+        coverage.resize(cell.rect.width as usize, 0);
+        texture.write_rows(cell.rect, |row, texels| {
+            write(row, coverage);
+            for (texel, value) in texels.as_chunks_mut::<4>().0.iter_mut().zip(&*coverage) {
+                *texel = [*value; 4];
+            }
+        });
+    }
+
+    /// Fills a rectangle with coverage that differs between the color channels. The texels have a
+    /// fourth byte that nobody looks at.
+    pub(super) fn write_rows_per_channel(
+        &mut self,
+        id: AtlasId,
+        write: impl FnMut(u32, &mut [u8]),
+    ) {
+        if self.coverage_format == TextureFormat::R8 {
+            self.coverage_format = TextureFormat::Rgba8;
+            let coverage = |page: &&mut Page| page.texture.kind() == TextureKind::Coverage;
+            for page in self.pages.iter_mut().filter(coverage) {
+                page.texture.expand_to_rgba();
+            }
+        }
         let cell = *self.cell(id);
         self.pages[cell.page].texture.write_rows(cell.rect, write);
     }
@@ -217,13 +277,16 @@ impl Atlas {
 
     /// Whether space is getting scarce, so that it is worth looking for some to reclaim.
     pub(super) fn is_tight(&self) -> bool {
-        let used = self.used_area();
-        let total: u64 = self
-            .pages
-            .iter()
-            .map(|page| area_of(page.texture.size()))
-            .sum();
-        used * 4 > total * 3
+        [TextureKind::Coverage, TextureKind::Color]
+            .into_iter()
+            .any(|kind| {
+                let (mut used, mut total) = (0, 0);
+                for page in self.pages.iter().filter(|page| page.texture.kind() == kind) {
+                    used += page.skyline.used_area();
+                    total += area_of(page.texture.size());
+                }
+                used * 4 > total * 3
+            })
     }
 
     /// Whether repacking pays off once `unused` more texels are given up.
@@ -236,13 +299,21 @@ impl Atlas {
     }
 
     /// Makes room for a rectangle, growing or adding a page as needed.
-    fn place(&mut self, width: u32, height: u32) -> Option<(usize, TextureRect)> {
+    fn place(
+        &mut self,
+        kind: TextureKind,
+        width: u32,
+        height: u32,
+    ) -> Option<(usize, TextureRect)> {
         let padded = [width + PADDING, height + PADDING];
         if padded.iter().any(|&side| side > self.max_size) {
             return None;
         }
+        let is_kind = |page: &Page| page.texture.kind() == kind;
         for (i, page) in self.pages.iter_mut().enumerate() {
-            if let Some([x, y]) = page.skyline.insert(padded) {
+            if is_kind(page)
+                && let Some([x, y]) = page.skyline.insert(padded)
+            {
                 let rect = TextureRect {
                     x,
                     y,
@@ -253,23 +324,24 @@ impl Atlas {
             }
         }
         let max = self.max_size;
-        match self.pages.last_mut() {
+        match self.pages.iter_mut().rfind(|page| is_kind(page)) {
             Some(last) if last.texture.size().iter().any(|&side| side < max) => {
                 let size = next_size(last.texture.size(), max);
                 last.texture.grow(size);
                 last.skyline.grow(size);
             }
-            _ => self.add_page([MIN_SIZE; 2]),
+            _ => self.add_page(kind, [MIN_SIZE; 2]),
         }
-        self.place(width, height)
+        self.place(kind, width, height)
     }
 
-    fn add_page(&mut self, size: [u32; 2]) {
-        let id = TextureId::Managed(self.pages.len() as u32);
-        self.pages.push(Page {
-            texture: TextureData::new(id, size, TextureFormat::R8, TextureKind::Coverage),
-            skyline: Skyline::new(size),
-        });
+    fn add_page(&mut self, kind: TextureKind, size: [u32; 2]) {
+        let format = match kind {
+            TextureKind::Coverage => self.coverage_format,
+            TextureKind::Color => TextureFormat::Rgba8,
+        };
+        self.pages
+            .push(Page::new(self.pages.len(), kind, format, size));
     }
 
     /// Moves all rectangles together, into textures no larger than needed. Geometry that was
@@ -283,18 +355,25 @@ impl Atlas {
         // coordinates for shapes expect it.
         order.sort_by_key(|&i| (i != 0, std::cmp::Reverse(self.cells[i].rect.height), i));
 
-        let live: u64 = self.cells.iter().filter(|c| c.live).map(Cell::area).sum();
-        let mut size = [MIN_SIZE; 2];
-        // A third more than needed, for what packing wastes.
-        while area_of(size) < live + live / 3 && size != [self.max_size; 2] {
-            size = next_size(size, self.max_size);
+        let kind_of = |cell: &Cell| old[cell.page].texture.kind();
+        for kind in [TextureKind::Coverage, TextureKind::Color] {
+            let cells = self.cells.iter().filter(|c| c.live && kind_of(c) == kind);
+            let live: u64 = cells.map(Cell::area).sum();
+            if live == 0 {
+                continue;
+            }
+            let mut size = [MIN_SIZE; 2];
+            // A third more than needed, for what packing wastes.
+            while area_of(size) < live + live / 3 && size != [self.max_size; 2] {
+                size = next_size(size, self.max_size);
+            }
+            self.add_page(kind, size);
         }
-        self.add_page(size);
 
         for i in order {
             let from = self.cells[i];
             // Something may be larger than a renderer allows that was set later.
-            let place = self.place(from.rect.width, from.rect.height);
+            let place = self.place(kind_of(&from), from.rect.width, from.rect.height);
             let (page, rect) = place.expect("the maximum texture size has become too small");
             let source = &old[from.page].texture;
             self.pages[page].texture.write_rows(rect, |row, texels| {
@@ -427,6 +506,37 @@ mod tests {
         };
         assert!((0..3).all(|i| destroyed(TextureId::Managed(i))));
         assert_eq!(requests.len(), 4);
+    }
+
+    #[test]
+    fn color_has_textures_of_its_own() {
+        let mut atlas = Atlas::new();
+        let coverage = insert(&mut atlas, [100, 100], 3);
+        let color = atlas.insert_color(100, 100).unwrap();
+        atlas.write_rows(color, |_, row| {
+            assert_eq!(row.len(), 400);
+            row.fill(7);
+        });
+        // Switching the format changes nothing about what is there.
+        let lcd = atlas.insert(2, 1).unwrap();
+        atlas.write_rows_per_channel(lcd, |_, row| row.copy_from_slice(&[1, 2, 3, 0, 4, 5, 6, 0]));
+        for _ in 0..2 {
+            assert_eq!(atlas.page_count(), 2);
+            assert_eq!(atlas.page(0).format(), TextureFormat::Rgba8);
+            assert_eq!(atlas.page(1).kind(), TextureKind::Color);
+            check(&atlas, coverage, 3);
+            check(&atlas, color, 7);
+            let rect = atlas.rect(lcd).rect;
+            assert_eq!(atlas.page(0).row(rect, 0), [1, 2, 3, 0, 4, 5, 6, 0]);
+            atlas.repack();
+        }
+        // Coverage is still written as such.
+        let coverage = insert(&mut atlas, [5, 5], 9);
+        check(&atlas, coverage, 9);
+        // Without anything in color, there is no page for it.
+        atlas.remove(color);
+        atlas.repack();
+        assert_eq!(atlas.page_count(), 1);
     }
 
     #[test]

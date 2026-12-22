@@ -27,6 +27,18 @@ pub struct RendererCapabilities {
     pub max_texture_size: u32,
 }
 
+/// In which order the red, green and blue stripes of a pixel are, from left to right. Knowing it lets
+/// text have three times the horizontal resolution.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Subpixels {
+    /// They are not side by side, or in another order, or nobody knows. Text is smoothed without
+    /// using them.
+    #[default]
+    Unknown,
+    Rgb,
+    Bgr,
+}
+
 /// How the coverage of text is adjusted to its color, so that it looks equally heavy in light
 /// and dark. See `docs/text.md`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,6 +106,9 @@ pub struct DrawData {
     pub scale: f32,
     /// Stays as it is from frame to frame.
     pub text_gamma: TextGamma,
+    /// Of what is drawn to. Only the order matters here: whether text makes use of it has been
+    /// decided when it was drawn.
+    pub subpixels: Subpixels,
     /// Back to front.
     lists: Vec<DrawBuffers>,
     /// Buffers of earlier frames, the first list's on top.

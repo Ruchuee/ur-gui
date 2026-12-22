@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use ur_gui::draw::Subpixels;
 use ur_gui::input::{Event, Key, Modifiers, MouseButton};
 use ur_gui::math::{Dir, Rect, Vec2, vec2};
 use ur_gui::{
@@ -30,11 +31,13 @@ fn monitors(second_scale: f32) -> [Monitor; 2] {
             rect: first,
             work_rect,
             scale: 1.0,
+            subpixels: Subpixels::Unknown,
         },
         Monitor {
             rect: second,
             work_rect: second,
             scale: second_scale,
+            subpixels: Subpixels::Unknown,
         },
     ]
 }
@@ -969,6 +972,7 @@ fn looks_like_windows_on_a_desktop() {
             rect,
             work_rect: rect,
             scale,
+            subpixels: Subpixels::Unknown,
         }]);
         ui.settle(build);
         ui.click(combo.get(), build);

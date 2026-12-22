@@ -3,7 +3,7 @@
 
 use std::sync::LazyLock;
 
-use ur_gui::draw::{DrawData, DrawList, DrawShared, Painter, RendererCapabilities};
+use ur_gui::draw::{DrawData, DrawList, DrawShared, Painter, RendererCapabilities, Subpixels};
 use ur_gui::math::Color;
 use ur_gui::texture::{TextureFormat, TextureId, TextureKind, TextureRect, TextureRequest};
 
@@ -100,7 +100,7 @@ impl Case {
 ///
 /// If one looks different.
 pub fn scenes(renderer: &mut dyn TestRenderer) {
-    static CASES: LazyLock<Vec<Case>> = LazyLock::new(|| {
+    static CASES: LazyLock<Vec<(Case, bool)>> = LazyLock::new(|| {
         let scenes = Scene::ALL
             .iter()
             .flat_map(|scene| Scene::DENSITIES.map(|density| (scene, density)));
@@ -108,13 +108,17 @@ pub fn scenes(renderer: &mut dyn TestRenderer) {
             .map(|(scene, (suffix, density))| {
                 let (requests, data) = scene.build(density);
                 let name = format!("{}@{suffix}", scene.name);
-                Case::new(name, requests, data, Scene::BACKGROUND)
+                let needs_dual_source = scene.subpixels != Subpixels::Unknown;
+                let case = Case::new(name, requests, data, Scene::BACKGROUND);
+                (case, needs_dual_source)
             })
             .collect()
     });
+    let has_dual_source = renderer.capabilities().dual_source_blending;
     let failures: Vec<_> = CASES
         .iter()
-        .filter_map(|case| case.check(renderer).err())
+        .filter(|(_, needs_dual_source)| has_dual_source || !needs_dual_source)
+        .filter_map(|(case, _)| case.check(renderer).err())
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

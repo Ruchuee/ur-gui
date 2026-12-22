@@ -297,6 +297,8 @@ pub(crate) struct WindowState {
     is_opened: bool,
     /// Exists, but is not drawn.
     pub hidden: bool,
+    /// While it appears.
+    entrance: Option<Entrance>,
     /// How many more frames to be hidden for, without needing the items.
     hidden_frames_skip: u8,
     /// How many more frames to be hidden for, but with items, to measure them.
@@ -378,6 +380,15 @@ pub(crate) struct WindowState {
     pub child_id: Id,
 }
 
+/// How a window is drawn while it appears.
+#[derive(Clone, Copy, Debug)]
+struct Entrance {
+    /// What it grows from.
+    origin: Vec2,
+    scale: f32,
+    alpha: f32,
+}
+
 impl WindowState {
     fn new(name: &str, id: Id, idx: WindowIdx, shared: &DrawShared) -> Self {
         let zero = Rect::default();
@@ -422,6 +433,7 @@ impl WindowState {
             appearing: false,
             is_opened: false,
             hidden: false,
+            entrance: None,
             hidden_frames_skip: 0,
             hidden_frames_measure: 0,
             auto_fit_frames: [0; 2],
@@ -831,21 +843,39 @@ impl Windows {
                 if let Some((_, list)) = dim.take_if(|(behind, _)| *behind == idx) {
                     data.add_list(list);
                 }
-                self.draw_with_children(idx, viewport, data);
+                self.draw_with_children(idx, viewport, data, None);
             }
         }
     }
 
-    fn draw_with_children(&mut self, idx: WindowIdx, viewport: ViewportId, data: &mut DrawData) {
+    /// `entrance` is that of the window around it.
+    fn draw_with_children(
+        &mut self,
+        idx: WindowIdx,
+        viewport: ViewportId,
+        data: &mut DrawData,
+        entrance: Option<Entrance>,
+    ) {
         if !self[idx].is_visible() {
             return;
         }
-        if self[idx].viewport == Some(viewport) {
-            data.add_list(&mut self[idx].draw_list);
-        }
         // Menus may be somewhere else than the one that opens them.
+        let is_inside = self[idx].is_inside_parent() || self[idx].dock.is_active;
+        let entrance = entrance.filter(|_| is_inside).or(self[idx].entrance);
+        if self[idx].viewport == Some(viewport) {
+            let list = &mut self[idx].draw_list;
+            if let Some(Entrance {
+                origin,
+                scale,
+                alpha,
+            }) = entrance
+            {
+                list.scale_and_fade(origin, scale, alpha);
+            }
+            data.add_list(list);
+        }
         for i in 0..self[idx].layout.children.len() {
-            self.draw_with_children(self[idx].layout.children[i], viewport, data);
+            self.draw_with_children(self[idx].layout.children[i], viewport, data, entrance);
         }
     }
 

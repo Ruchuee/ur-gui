@@ -115,25 +115,50 @@ blend state and the last line of the shader differ.
 
 Blending happens in the framebuffer's own encoding, as in ImGui and on the web,
 so translucent colors compose the way theme authors expect. Text gets its
-gamma correction through `correct`.
+gamma correction through `correct`. On a screen whose stripes are blue, green and red,
+`T.r` and `T.b` are swapped before that (`DrawData::subpixels`).
 
 ## Gradients
 
-Fills take a `Fill`: a solid color, a linear gradient with any number of stops,
-or a radial gradient. Only the solid color exists until the looks milestone. Gradients are produced by tessellation: the shape is
-split along the stop lines (or into rings) and the colors go into the
-vertices. No shader support is needed. This generalizes
-`AddRectFilledMultiColor`.
+Fills take a `Fill`: a solid color, or a `Gradient`, which is linear or radial and has any number
+of stops.
+
+```rust
+p.rect(rect).fill(Gradient::linear(rect.min, rect.max, [top, bottom]));
+p.circle(center, 20.0).fill(Gradient::radial(center, 20.0, &[(0.0, a), (0.7, b), (1.0, c)]));
+```
+
+Gradients are produced by tessellation: the shape is drawn in white, its triangles are cut along
+the stop lines, and the colors go into the vertices. A radial gradient is a linear one in each of
+some directions around its center, between which a circle is almost straight. No shader support is
+needed, and every shape and text can be filled that way. This generalizes
+`AddRectFilledMultiColor`. Colors are blended in the framebuffer's encoding. If two stops are in the
+same place, the edge between them is hard and not smoothed.
 
 ## Shadows
 
-`DrawList` can draw a soft shadow for a rectangle (with rounding), a circle or
-a convex shape, given an offset, blur radius, spread and color.
+Rectangles (with rounding), circles and convex shapes can have a soft shadow, which is drawn before
+the shape:
+
+```rust
+let mut card = p.rect(rect).rounding(6.0);
+card.shadow(Shadow::new(Color::BLACK.with_alpha(0.4), 16.0).offset([0.0, 6.0]));
+card.fill(Color::WHITE);
+```
+
+The parameters are those of `box-shadow` in CSS: offset, blur, spread and color. As there, nothing
+is drawn where the shape is, so that translucent shapes do not get darker.
 
 A shadow is a mesh around the shape whose UVs sample a falloff ramp baked into
-the atlas. The ramp gives a smooth Gaussian-like edge from a handful of
-vertices, and because it lives in the atlas, shadows batch with everything
-else. The style has shadow settings for windows, popups, tooltips and menus.
+the atlas. The ramp is the profile of a Gaussian blur, so a handful of
+vertices is enough, and because it lives in the atlas, shadows batch with everything
+else. For a rectangle that is larger than the blur, the mesh goes from its edge outward, along rays
+from the center of each corner. In all other cases, the shape is cut out of the
+whole shadow, which costs some ten times as much.
+
+The style has a shadow for windows (`window_shadow`) and one for popups, menus and tooltips
+(`popup_shadow`). A window outside of the application's window has none, since there is no place for
+it.
 
 ## Animation
 
@@ -141,25 +166,54 @@ Animation is state per ID, advanced by frame time.
 
 - `ui.animate(id, target, transition)` returns a value that moves toward
   `target` over the transition's duration and easing. Custom widgets use it
-  directly.
-- Built-in widgets animate hover and active colors, check marks, tree node
-  arrows, window and popup fade-in, and scrolling to a target.
-- Durations live in the style. Setting them to zero disables animation, which
-  is also what tests do.
+  directly. `ui.button_color(id, button, ..)` does it for the colors of something that is used like a
+  button.
+- Built-in widgets animate:
+
+  | What | Duration in `Style` | Default |
+  | --- | --- | ---: |
+  | Colors that change when the mouse comes, presses or goes | `hover_duration` | 0.1 s |
+  | Check marks, radio buttons, switches, the line below the selected tab | `toggle_duration` | 0.15 s |
+  | Tree nodes and collapsing headers, whose content unfolds, and their arrows | `open_duration` | 0.2 s |
+  | Popups, menus and windows, which fade in and grow a little from where they were opened | `popup_duration` | 0.15 s |
+
+- Setting a duration to zero disables the animation, which is also what most tests do, and what the
+  styles of Dear ImGui have.
+- Nobody has to wait for an animation. A popup can be used from its first frame on, and only looks as
+  if it was still coming. What is folded away cannot be clicked.
+- The content of a node is still asked for while it folds up. In tables nothing unfolds, because rows
+  are drawn separately, and what is closed is gone at once.
 - A running animation asks for the next frame; a finished one releases its
   state. An idle UI has no animation state and requests no frames
-  ([performance.md](performance.md)).
+  ([performance.md](performance.md)). What is known about a widget is only that it is on its way: one
+  that is not known is at rest.
 
 ## Style and theme
 
-`Style` is ImGui's style ported: every color and every size variable, the
-`with_color` and `with_style` scopes, and the Dark, Light and Classic presets.
-Existing ImGui themes translate field by field.
+`Style` is ImGui's style ported: every color and every size variable, and the
+`with_color` and `with_style` scopes. Existing ImGui themes translate field by field, starting from
+`Style::imgui_with_colors`. ImGui's own looks are `Style::imgui_dark()`, `imgui_light()` and
+`imgui_classic()`.
 
-On top of that, ur-gui has its own default theme in dark and light variants,
-designed for the things ImGui cannot do: shadows for depth, gradients,
-animated state changes and well-rendered text. It is designed in the looks
-milestone once the pieces it relies on exist.
+The default look is ur-gui's own, "Graphite": `Style::dark()`, which is what a `Context` starts
+with, and `Style::light()`. Surfaces are neutral gray. One accent color marks what is chosen,
+switched on or in use, and nothing else; `Style::dark_with_accent` and `light_with_accent` replace
+it. Shadows lift what is in front of something else. A test makes sure that text can be read on
+everything it can be on, with the contrast that the W3C recommends.
+
+Some things that it needs are not in ImGui's style:
+
+| Field or color | What it does |
+| --- | --- |
+| `slider_filled` | Sliders are filled up to the value instead of having a grab. |
+| `tab_underline`, `TabText` | The selected tab has a line below it, and the others fainter text. |
+| `toggle_size`, `radio_mark_size` | Checkboxes and radio buttons can be smaller than other widgets. |
+| `window_title_weight` | Titles are heavier. |
+| `CollapsingHeader` and its variants | Headers do not have the color of what is selected. |
+| `ComboArrowBg` | The arrow of a combo box needs no background of its own. |
+| `window_shadow`, `popup_shadow`, durations | See above. |
+
+The styles of ImGui set them so that they look as they do there.
 
 `Style` is plain data and can be serialized with the optional `serde` feature.
 

@@ -94,7 +94,7 @@ the work is.
 | ImTriangulator, concave fill | 311 | `draw::triangulate`, `draw::fill` | 1 |
 | ImDrawListSplitter | 145 | `draw::splitter` | 1 |
 | ImDrawData | 97 | `draw` | 1 |
-| ShadeVerts helpers | 61 | `draw::painter` (`with_gradient`, `with_transform`). General gradients come with the looks. | 1, 11 |
+| ShadeVerts helpers | 61 | `draw::painter` (`with_gradient`, `with_transform`). General gradients are in `draw::gradient`. | 1, 11 |
 | ImTextureData | 67 | `texture` | 1 |
 | ImFontAtlas, ImFontAtlasBuilder | 2,479 | `text::atlas`. Dynamic atlas design kept, rewritten around glyph ids. The prebaked lines and corners are in `draw::baked`, one block for the atlas to place. | 1, 3 |
 | stb_truetype backend, STB implementation | 279 | Dropped. | |
@@ -173,7 +173,7 @@ Each milestone ends with something that runs.
 | 8 | Tables | `tables`. | Done. |
 | 9 | Docking | `docking`. | Done. |
 | 10 | Multi-viewport | `viewport`, and viewport support in winit, wgpu and ash. | Done. Tried on X11; Windows and macOS are only known to compile. |
-| 11 | Looks | Text stages 4 and 5 (LCD, color glyphs), shadows, gradients, animated widgets, the default theme. | The demo in the default theme, with LCD text on an opaque window and greyscale on a transparent one. |
+| 11 | Looks | Text stages 4 and 5 (LCD, color glyphs), shadows, gradients, animated widgets, the default theme. | Done. The demo in the default theme has LCD text on an opaque window and greyscale on a transparent one. The question to Windows about the screen is only known to compile. |
 | 12 | Completion | Text stage 6 (the cursor in right-to-left text), debug tools, the rest of the demo, and optionally dirty-region rendering. | Feature parity with the pinned upstream. |
 
 The text API is built around shaped runs and clusters from stage 1, so widgets written
@@ -188,7 +188,8 @@ There is no comparison against C++ output. ur-gui is tested on its own terms.
 - **Headless UI tests.** A test creates a `ur_gui_test::Harness`, moves the mouse,
   runs frames and asserts on what happened: which item is hovered, where a window
   ended up, what a slider's value became. No window or GPU is involved, and time only
-  passes with frames. Every widget is used that way with the mouse and with the
+  passes with frames. The style is that of Dear ImGui, without animations, so that positions do not
+  depend on the default one. Every widget is used that way with the mouse and with the
   keyboard. The demo is also clicked, dragged and typed into at random for thousands of
   frames, with debug assertions on.
 - **Golden images.** A software renderer in `crates/ur-gui-test` draws
@@ -212,6 +213,8 @@ There is no comparison against C++ output. ur-gui is tested on its own terms.
   they were asked to be. What a real window system does cannot be tested that way: run the demo on
   one. A virtual one works, too: `Xvfb` with a window manager, `xdotool` as the user, and the
   demo with the argument `x11`.
+- **Fonts for tests of emoji** are made by `crates/ur-gui-test/fonts/make_color_fonts.py`, with one
+  glyph for each thing that such fonts can do.
 - **SPIR-V.** A test compiles the shader and compares it with the checked-in
   files. `UPDATE_SPIRV=1 cargo test -p ur-gui spirv` rewrites them, after a change
   to the WGSL or an update of naga.

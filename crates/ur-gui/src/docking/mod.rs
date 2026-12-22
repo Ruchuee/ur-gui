@@ -250,7 +250,7 @@ impl DockNode {
 }
 
 /// The colors of the style that a tab keeps from when its window was begun.
-const TAB_COLORS: [Col; 9] = [
+const TAB_COLORS: [Col; 10] = [
     Col::Text,
     Col::TabHovered,
     Col::Tab,
@@ -260,6 +260,7 @@ const TAB_COLORS: [Col; 9] = [
     Col::TabDimmedSelected,
     Col::TabDimmedSelectedOverline,
     Col::UnsavedMarker,
+    Col::TabText,
 ];
 
 /// What is remembered of a window about docking.

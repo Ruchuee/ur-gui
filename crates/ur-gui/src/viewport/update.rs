@@ -5,7 +5,7 @@
 
 use super::{ViewportEvent, ViewportFlags, ViewportId, ViewportOutput, ViewportState};
 use crate::Ui;
-use crate::draw::DrawData;
+use crate::draw::{DrawData, Subpixels};
 use crate::id::visible_label;
 use crate::math::{PixelGrid, Rect, Vec2};
 use crate::window::{WindowFlags, WindowIdx};
@@ -37,16 +37,20 @@ impl Ui {
                 self.leave_other_viewports();
             }
         }
+        let subpixels = self.viewports.main_subpixels;
+        self.viewports.main_mut().subpixels = match self.config.subpixels {
+            // What is behind it shows through, which only works with one opacity for all colors.
+            _ if !self.viewports.is_main_opaque => Subpixels::Unknown,
+            Some(chosen) => chosen,
+            None => subpixels,
+        };
+        let main = self.viewports.main_mut();
+        main.subpixels = self.shared.usable(main.subpixels);
         for viewport in &mut self.viewports.list {
-            let density = viewport.grid.density();
-            self.shared.set_full_clip_rect(viewport.rect());
-            viewport.background.reset(&self.shared, density);
-            viewport.foreground.reset(&self.shared, density);
-            viewport.dim.reset(&self.shared, density);
+            viewport.reset_lists(&mut self.shared);
             viewport.dim_behind = None;
         }
-        let main = self.viewports.main().rect();
-        self.shared.set_full_clip_rect(main);
+        self.viewports.main().configure(&mut self.shared);
         self.update_mouse_viewport();
     }
 
@@ -219,7 +223,10 @@ impl Ui {
             .or_else(|| self.viewports.monitor_of(rect));
         let scale = monitor.map(|index| monitors[index].scale);
         let grid = scale.map_or(self.viewports.main().grid, PixelGrid::new);
+        let subpixels = monitor.map_or(Subpixels::Unknown, |index| monitors[index].subpixels);
+        let subpixels = self.config.subpixels.unwrap_or(subpixels);
         let viewport = &mut self.viewports[id];
+        viewport.subpixels = self.shared.usable(subpixels);
         viewport.monitor = monitor;
         viewport.grid = grid;
     }
@@ -317,6 +324,7 @@ impl Ui {
             out.title.clear();
             out.title.push_str(visible_label(&self.windows[named].name));
             out.draw_data.text_gamma = main.text_gamma;
+            out.draw_data.subpixels = viewport.subpixels;
             let size = if viewport.is_minimized {
                 Vec2::ZERO
             } else {

@@ -183,6 +183,15 @@ impl TextureData {
         self.outdate();
     }
 
+    /// Makes room for coverage that differs between the color channels. What is there stays the
+    /// same.
+    pub(crate) fn expand_to_rgba(&mut self) {
+        debug_assert_eq!(self.format, TextureFormat::R8);
+        self.format = TextureFormat::Rgba8;
+        self.pixels = self.pixels.iter().flat_map(|&texel| [texel; 4]).collect();
+        self.outdate();
+    }
+
     /// Whether the renderer has a texture with this ID.
     pub(crate) fn is_created(&self) -> bool {
         self.status != Status::Nothing

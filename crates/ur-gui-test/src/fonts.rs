@@ -20,6 +20,13 @@ pub const DEVANAGARI: &str = "Noto Sans Devanagari";
 pub const THAI: &str = "Noto Sans Thai";
 pub const JAPANESE: &str = "Noto Sans CJK JP";
 
+/// Glyphs made of layers, gradients and combinations of them.
+pub const COLOR: &str = "Test Color";
+/// A glyph that is an image, in two sizes.
+pub const IMAGES: &str = "Test Images";
+/// Emoji as images, some of them for several characters.
+pub const EMOJI: &str = "Noto Color Emoji";
+
 /// Texts in all kinds of scripts, and the fonts for them.
 pub const SCRIPTS: [(&str, &str); 5] = [
     (ARABIC, "السلام عليكم"),
@@ -35,7 +42,7 @@ pub const SCRIPTS: [(&str, &str); 5] = [
 ///
 /// If one of them cannot be read.
 pub fn load_fonts(fonts: &mut Fonts) {
-    let files: [(&str, &'static [u8]); 10] = [
+    let files: [(&str, &'static [u8]); 13] = [
         (INTER, include_bytes!("../fonts/Inter.ttf")),
         (DEJAVU, include_bytes!("../fonts/DejaVuSans.ttf")),
         // Of the same family.
@@ -50,6 +57,9 @@ pub fn load_fonts(fonts: &mut Fonts) {
         ),
         (THAI, include_bytes!("../fonts/NotoSansThai.ttf")),
         (JAPANESE, include_bytes!("../fonts/NotoSansCJKjp.otf")),
+        (COLOR, include_bytes!("../fonts/TestColor.ttf")),
+        (IMAGES, include_bytes!("../fonts/TestImages.ttf")),
+        (EMOJI, include_bytes!("../fonts/NotoColorEmoji.ttf")),
     ];
     for (name, data) in files {
         let families = fonts.load(data).expect("the test font is broken");
@@ -61,6 +71,9 @@ pub fn load_fonts(fonts: &mut Fonts) {
     let families = SCRIPTS.map(|(family, _)| family);
     fonts.set(
         FontId::DEFAULT,
-        families.into_iter().fold(Font::new([INTER]), Font::or),
+        families
+            .into_iter()
+            .fold(Font::new([INTER]), Font::or)
+            .or(EMOJI),
     );
 }

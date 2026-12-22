@@ -1,9 +1,10 @@
 use super::arc::{ARC_SAMPLES, auto_segment_count, radius_for_segment_count};
 use super::baked::{self, BakedUvs};
+use super::cut::Triangles;
 use super::triangulate::Triangulator;
-use super::{DrawFlags, RendererCapabilities};
+use super::{DrawFlags, RendererCapabilities, Subpixels};
 use crate::math::{Rect, Vec2};
-use crate::text::{Atlas, DEFAULT_FONT_SIZE, FontId, Fonts, TextStyle};
+use crate::text::{Antialiasing, Atlas, DEFAULT_FONT_SIZE, FontId, Fonts, TextStyle};
 use crate::texture::{TextureId, TextureRequest};
 
 /// Radii below this have their segment count precomputed.
@@ -23,6 +24,11 @@ pub struct DrawShared {
     pub(super) full_clip_rect: Rect,
     /// What [`Painter::text`](super::Painter::text) uses unless told otherwise.
     pub(super) default_text: (FontId, TextStyle, f32),
+    pub(super) antialiasing: Antialiasing,
+    /// What is drawn goes to pixels with stripes in a known order.
+    pub(super) has_stripes: bool,
+    /// The renderer can use another coverage for each of them.
+    can_use_stripes: bool,
 
     /// In physical pixels.
     pub(super) curve_max_error: f32,
@@ -40,6 +46,7 @@ pub struct DrawShared {
     pub(super) normals: Vec<Vec2>,
     pub(super) lengths_sq: Vec<f32>,
     pub(super) triangulator: Triangulator,
+    pub(super) pieces: Triangles,
 }
 
 impl Default for DrawShared {
@@ -63,6 +70,9 @@ impl DrawShared {
             initial_flags: DrawFlags::default(),
             full_clip_rect: Rect::new([-8192.0, -8192.0], [8192.0, 8192.0]),
             default_text: (FontId::DEFAULT, TextStyle::default(), DEFAULT_FONT_SIZE),
+            antialiasing: Antialiasing::Auto,
+            has_stripes: false,
+            can_use_stripes: false,
             curve_max_error: 1.12,
             circle_max_error: 0.0,
             arc_points: std::array::from_fn(|i| {
@@ -74,6 +84,7 @@ impl DrawShared {
             normals: Vec::new(),
             lengths_sq: Vec::new(),
             triangulator: Triangulator::default(),
+            pieces: Triangles::default(),
         };
         shared.set_circle_tessellation_max_error(baked::CIRCLE_MAX_ERROR);
         shared
@@ -83,6 +94,7 @@ impl DrawShared {
     pub fn set_renderer(&mut self, capabilities: RendererCapabilities) {
         self.atlas
             .set_max_texture_size(capabilities.max_texture_size);
+        self.can_use_stripes = capabilities.dual_source_blending;
     }
 
     /// Starts a frame, before anything is drawn: the atlas may be rearranged, after which draw
@@ -137,6 +149,33 @@ impl DrawShared {
     /// The clip rectangle draw lists start out with, normally the whole viewport.
     pub fn set_full_clip_rect(&mut self, rect: Rect) {
         self.full_clip_rect = rect;
+    }
+
+    /// Tells how the pixels are made up that draw lists are for, starting with their next
+    /// [`reset`](super::DrawList::reset). It has to be [`Subpixels::Unknown`] if anything happens to
+    /// what is drawn before it is on the screen, in particular if the target is transparent.
+    ///
+    /// The order also has to be in the [`DrawData`](super::DrawData).
+    pub fn set_subpixels(&mut self, subpixels: Subpixels) {
+        self.has_stripes = self.usable(subpixels) != Subpixels::Unknown;
+    }
+
+    /// The same, unless the renderer has no use for it.
+    pub(crate) fn usable(&self, subpixels: Subpixels) -> Subpixels {
+        if self.can_use_stripes {
+            subpixels
+        } else {
+            Subpixels::Unknown
+        }
+    }
+
+    /// Chooses how text is smoothed unless a font or a text wants less.
+    pub fn set_antialiasing(&mut self, antialiasing: Antialiasing) {
+        self.antialiasing = antialiasing;
+    }
+
+    pub(crate) fn antialiasing(&self) -> Antialiasing {
+        self.antialiasing
     }
 
     /// Chooses the font and the size of text for which none are given. In a

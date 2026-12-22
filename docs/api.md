@@ -428,9 +428,11 @@ all of it has the same size.
 
 ## Animation
 
-`ui.animate(id, target, duration)` returns a value that follows `target` smoothly. It
-requests the frames that it needs. The first value is the target itself, so nothing
-moves when a window opens.
+`ui.animate(id, target, 0.2)` returns a value that follows `target` smoothly, within 0.2
+seconds. It requests the frames that it needs. The first value is the target itself, so nothing
+moves when a window opens. Instead of a number, a `Transition` can also say how it speeds up and
+slows down. `ui.button_color` picks the color of something that is used like a button, and lets it
+change gradually. What built-in widgets animate is listed in [rendering.md](rendering.md).
 
 ## Custom drawing
 

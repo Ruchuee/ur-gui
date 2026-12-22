@@ -143,7 +143,7 @@ fn widgets_dark() {
     golden(
         "widgets_dark",
         [320.0, 450.0],
-        &Style::dark(),
+        &Style::imgui_dark(),
         nothing,
         widgets,
     );
@@ -151,7 +151,7 @@ fn widgets_dark() {
 
 #[test]
 fn widgets_light_rounded() {
-    let mut style = Style::light();
+    let mut style = Style::imgui_light();
     style.window_rounding = 8.0;
     style.frame_rounding = 5.0;
     style.frame_border_size = 1.0;
@@ -169,7 +169,7 @@ fn windows_dark() {
     golden(
         "windows_dark",
         [430.0, 310.0],
-        &Style::dark(),
+        &Style::imgui_dark(),
         nothing,
         windows,
     );
@@ -177,7 +177,7 @@ fn windows_dark() {
 
 #[test]
 fn windows_rounded() {
-    let mut style = Style::classic();
+    let mut style = Style::imgui_classic();
     style.window_rounding = 10.0;
     style.child_rounding = 6.0;
     style.frame_rounding = 4.0;
@@ -202,7 +202,7 @@ fn window_in_use() {
     golden(
         "window_in_use",
         [430.0, 310.0],
-        &Style::dark(),
+        &Style::imgui_dark(),
         act,
         windows,
     );
@@ -210,7 +210,7 @@ fn window_in_use() {
 
 #[test]
 fn progress_bar_ends() {
-    let mut style = Style::dark();
+    let mut style = Style::imgui_dark();
     style.frame_rounding = 9.0;
     golden("progress_bar_ends", [240.0, 260.0], &style, nothing, |ui| {
         ui.window("Bars")
@@ -232,7 +232,7 @@ fn custom_widget() {
     golden(
         "custom_widget",
         [200.0, 120.0],
-        &Style::dark(),
+        &Style::imgui_dark(),
         nothing,
         |ui| {
             let flags = WindowFlags::NO_DECORATION;
@@ -334,7 +334,7 @@ fn values_dark() {
     golden(
         "values_dark",
         [360.0, 420.0],
-        &Style::dark(),
+        &Style::imgui_dark(),
         nothing,
         values,
     );
@@ -342,7 +342,7 @@ fn values_dark() {
 
 #[test]
 fn values_light_rounded() {
-    let mut style = Style::light();
+    let mut style = Style::imgui_light();
     style.frame_rounding = 6.0;
     style.grab_rounding = 6.0;
     style.frame_border_size = 1.0;
@@ -373,7 +373,7 @@ fn text_being_edited() {
     golden(
         "text_being_edited",
         [360.0, 420.0],
-        &Style::dark(),
+        &Style::imgui_dark(),
         act,
         values,
     );
@@ -381,7 +381,13 @@ fn text_being_edited() {
 
 #[test]
 fn lists_dark() {
-    golden("lists_dark", [320.0, 440.0], &Style::dark(), nothing, lists);
+    golden(
+        "lists_dark",
+        [320.0, 440.0],
+        &Style::imgui_dark(),
+        nothing,
+        lists,
+    );
 }
 
 #[test]
@@ -392,7 +398,7 @@ fn lists_with_the_keyboard() {
             ui.settle(&mut *build);
         }
     };
-    let mut style = Style::light();
+    let mut style = Style::imgui_light();
     style.frame_rounding = 4.0;
     golden(
         "lists_with_the_keyboard",
@@ -440,7 +446,13 @@ fn menu_open() {
     };
     // The names of keys are different on macOS.
     if !cfg!(target_os = "macos") {
-        golden("menu_open", [350.0, 250.0], &Style::dark(), act, menus);
+        golden(
+            "menu_open",
+            [350.0, 250.0],
+            &Style::imgui_dark(),
+            act,
+            menus,
+        );
     }
 }
 
@@ -467,7 +479,7 @@ fn modal_window() {
     golden(
         "modal_window",
         [350.0, 250.0],
-        &Style::dark(),
+        &Style::imgui_dark(),
         nothing,
         build,
     );
@@ -491,7 +503,7 @@ fn tooltip_next_to_the_mouse() {
                 ui.item_tooltip("Explains it");
             });
     };
-    golden("tooltip", [200.0, 120.0], &Style::dark(), act, build);
+    golden("tooltip", [200.0, 120.0], &Style::imgui_dark(), act, build);
 }
 
 #[test]
@@ -514,7 +526,7 @@ fn color_pickers() {
     golden(
         "color_pickers",
         [500.0, 350.0],
-        &Style::dark(),
+        &Style::imgui_dark(),
         nothing,
         build,
     );
@@ -582,14 +594,26 @@ fn tables(ui: &mut Ui) {
 
 #[test]
 fn tables_in_dark_and_light() {
-    golden("tables", [420.0, 350.0], &Style::dark(), nothing, tables);
+    golden(
+        "tables",
+        [420.0, 350.0],
+        &Style::imgui_dark(),
+        nothing,
+        tables,
+    );
     // With the mouse on a line between two columns, which can be dragged.
     let act = |ui: &mut Harness, build: &mut dyn FnMut(&mut Ui)| {
         ui.move_mouse([254.0, 80.0]);
         ui.settle(&mut *build);
         ui.sleep(0.1);
     };
-    golden("tables_light", [420.0, 350.0], &Style::light(), act, tables);
+    golden(
+        "tables_light",
+        [420.0, 350.0],
+        &Style::imgui_light(),
+        act,
+        tables,
+    );
 }
 
 #[test]
@@ -601,7 +625,13 @@ fn table_with_a_menu() {
         ui.release(MouseButton::Right);
         ui.settle(&mut *build);
     };
-    golden("table_menu", [420.0, 350.0], &Style::dark(), act, tables);
+    golden(
+        "table_menu",
+        [420.0, 350.0],
+        &Style::imgui_dark(),
+        act,
+        tables,
+    );
 }
 
 #[test]
@@ -636,7 +666,13 @@ fn table_that_is_scrolled() {
                     });
             });
     };
-    golden("table_scrolled", [320.0, 240.0], &Style::dark(), act, build);
+    golden(
+        "table_scrolled",
+        [320.0, 240.0],
+        &Style::imgui_dark(),
+        act,
+        build,
+    );
 }
 
 #[test]
@@ -674,7 +710,7 @@ fn table_with_angled_headers() {
     golden(
         "table_angled",
         [420.0, 350.0],
-        &Style::dark(),
+        &Style::imgui_dark(),
         nothing,
         build,
     );
@@ -727,8 +763,14 @@ const DOCKING_SIZE: [f32; 2] = [500.0, 320.0];
 
 #[test]
 fn docking_looks_as_before() {
-    golden("docking", DOCKING_SIZE, &Style::dark(), nothing, docking);
-    let mut round = Style::light();
+    golden(
+        "docking",
+        DOCKING_SIZE,
+        &Style::imgui_dark(),
+        nothing,
+        docking,
+    );
+    let mut round = Style::imgui_light();
     round.window_rounding = 8.0;
     round.child_rounding = 6.0;
     round.frame_rounding = 4.0;
@@ -749,7 +791,7 @@ fn a_window_about_to_be_docked_looks_as_before() {
             ui.move_mouse(to);
         }
     };
-    let style = Style::dark();
+    let style = Style::imgui_dark();
     golden(
         "docking_split",
         DOCKING_SIZE,
@@ -778,5 +820,93 @@ fn choosing_a_docked_window_looks_as_before() {
             ui.frame(&mut *build);
         }
     };
-    golden("docking_choose", DOCKING_SIZE, &Style::dark(), act, docking);
+    golden(
+        "docking_choose",
+        DOCKING_SIZE,
+        &Style::imgui_dark(),
+        act,
+        docking,
+    );
+}
+
+/// A bit of everything, for the default style.
+fn lamp(ui: &mut Ui) {
+    ui.window("Lamp")
+        .pos([20.0, 16.0])
+        .size([300.0, 420.0])
+        .open(&mut true)
+        .show(|ui| {
+            ui.tab_bar("tabs").show(|ui| {
+                ui.tab("Object").show(|ui| {
+                    ui.input_text("Name", &mut String::from("Desk lamp"));
+                    ui.slider("Intensity", &mut 0.62_f32, 0.0..=1.0);
+                    ui.combo("Falloff", "Soft light").show(|_| ());
+                    ui.checkbox("Casts shadows", &mut true);
+                    ui.same_line();
+                    ui.checkbox("Locked", &mut false);
+                    ui.switch("On", &mut true);
+                    ui.same_line();
+                    ui.switch("Off", &mut false);
+                    ui.radio_button("Warm", true);
+                    ui.same_line();
+                    ui.radio_button("Cold", false);
+                    ui.button("Apply");
+                    ui.same_line();
+                    ui.button("Reset");
+                    ui.progress_bar(0.4);
+                    ui.tree_node("Lights", |_| ());
+                    for (name, selected) in [("Ceiling", false), ("Desk", true), ("Window", false)]
+                    {
+                        ui.selectable(name, selected);
+                    }
+                    ui.item_context_menu(|ui| {
+                        ui.menu_item("Rename");
+                        ui.menu_item("Duplicate");
+                        ui.separator();
+                        ui.menu_item("Delete");
+                    });
+                    ui.collapsing_header("More", |_| ());
+                });
+                ui.tab("Material").show(|_| ());
+                ui.tab("Keys").show(|_| ());
+            });
+        });
+}
+
+#[test]
+fn default_style() {
+    let act = |ui: &mut Harness, build: &mut dyn FnMut(&mut Ui)| {
+        ui.move_mouse([160.0, 410.0]);
+        ui.settle(&mut *build);
+        ui.press(MouseButton::Right);
+        ui.release(MouseButton::Right);
+        ui.settle(&mut *build);
+        ui.move_mouse([190.0, 455.0]);
+        ui.settle(&mut *build);
+    };
+    let size = [340.0, 520.0];
+    golden("theme_dark", size, &Style::dark(), act, lamp);
+    golden("theme_light", size, &Style::light(), act, lamp);
+}
+
+#[test]
+fn default_style_of_docked_windows() {
+    golden(
+        "theme_docking",
+        DOCKING_SIZE,
+        &Style::dark(),
+        nothing,
+        docking,
+    );
+}
+
+#[test]
+fn default_style_of_tables() {
+    golden(
+        "theme_tables",
+        [420.0, 420.0],
+        &Style::light(),
+        nothing,
+        tables,
+    );
 }

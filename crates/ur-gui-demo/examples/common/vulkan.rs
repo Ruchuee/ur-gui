@@ -41,6 +41,7 @@ pub struct Vulkan {
 
     swapchain_api: khr::swapchain::Device,
     format: vk::SurfaceFormatKHR,
+    transparent: bool,
     swapchain: vk::SwapchainKHR,
     images: Vec<SwapchainImage>,
     size: [u32; 2],
@@ -65,7 +66,7 @@ struct SwapchainImage {
 }
 
 impl Vulkan {
-    pub fn new(window: Arc<Window>) -> Result<Self, Box<dyn Error>> {
+    pub fn new(window: Arc<Window>, transparent: bool) -> Result<Self, Box<dyn Error>> {
         // SAFETY: everything is used as the specification of Vulkan demands. Should something
         // fail, the program ends, so nothing is cleaned up here.
         unsafe {
@@ -127,6 +128,12 @@ impl Vulkan {
                 .push_next(&mut features_1_3);
             let device = instance.create_device(physical_device, &info, None)?;
 
+            let capabilities =
+                surface_api.get_physical_device_surface_capabilities(physical_device, surface)?;
+            let alpha = vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED;
+            if transparent && !capabilities.supported_composite_alpha.contains(alpha) {
+                return Err("the window cannot be transparent".into());
+            }
             // The first format is often an sRGB one, which ur-gui does not draw to.
             let format = surface_api
                 .get_physical_device_surface_formats(physical_device, surface)?
@@ -168,6 +175,7 @@ impl Vulkan {
                 frame: 0,
                 swapchain_api: khr::swapchain::Device::new(&instance, &device),
                 format,
+                transparent,
                 swapchain: vk::SwapchainKHR::null(),
                 images: Vec::new(),
                 size: [0; 2],
@@ -203,15 +211,20 @@ impl Vulkan {
                 0 => u32::MAX,
                 count => count,
             };
-            let alpha = [
-                vk::CompositeAlphaFlagsKHR::OPAQUE,
-                vk::CompositeAlphaFlagsKHR::INHERIT,
-                vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
-                vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED,
-            ]
-            .into_iter()
-            .find(|&alpha| capabilities.supported_composite_alpha.contains(alpha))
-            .unwrap_or(vk::CompositeAlphaFlagsKHR::OPAQUE);
+            let alpha = if self.transparent {
+                // This is what ur-gui draws.
+                vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED
+            } else {
+                [
+                    vk::CompositeAlphaFlagsKHR::OPAQUE,
+                    vk::CompositeAlphaFlagsKHR::INHERIT,
+                    vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
+                    vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED,
+                ]
+                .into_iter()
+                .find(|&alpha| capabilities.supported_composite_alpha.contains(alpha))
+                .unwrap_or(vk::CompositeAlphaFlagsKHR::OPAQUE)
+            };
             let info = vk::SwapchainCreateInfoKHR::default()
                 .surface(self.surface)
                 .min_image_count((capabilities.min_image_count + 1).min(max_count))
@@ -307,7 +320,12 @@ impl Vulkan {
                 .store_op(vk::AttachmentStoreOp::STORE)
                 .clear_value(vk::ClearValue {
                     color: vk::ClearColorValue {
-                        float32: [background.r, background.g, background.b, 1.0],
+                        float32: [
+                            background.r * background.a,
+                            background.g * background.a,
+                            background.b * background.a,
+                            background.a,
+                        ],
                     },
                 })];
             let rendering = vk::RenderingInfo::default()

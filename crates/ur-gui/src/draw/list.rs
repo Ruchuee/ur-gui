@@ -81,6 +81,11 @@ pub(super) struct CmdHeader {
     pub base_vertex: u32,
 }
 
+/// For what has colors of its own, of which only the opacity can be changed.
+pub(super) fn untinted([_, _, _, alpha]: [u8; 4]) -> [u8; 4] {
+    [255, 255, 255, alpha]
+}
+
 /// Geometry under construction. Draw into it with a [`Painter`](super::Painter), and pass it
 /// to [`DrawData::add_list`](super::DrawData::add_list) when it is complete.
 ///
@@ -99,6 +104,8 @@ pub struct DrawList {
     pub(super) density: f32,
     /// The size of a physical pixel in logical pixels: the width of antialiased edges.
     pub(super) fringe: f32,
+    /// See [`DrawShared::set_subpixels`].
+    pub(super) has_stripes: bool,
     /// What is being drawn will be moved off the pixel grid afterwards.
     pub(super) transformed: bool,
     /// What is being drawn will be moved afterwards, so its place does not tell whether it can
@@ -122,6 +129,7 @@ impl DrawList {
             flags: shared.initial_flags,
             density: 1.0,
             fringe: 1.0,
+            has_stripes: false,
             transformed: false,
             in_transform: false,
             path: Vec::new(),
@@ -141,6 +149,7 @@ impl DrawList {
         self.density = density;
         self.fringe = 1.0 / density;
         self.flags = shared.initial_flags;
+        self.has_stripes = shared.has_stripes;
         self.header.clip_rect = shared.full_clip_rect;
         self.header.texture = shared.shape_texture();
         self.transformed = false;
@@ -348,6 +357,11 @@ impl DrawList {
             if quads[0].texture != self.header.texture {
                 self.set_texture(quads[0].texture);
             }
+            let color = if quads[0].is_color {
+                untinted(color)
+            } else {
+                color
+            };
             // All at once, because most of what is drawn is text.
             for quads in quads.chunks(MAX_VERTICES_PER_CMD / 4) {
                 let base = self.reserve(quads.len() * 6, quads.len() * 4);
@@ -370,6 +384,21 @@ impl DrawList {
                     })
                 }));
             }
+        }
+    }
+
+    /// Makes everything smaller around a point, and more transparent.
+    pub(crate) fn scale_and_fade(&mut self, origin: Vec2, scale: f32, alpha: f32) {
+        let move_point = |p: Vec2| origin + (p - origin) * scale;
+        for vertex in &mut self.buffers.vertices {
+            vertex.pos = move_point(vertex.pos);
+            vertex.color[3] = (f32::from(vertex.color[3]) * alpha + 0.5) as u8;
+        }
+        for cmd in &mut self.buffers.commands {
+            cmd.clip_rect = Rect {
+                min: move_point(cmd.clip_rect.min),
+                max: move_point(cmd.clip_rect.max),
+            };
         }
     }
 

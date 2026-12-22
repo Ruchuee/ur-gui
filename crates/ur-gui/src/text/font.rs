@@ -35,6 +35,9 @@ pub enum Family {
     SystemUi,
     /// The system's preferred font with characters of equal width.
     Monospace,
+    /// The system's preferred font for emoji. They come from it without asking for it, unless
+    /// another family in front of it has them in color, too.
+    Emoji,
 }
 
 impl From<&str> for Family {
@@ -202,6 +205,23 @@ pub enum HintEngine {
     Autohinter,
 }
 
+/// How the edges of letters are smoothed. It can be set for a [font](Font::antialiasing), for a
+/// [part of the user interface](crate::Ui::with_text_antialiasing) and for a
+/// [single text](crate::draw::Text::antialiasing). If they disagree, the one with the least
+/// smoothing wins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Antialiasing {
+    /// Not at all: each pixel is either part of a letter or not. Goes well with
+    /// [`Font::crisp`].
+    None,
+    /// By how much of each pixel is covered.
+    Greyscale,
+    /// By how much of each color stripe of a pixel is covered, where the screen has stripes and
+    /// what is drawn goes there directly. Otherwise like `Greyscale`.
+    #[default]
+    Auto,
+}
+
 /// A description of a font: families in order of preference, their style, and how to rasterize
 /// them.
 ///
@@ -232,6 +252,7 @@ pub struct Font {
     pub(super) hint_engine: HintEngine,
     pub(super) round_size: bool,
     pub(super) round_advances: bool,
+    pub(super) antialiasing: Antialiasing,
 }
 
 impl Font {
@@ -248,6 +269,7 @@ impl Font {
             hint_engine: HintEngine::default(),
             round_size: false,
             round_advances: false,
+            antialiasing: Antialiasing::Auto,
         }
     }
 
@@ -318,6 +340,11 @@ impl Font {
     /// kind look exactly the same.
     pub fn round_advances(mut self, round: bool) -> Self {
         self.round_advances = round;
+        self
+    }
+
+    pub fn antialiasing(mut self, antialiasing: Antialiasing) -> Self {
+        self.antialiasing = antialiasing;
         self
     }
 

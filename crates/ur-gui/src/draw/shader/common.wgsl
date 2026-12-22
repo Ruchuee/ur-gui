@@ -10,7 +10,9 @@ struct Viewport {
     // The correction of text.
     gamma: f32,
     contrast: f32,
-    padding: vec2<f32>,
+    // Whether the stripes of a pixel are blue, green and red.
+    is_bgr: u32,
+    padding: f32,
 }
 
 struct TextureInfo {
@@ -88,6 +90,8 @@ fn shade(uv: vec2<f32>, color: vec4<f32>) -> Shaded {
     } else {
         var coverage = select(texel.rgb, texel.rrr, info.kind == KIND_COVERAGE);
         if is_text {
+            // Glyphs are rasterized for the other order.
+            coverage = select(coverage, coverage.bgr, viewport().is_bgr != 0u);
             coverage = correct(coverage, color.rgb);
         }
         let mask = coverage * color.a;
