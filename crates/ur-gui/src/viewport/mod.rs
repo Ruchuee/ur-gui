@@ -18,7 +18,7 @@ use std::ops::{Index, IndexMut};
 
 use crate::Ui;
 use crate::context::CurrentFont;
-use crate::draw::{DrawData, DrawList, DrawShared, Painter, Subpixels};
+use crate::draw::{DrawData, DrawList, DrawShared, ListOwner, Painter, Subpixels};
 use crate::math::{PixelGrid, Rect, Vec2};
 use crate::style::Style;
 use crate::window::WindowIdx;
@@ -211,6 +211,9 @@ impl ViewportState {
         self.background.reset(shared, density);
         self.foreground.reset(shared, density);
         self.dim.reset(shared, density);
+        self.background.set_owner(ListOwner::Background);
+        self.foreground.set_owner(ListOwner::Foreground);
+        self.dim.set_owner(ListOwner::Dim);
     }
 }
 

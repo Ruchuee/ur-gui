@@ -20,6 +20,7 @@ struct Key {
     style: TextStyle,
     size: u32,
     density: u32,
+    is_rtl: Option<bool>,
 }
 
 impl Key {
@@ -29,29 +30,42 @@ impl Key {
             style: request.style,
             size: request.size.to_bits(),
             density: request.density.to_bits(),
+            is_rtl: request.is_rtl,
         }
     }
 
-    fn hash(&self, text: &str) -> u64 {
+    /// Whether it is the one for a request. One after another, which is faster than making one to
+    /// compare with.
+    #[inline]
+    fn is_for(&self, request: &TextRequest<'_>) -> bool {
+        self.size == request.size.to_bits()
+            && self.font == request.font
+            && self.style == request.style
+            && self.density == request.density.to_bits()
+            && self.is_rtl == request.is_rtl
+    }
+}
+
+/// The number of a [`Key`]. There are only a few of them, and a number is quick to compare.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct KeyId(u32);
+
+impl KeyId {
+    #[inline]
+    fn hash(self, text: &str) -> u64 {
         let mut hasher = FastHasher::default();
-        let weight = self.style.weight.map_or(0, |weight| weight.get());
-        let italic = match self.style.italic {
-            None => 0,
-            Some(false) => 1,
-            Some(true) => 2,
-        };
-        hasher.write_u32(self.font.0);
-        hasher.write_u32(u32::from(weight) << 2 | italic);
-        hasher.write_u64(u64::from(self.size) << 32 | u64::from(self.density));
-        hasher.write_usize(text.len());
+        hasher.write_u64((text.len() as u64) << 32 | u64::from(self.0));
         hasher.write(text.as_bytes());
         hasher.finish()
     }
 }
 
+/// With more of them, for example while a size is being animated, all start over.
+const MAX_KEYS: usize = 256;
+
 #[derive(Debug, Default)]
 struct Entry {
-    key: Key,
+    key: KeyId,
     text: String,
     hash: u64,
     /// `None` if it is free.
@@ -63,31 +77,57 @@ struct Entry {
 /// happen.
 #[derive(Debug, Default)]
 pub(super) struct ParagraphCache {
+    keys: Vec<Key>,
+    /// The one asked for last, which is nearly always the next one too.
+    last_key: usize,
     entries: Vec<Entry>,
     index: FastMap<u64, usize>,
     /// Entries to use again, along with their memory.
     free: Vec<usize>,
     /// The one asked for last. Text is often measured right before it is drawn.
     last: usize,
+    /// How many had to be shaped, in this frame and in the last one.
+    shaped: usize,
+    pub shaped_previous: usize,
 }
 
 impl Entry {
     #[inline]
-    fn is(&self, key: Key, text: &str) -> bool {
+    fn is(&self, key: KeyId, text: &str) -> bool {
         self.last_used.is_some() && self.key == key && self.text == text
     }
 }
 
 impl ParagraphCache {
-    /// The paragraph asked for last, if it is this one.
     #[inline]
-    pub fn last(&mut self, request: &TextRequest<'_>, frame: u64) -> Option<&Paragraph> {
-        let entry = self.entries.get_mut(self.last)?;
-        if !entry.is(Key::new(request), request.text) {
-            return None;
+    fn key(&mut self, request: &TextRequest<'_>) -> KeyId {
+        match self.keys.get(self.last_key) {
+            Some(last) if last.is_for(request) => KeyId(self.last_key as u32),
+            _ => self.find_key(request),
         }
-        entry.last_used = Some(frame);
-        Some(&entry.paragraph)
+    }
+
+    #[cold]
+    fn find_key(&mut self, request: &TextRequest<'_>) -> KeyId {
+        let known = self.keys.iter().position(|key| key.is_for(request));
+        self.last_key = known.unwrap_or_else(|| {
+            if self.keys.len() == MAX_KEYS {
+                self.clear();
+                self.keys.clear();
+            }
+            self.keys.push(Key::new(request));
+            self.keys.len() - 1
+        });
+        KeyId(self.last_key as u32)
+    }
+
+    /// The paragraph with all of the text of a request, if it is there.
+    #[inline]
+    pub fn whole(&mut self, request: &TextRequest<'_>, frame: u64) -> Option<&Paragraph> {
+        let key = self.key(request);
+        // Text with line breaks is never found, since only the parts of it are kept.
+        let index = self.find(key, request.text, frame)?;
+        Some(&self.entries[index].paragraph)
     }
 
     /// Notes the size of the paragraph asked for last.
@@ -95,7 +135,8 @@ impl ParagraphCache {
         self.entries[self.last].paragraph.size = Some(size);
     }
 
-    fn find(&mut self, key: Key, text: &str, frame: u64) -> Option<usize> {
+    #[inline]
+    fn find(&mut self, key: KeyId, text: &str, frame: u64) -> Option<usize> {
         let last = self.entries.get(self.last);
         if !last.is_some_and(|entry| entry.is(key, text)) {
             self.last = *self.index.get(&key.hash(text))?;
@@ -108,7 +149,7 @@ impl ParagraphCache {
     }
 
     /// An entry for a text that is not there yet. What it contains is of another one.
-    fn insert(&mut self, key: Key, text: &str, frame: u64) -> usize {
+    fn insert(&mut self, key: KeyId, text: &str, frame: u64) -> usize {
         let hash = key.hash(text);
         let index = self.index.get(&hash).copied().or_else(|| self.free.pop());
         let index = index.unwrap_or_else(|| {
@@ -129,7 +170,15 @@ impl ParagraphCache {
         entry.last_used = Some(frame);
         self.index.insert(hash, index);
         self.last = index;
+        self.shaped += 1;
         index
+    }
+
+    /// How many were used in the last frame, and how many there are.
+    pub fn counts(&self, frame: u64) -> (usize, usize) {
+        let kept = self.entries.iter().filter_map(|entry| entry.last_used);
+        let used = kept.clone().filter(|&last| last + 1 >= frame).count();
+        (used, kept.count())
     }
 
     /// Drops everything, for when fonts change.
@@ -139,6 +188,7 @@ impl ParagraphCache {
 
     /// Drops what is no longer in use, from time to time.
     pub fn begin_frame(&mut self, frame: u64) {
+        self.shaped_previous = std::mem::take(&mut self.shaped);
         if frame.is_multiple_of(UNUSED_FRAMES) {
             self.retain(|last_used| last_used + UNUSED_FRAMES >= frame);
         }
@@ -177,7 +227,7 @@ impl Fonts {
     }
 
     pub(super) fn find_paragraph(&mut self, request: &TextRequest<'_>, text: &str) -> usize {
-        let key = Key::new(request);
+        let key = self.cache.key(request);
         let index = match self.cache.find(key, text, self.frame) {
             Some(index) => index,
             None => self.make_paragraph(request, key, text),
@@ -189,7 +239,7 @@ impl Fonts {
     }
 
     #[cold]
-    fn make_paragraph(&mut self, request: &TextRequest<'_>, key: Key, text: &str) -> usize {
+    fn make_paragraph(&mut self, request: &TextRequest<'_>, key: KeyId, text: &str) -> usize {
         let index = self.cache.insert(key, text, self.frame);
         let mut paragraph = std::mem::take(&mut self.cache[index]);
         let (glyphs, runs) = (&mut paragraph.glyphs, &mut paragraph.runs);
@@ -205,7 +255,7 @@ mod tests {
     use super::*;
 
     /// Where a paragraph is, and whether it was there before.
-    fn find(cache: &mut ParagraphCache, key: Key, text: &str, frame: u64) -> (usize, bool) {
+    fn find(cache: &mut ParagraphCache, key: KeyId, text: &str, frame: u64) -> (usize, bool) {
         match cache.find(key, text, frame) {
             Some(index) => (index, true),
             None => (cache.insert(key, text, frame), false),
@@ -214,9 +264,22 @@ mod tests {
 
     #[test]
     fn what_is_not_used_makes_room() {
-        let key = Key::default();
-        let other = Key { size: 1, ..key };
         let mut cache = ParagraphCache::default();
+        let request = TextRequest {
+            text: "used",
+            font: FontId::DEFAULT,
+            style: TextStyle::default(),
+            size: 0.0,
+            density: 0.0,
+            wrap_width: None,
+            is_rtl: None,
+        };
+        let key = cache.key(&request);
+        let other = cache.key(&TextRequest {
+            size: 1.0,
+            ..request
+        });
+        assert_eq!((cache.key(&request), key == other), (key, false));
         let used = find(&mut cache, key, "used", 1);
         assert_eq!(find(&mut cache, key, "used", 1), (used.0, true));
         let unused = find(&mut cache, key, "unused", 1);
@@ -236,17 +299,9 @@ mod tests {
         assert_eq!(find(&mut cache, key, "new", 40), (unused.0, false));
         assert!(!find(&mut cache, key, "unused", 40).1);
         // Asking for the same one again counts too.
-        let request = TextRequest {
-            text: "used",
-            font: FontId::DEFAULT,
-            style: TextStyle::default(),
-            size: 0.0,
-            density: 0.0,
-            wrap_width: None,
-        };
         find(&mut cache, key, "used", 40);
         for frame in 41..80 {
-            assert!(cache.last(&request, frame).is_some());
+            assert!(cache.whole(&request, frame).is_some());
             cache.begin_frame(frame + 1);
         }
         cache.clear();

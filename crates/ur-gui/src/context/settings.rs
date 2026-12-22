@@ -1,10 +1,10 @@
 //! What the user has arranged, as text in the style of an INI file.
 //!
-//! Ported from `imgui.cpp`, "SETTINGS". Not carried over: discarding entries that have not been
-//! used for months. The IDs of child windows are written out, because a name would not
-//! be enough to find them again.
+//! Ported from `imgui.cpp`, "SETTINGS". The IDs of child windows are written out, because a name
+//! would not be enough to find them again.
 
 use std::fmt::Write;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::Ui;
 use crate::docking::parse_dock_id;
@@ -74,6 +74,20 @@ pub(crate) struct WindowSettings {
     pub dock_id: Option<Id>,
     /// Which one of the tabs it is.
     pub dock_order: Option<u16>,
+    /// The day when it was shown the last time, if that is known and not today.
+    pub last_used: Option<u32>,
+}
+
+/// Days since 1970.
+fn today() -> u32 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| (since.as_secs() / 86_400) as u32)
+}
+
+/// The line that says when something was used, for [`Config::settings_kept_days`].
+pub(crate) fn write_last_used(out: &mut SettingsWriter<'_>, day: Option<u32>) {
+    // Writing to a string does not fail.
+    let _ = writeln!(out, "LastUsed={}", day.unwrap_or_else(today));
 }
 
 #[derive(Default)]
@@ -119,7 +133,7 @@ impl Ui {
         true
     }
 
-    pub(super) fn load_settings(&mut self, text: &str) {
+    pub(crate) fn load_settings(&mut self, text: &str) {
         let save_in = self.settings.save_in;
         self.forget_docking();
         let mut nodes = Vec::new();
@@ -141,7 +155,9 @@ impl Ui {
                 "Table" => {
                     if let Some((id, name)) = parse_id(name) {
                         let settings = TableSettings::read(name, &mut body);
-                        self.settings.tables.insert(id, settings);
+                        if !self.is_forgotten(settings.last_used) {
+                            self.settings.tables.insert(id, settings);
+                        }
                     }
                 }
                 "Docking" if name == "Data" => nodes = Self::read_dock_settings(&mut body),
@@ -156,6 +172,14 @@ impl Ui {
         self.tables.reload_settings();
         self.apply_dock_settings(nodes);
         self.settings.save_in = save_in;
+    }
+
+    /// Whether something was used so long ago that nobody will miss its settings.
+    fn is_forgotten(&self, last_used: Option<u32>) -> bool {
+        match (self.config.settings_kept_days, last_used) {
+            (Some(days), Some(last_used)) => last_used.saturating_add(days) < today(),
+            _ => false,
+        }
     }
 
     fn load_window(
@@ -177,6 +201,7 @@ impl Ui {
                     settings.size = parse_pair(value).filter(|size| size.x > 0.0 && size.y > 0.0);
                 }
                 Some(("Collapsed", value)) => settings.collapsed = value == "1",
+                Some(("LastUsed", value)) => settings.last_used = value.parse().ok(),
                 Some(("DockId", value)) => {
                     let dock = parse_dock_id(value);
                     settings.dock_id = dock.map(|(id, _)| id);
@@ -185,11 +210,14 @@ impl Ui {
                 _ => {}
             }
         }
+        if self.is_forgotten(settings.last_used) {
+            return;
+        }
         self.windows.apply_settings(id, &settings, self.grid);
         self.settings.windows.insert(id, settings);
     }
 
-    pub(super) fn save_settings(&mut self) -> String {
+    pub(crate) fn save_settings(&mut self) -> String {
         self.settings.save_in = None;
         self.windows.store_settings(&mut self.settings.windows);
         self.tables.store_settings(&mut self.settings.tables);
@@ -229,11 +257,15 @@ impl Ui {
                 }
                 (None, _) => {}
             }
+            if self.config.settings_kept_days.is_some() {
+                write_last_used(&mut out, window.last_used);
+            }
         }
         let mut tables: Vec<_> = self.settings.tables.iter().collect();
         tables.sort_by(|(_, a), (_, b)| a.name.cmp(&b.name));
         for (id, table) in tables {
-            table.write(id, &mut SettingsWriter::new("Table", &mut text));
+            let is_dated = self.config.settings_kept_days.is_some();
+            table.write(id, is_dated, &mut SettingsWriter::new("Table", &mut text));
         }
         if !docking.is_empty() {
             // An empty line between the entries.

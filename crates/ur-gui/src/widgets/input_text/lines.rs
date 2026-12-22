@@ -20,6 +20,8 @@ struct Start {
     at: usize,
     /// The line before was only wrapped, without a line break in the text.
     is_wrapped: bool,
+    /// Whether it starts at the right, if it has to be told.
+    is_rtl: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -90,6 +92,7 @@ impl Lines {
             self.starts.push(Start {
                 at: 0,
                 is_wrapped: false,
+                is_rtl: None,
             });
             return;
         }
@@ -100,16 +103,22 @@ impl Lines {
                     text: line,
                     ..*request
                 };
-                fonts.line_starts(&request, |at| {
+                let first = self.starts.len();
+                let is_rtl = fonts.line_starts(&request, |at| {
                     self.starts.push(Start {
                         at: start + at,
                         is_wrapped: at > 0,
+                        is_rtl: None,
                     });
                 });
+                for start in &mut self.starts[first..] {
+                    start.is_rtl = is_rtl;
+                }
             } else {
                 self.starts.push(Start {
                     at: start,
                     is_wrapped: false,
+                    is_rtl: None,
                 });
             }
             start += line.len() + 1;
@@ -123,6 +132,12 @@ impl Lines {
     /// Whether the text goes on in the next line without a line break.
     pub fn is_wrapped(&self, row: usize) -> bool {
         self.starts.get(row + 1).is_some_and(|next| next.is_wrapped)
+    }
+
+    /// Whether a line starts at the right, if that has to be said because it is only a part of a
+    /// paragraph.
+    pub fn is_rtl(&self, row: usize) -> Option<bool> {
+        self.starts.get(row).and_then(|start| start.is_rtl)
     }
 
     /// The bytes of a line, without the line break.
@@ -139,15 +154,18 @@ impl Lines {
 
     /// The line that the cursor is in.
     pub fn row_of(&self, editor: &Editor) -> usize {
-        let after = self
-            .starts
-            .partition_point(|start| start.at <= editor.cursor);
+        self.row_at(editor.cursor, editor.prefers_line_end)
+    }
+
+    /// The line that a place in the text is in. Where a line is wrapped, that can be two.
+    pub fn row_at(&self, at: usize, prefers_line_end: bool) -> usize {
+        let after = self.starts.partition_point(|start| start.at <= at);
         let row = after.saturating_sub(1);
         let is_at_start = self
             .starts
             .get(row)
-            .is_some_and(|start| start.is_wrapped && start.at == editor.cursor);
-        if is_at_start && editor.prefers_line_end {
+            .is_some_and(|start| start.is_wrapped && start.at == at);
+        if is_at_start && prefers_line_end {
             row - 1
         } else {
             row
@@ -168,6 +186,7 @@ mod tests {
             size: 14.0,
             density: 1.0,
             wrap_width: None,
+            is_rtl: None,
         };
         lines.update(text, 1, true, &request, &mut Fonts::new());
         lines

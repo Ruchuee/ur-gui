@@ -8,6 +8,8 @@ use std::ops::Range;
 
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
+use crate::text::Caret;
+
 /// More steps than this are forgotten, the oldest first.
 const MAX_UNDO: usize = 1000;
 
@@ -46,6 +48,9 @@ pub(crate) struct Editor {
     /// Where a line is wrapped, the cursor can be at the end of the one or at the start of the
     /// next.
     pub prefers_line_end: bool,
+    /// Where the direction of the text changes, the cursor is next to the character before it, and
+    /// not next to the one after it.
+    pub is_after: bool,
     undo: Vec<Change>,
     redo: Vec<Change>,
     /// Counts the changes.
@@ -60,6 +65,7 @@ impl Editor {
         self.anchor = 0;
         self.wanted_x = None;
         self.prefers_line_end = false;
+        self.is_after = false;
         self.undo.clear();
         self.redo.clear();
         self.revision += 1;
@@ -85,17 +91,33 @@ impl Editor {
         }
         self.wanted_x = None;
         self.prefers_line_end = false;
+        self.is_after = false;
+    }
+
+    /// The same, next to a certain character.
+    pub fn move_to_caret(&mut self, caret: Caret, select: bool) {
+        self.move_to(caret.at, select);
+        self.is_after = caret.is_after;
+    }
+
+    pub fn caret(&self) -> Caret {
+        Caret {
+            at: self.cursor,
+            is_after: self.is_after,
+        }
     }
 
     pub fn select_all(&mut self) {
         self.anchor = 0;
         self.cursor = self.text.len();
+        self.is_after = true;
         self.wanted_x = None;
     }
 
     pub fn select(&mut self, range: Range<usize>) {
         self.anchor = self.boundary(range.start);
         self.cursor = self.boundary(range.end);
+        self.is_after = true;
         self.wanted_x = None;
     }
 
@@ -175,6 +197,11 @@ impl Editor {
         pos + word + after.find(is_word).unwrap_or(after.len())
     }
 
+    /// Whether a part of the text has more than spaces and punctuation.
+    pub fn has_word(&self, range: Range<usize>) -> bool {
+        self.text[range].contains(is_word)
+    }
+
     /// The word or the space around a position, for a double click.
     pub fn word_at(&self, pos: usize) -> Range<usize> {
         let line = self.line_at(pos);
@@ -233,6 +260,8 @@ impl Editor {
         self.anchor = self.cursor;
         self.wanted_x = None;
         self.prefers_line_end = false;
+        // Next to what was typed.
+        self.is_after = true;
         self.revision += 1;
     }
 
@@ -305,6 +334,11 @@ impl Editor {
         }
     }
 
+    /// How many steps can be undone, and done again.
+    pub fn steps(&self) -> (usize, usize) {
+        (self.undo.len(), self.redo.len())
+    }
+
     pub fn undo(&mut self) -> bool {
         let Some(change) = self.undo.pop() else {
             return false;
@@ -334,6 +368,7 @@ impl Editor {
     fn after_undo(&mut self) {
         self.wanted_x = None;
         self.prefers_line_end = false;
+        self.is_after = true;
         self.revision += 1;
     }
 }

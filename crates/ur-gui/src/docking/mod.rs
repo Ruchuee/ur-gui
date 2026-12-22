@@ -9,6 +9,7 @@
 //! that is alone in a floating node looks like any other window.
 
 mod begin;
+mod describe;
 mod drop;
 mod layout;
 mod node;

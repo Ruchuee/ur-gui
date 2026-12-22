@@ -27,6 +27,7 @@ impl Places {
     }
 
     /// The middle of its left part, where there is no label.
+    #[allow(dead_code)]
     pub fn at(&self, name: &str) -> Vec2 {
         let rect = self.rect(name);
         Vec2::new(

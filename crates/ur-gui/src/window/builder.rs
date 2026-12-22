@@ -340,7 +340,14 @@ impl<'a> Window<'_, 'a> {
             return None;
         }
         let visible = ui.begin_window(name, open, flags, &request);
-        let result = visible.then(|| content(ui));
+        let result = visible.then(|| {
+            let copies = ui.config.copy_windows_as_text && ui.wants_copy_of_window();
+            let (result, text) = ui.capture_text(copies, content);
+            if let Some(text) = text {
+                ui.set_clipboard_text(&text);
+            }
+            result
+        });
         ui.end_window();
         result
     }
@@ -550,7 +557,7 @@ impl Ui {
         }
         if self.nav.activate == Some(id) && !is_flattened && self.windows[child].nav.is_enterable()
         {
-            self.focus_window(Some(child));
+            self.focus_window_at(Some(child));
             self.nav_init_window(child, false);
             self.set_active_id_in(holder, child);
             self.items.active_by_keyboard = true;

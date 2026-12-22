@@ -34,15 +34,20 @@ mod viewport;
 mod widgets;
 mod window;
 
+/// The version of ur-gui.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub use anim::{Easing, Transition};
 pub use context::{
     Clipboard, Config, Context, FrameOutput, Messages, MouseCursor, Repaint, RepaintHandle,
     SettingsHandler, SettingsWriter, TextInputArea, Ui,
 };
+pub use debug::LogEvents;
 pub use docking::{DockArea, DockFlags, DockLayout, DockSpace, WindowClass};
 pub use dragdrop::DragDropFlags;
 pub use item::{HoveredFlags, Item, ItemFlags};
 pub use multiselect::{MultiSelect, MultiSelectFlags, Selection, SelectionStorage};
+pub use nav::NavCursor;
 pub use popup::{Popup, PopupFlags};
 pub use tables::{
     Column, ColumnFlags, ColumnStatus, Columns, SortColumn, SortDirection, Table, TableFlags,

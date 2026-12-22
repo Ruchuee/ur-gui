@@ -60,7 +60,7 @@ the work is.
 | ImGuiTextBuffer, ImGuiTextIndex | 85 | Dropped (`String`). | |
 | ImGuiListClipper | 340 | `widgets::clipper` | 7 |
 | Styling | 278 | `style` (`StyleVar`), scopes in `context` | 1, 5 |
-| Render helpers | 275 | `widgets` (text, frames). Drawing the mouse cursor comes with the rest of the demo. | 5, 12 |
+| Render helpers | 275 | `widgets` (text, frames). The mouse cursor is in `draw::cursor`, as shapes instead of a picture. | 5, 12 |
 | Initialization, shutdown | 547 | `context` | 5 |
 | Main code | 4,928 | `context`, `window` | 5 |
 | Fonts, textures | 268 | `text`, `texture` | 3 |
@@ -76,14 +76,14 @@ the work is.
 | Keyboard/gamepad navigation | 1,740 | `nav`. Keyboard only. | 7 |
 | Drag and drop | 405 | `dragdrop` | 7 |
 | Logging/capturing | 248 | `debug::capture`. Returns a string instead of writing to a file or the clipboard. | 7 |
-| Settings | 431 | `context::settings`. Discarding old entries is not ported. | 5 |
+| Settings | 431 | `context::settings`. Entries are only dated if the application wants old ones to be discarded (`Config::settings_kept_days`). | 5, 12 |
 | Localization | 11 | `context` | 7 |
 | Viewports, platform windows | 1,117 | `viewport`. Function tables became `ViewportOutput` and `ViewportEvent`, desktop coordinates are not ported. The transparency of whole windows (`Platform_SetWindowAlpha`) is not either. | 10 |
 | Docking | 3,982 | `docking`. The menu of a group cannot be replaced by the application (`DockNodeWindowMenuHandler`). | 9 |
 | Platform dependent helpers | 241 | Moves to platform backends. | 2 |
-| Metrics/debugger window | 1,893 | `debug` | 12 |
-| Debug log window | 172 | `debug` | 12 |
-| Other debug tools | 1,212 | `debug` | 12 |
+| Metrics/debugger window | 1,893 | `debug::window`. The parts of ur-gui describe themselves, in files called `describe`. Counting allocations and leaving out windows at random are not ported: the first is a test here, and closures need no second. | 12 |
+| Debug log window | 172 | `debug::log`, a tab of the same window | 12 |
+| Other debug tools | 1,212 | `debug::ids`, `debug::pick`. The item picker shows the call stack instead of stopping in a debugger. | 12 |
 
 ### `imgui_draw.cpp` (8,368 lines)
 
@@ -139,7 +139,7 @@ the work is.
 | Tables: sorting | 200 | `tables::sort` | 8 |
 | Tables: headers, context menu | 600 | `tables::headers`, `tables::menu` | 8 |
 | Tables: settings, garbage collection | 500 | `tables::settings`, `tables` | 8 |
-| Tables: debugging | 130 | `debug` | 12 |
+| Tables: debugging | 130 | `tables::describe` | 12 |
 | Columns | 445 | Dropped (legacy). | |
 
 ### Other files
@@ -147,7 +147,7 @@ the work is.
 | File | Lines | Destination | Milestone |
 | --- | ---: | --- | --- |
 | `imgui.h`, `imgui_internal.h` | 9,205 | Declarations move next to the code they describe. | |
-| `imgui_demo.cpp` | 11,931 | `ur-gui-demo`, section by section with the widgets it shows. | 5 onward |
+| `imgui_demo.cpp` | 11,931 | `ur-gui-demo`, section by section with the widgets it shows. The style editor is one for applications as well (`StyleEditor`). | 5 onward |
 | `imstb_textedit.h` | 1,536 | `widgets::input_text::edit`, rewritten as a Rust state machine over grapheme clusters. | 7 |
 | `imstb_rectpack.h` | 632 | Replaced by a skyline packer in `text::atlas`. | 3 |
 | `imstb_truetype.h` | 5,325 | Dropped. | |
@@ -174,10 +174,13 @@ Each milestone ends with something that runs.
 | 9 | Docking | `docking`. | Done. |
 | 10 | Multi-viewport | `viewport`, and viewport support in winit, wgpu and ash. | Done. Tried on X11; Windows and macOS are only known to compile. |
 | 11 | Looks | Text stages 4 and 5 (LCD, color glyphs), shadows, gradients, animated widgets, the default theme. | Done. The demo in the default theme has LCD text on an opaque window and greyscale on a transparent one. The question to Windows about the screen is only known to compile. |
-| 12 | Completion | Text stage 6 (the cursor in right-to-left text), debug tools, the rest of the demo, and optionally dirty-region rendering. | Feature parity with the pinned upstream. |
+| 12 | Completion | Text stage 6 (the cursor in right-to-left text), debug tools, the rest of the demo, what was still missing of the API, and speed. | Done. Dirty-region rendering was optional, and is left for later. |
 
 The text API is built around shaped runs and clusters from stage 1, so widgets written
 in milestone 5 did not change when real shaping arrived.
+
+After milestone 12, everything that the pinned upstream can do is there, apart from what
+[goals.md](goals.md#removed-relative-to-imgui) leaves out.
 
 ## Testing
 

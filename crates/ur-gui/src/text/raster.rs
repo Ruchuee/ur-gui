@@ -344,6 +344,18 @@ impl Strike {
         self.atlas_ids.iter().map(|&id| atlas.area(id)).sum()
     }
 
+    /// The glyphs by their numbers, and where they are in the atlas.
+    pub fn stored(&self) -> impl Iterator<Item = (u32, AtlasId)> {
+        let mut last = None;
+        let glyphs = self.glyphs.entries();
+        glyphs.filter_map(move |(index, glyph)| {
+            // The same image can be there for several positions.
+            let place = glyph?.id;
+            let is_new = last.replace(place) != Some(place);
+            is_new.then_some((index / MAX_BINS, place))
+        })
+    }
+
     pub fn atlas_ids(&self) -> impl Iterator<Item = AtlasId> {
         self.atlas_ids.iter().copied()
     }

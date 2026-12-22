@@ -81,6 +81,7 @@ impl Ui {
             flags |= self.windows[visible].flags;
         }
         self.set_active_id_in(self.windows[idx].move_id, idx);
+        self.hide_nav_cursor();
         let clicked = self.input.mouse_clicked_pos(MouseButton::Left);
         self.items.active_click_offset = clicked.unwrap_or_default() - self.windows[root].pos;
         self.items.active_survives_focus_loss = true;
@@ -107,7 +108,7 @@ impl Ui {
                         self.follow_moved_window(root);
                     }
                 }
-                self.focus_window(Some(moving));
+                self.focus_window_at(Some(moving));
             } else {
                 self.windows.moving = None;
                 self.clear_active_id();

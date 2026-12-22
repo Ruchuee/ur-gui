@@ -259,16 +259,30 @@ impl Painter<'_> {
     }
 }
 
-/// The part of a shadow around one corner of a rectangle.
-#[derive(Clone, Copy, Default)]
+/// Points along the horizontal to the vertical side of a corner.
+const RAYS: usize = CORNER_SEGMENTS + 1;
+const HOLE_POINTS: usize = HOLE_SEGMENTS + 1;
+const POINTS: usize = RAYS + HOLE_POINTS;
+
+/// The part of a shadow around one corner of a rectangle, relative to the point that lines of the same
+/// darkness are arcs around.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct ShadowCorner {
-    /// Lines of the same darkness are arcs around this point.
-    center: Vec2,
     /// The radius of the one at the edge of the shadow.
     radius: f32,
     /// How far the sides of the hole are from the center, horizontally and vertically.
     hole: Vec2,
     hole_rounding: f32,
+}
+
+/// The shadow that was drawn last. All windows have the same, apart from where their corners are.
+#[derive(Clone, Debug, Default)]
+pub(super) struct LastShadow {
+    corners: [ShadowCorner; 4],
+    blur: f32,
+    /// For each corner clockwise around the rectangle, starting at the left: the inner and the outer
+    /// end of each ray, relative to the center, and how dark it is at the inner one.
+    rays: [[(Vec2, Vec2, f32); POINTS]; 4],
 }
 
 impl Painter<'_> {
@@ -286,99 +300,129 @@ impl Painter<'_> {
         hole: Rect,
         hole_roundings: [f32; 4],
     ) -> bool {
-        const QUARTER: usize = ARC_SAMPLES / 4;
-        const RAYS: usize = CORNER_SEGMENTS + 1;
-        const HOLE_POINTS: usize = HOLE_SEGMENTS + 1;
         let blur = shadow.blur;
         if blur < self.list.fringe || rect.width().min(rect.height()) < blur * 2.0 {
             return false;
         }
         let mut corners = [ShadowCorner::default(); 4];
+        let mut centers = [Vec2::ZERO; 4];
         for (i, corner) in corners.iter_mut().enumerate() {
             let inward = Vec2::from(INWARD[i]);
             let radius = roundings[i].max(blur);
             let center = rect.corners()[i] + inward * radius;
+            // Without the rounding errors that depend on where it is.
             let hole = (center - hole.corners()[i]) * inward;
+            let hole = (hole * 256.0).round() / 256.0;
             let hole_rounding = hole_roundings[i];
             if roundings[i] > blur || hole.x.min(hole.y) < hole_rounding.max(1e-3) {
                 return false;
             }
+            centers[i] = center;
             *corner = ShadowCorner {
-                center,
                 radius,
                 hole,
                 hole_rounding,
             };
         }
+        let last = &mut self.shared.last_shadow;
+        if last.corners != corners || last.blur != blur {
+            last.corners = corners;
+            last.blur = blur;
+            for (i, rays) in last.rays.iter_mut().enumerate() {
+                *rays = corners[i].rays(i, blur, &self.shared.arc_points);
+            }
+        }
 
         let [clear, full] = self.shared.uvs.shadow;
         let color = shadow.color.to_rgba8();
         let list = &mut *self.list;
-        let count = 4 * (RAYS + HOLE_POINTS);
-        let base = list.reserve(count * 6, count * 2);
-        for (i, corner) in corners.into_iter().enumerate() {
-            let ShadowCorner {
-                center,
-                radius,
-                hole,
-                hole_rounding,
-            } = corner;
-            // From here on as if this was the lower right corner. The points are the ends of rays,
-            // from the horizontal one to the vertical one.
-            let arc_center = hole - Vec2::splat(hole_rounding);
-            let mut points = [Vec2::ZERO; RAYS + HOLE_POINTS];
-            let (mut ray, mut hole_point) = (0, 0);
-            for point in &mut points {
-                let direction = self.shared.arc_points[ray * QUARTER / CORNER_SEGMENTS];
-                let arc_step = hole_point * QUARTER / HOLE_SEGMENTS;
-                let on_arc = arc_center + self.shared.arc_points[arc_step] * hole_rounding;
-                let takes_arc =
-                    hole_point < HOLE_POINTS && (ray == RAYS || on_arc.cross(direction) >= 0.0);
-                if takes_arc && ray > 0 {
-                    hole_point += 1;
-                    *point = on_arc;
-                    continue;
-                }
-                ray += 1;
-                let to_side = |distance: f32, along: f32| {
-                    if along > 1e-6 {
-                        distance / along
-                    } else {
-                        f32::INFINITY
-                    }
-                };
-                let length = to_side(hole.x, direction.x).min(to_side(hole.y, direction.y));
-                *point = direction * length;
-                if point.x > arc_center.x && point.y > arc_center.y {
-                    let along = direction.dot(arc_center);
-                    let rest = hole_rounding * hole_rounding - arc_center.length_sq();
-                    *point = direction * (along + (along * along + rest).max(0.0).sqrt());
-                }
-            }
-            let outward = Vec2::from(INWARD[i]) * -1.0;
-            // Clockwise around the rectangle, starting at the left.
-            let is_reversed = i % 2 == 1;
-            let end = radius + blur;
-            for at in 0..points.len() {
-                let point = points[if is_reversed {
-                    points.len() - 1 - at
-                } else {
-                    at
-                }];
-                let distance = point.length();
-                let outer = point * (end / distance.max(1e-3));
-                let inner = if distance < end { point } else { outer };
-                let depth = 0.5 + 0.5 * (radius - distance.min(end)) / blur;
-                list.vertex(center + inner * outward, clear.lerp(full, depth), color);
-                list.vertex(center + outer * outward, clear, color);
+        const COUNT: usize = 4 * POINTS;
+        let base = list.reserve(COUNT * 6, COUNT * 2);
+        let places = list.new_vertices(COUNT * 2).as_chunks_mut::<2>().0;
+        let corners = places.as_chunks_mut::<POINTS>().0.iter_mut();
+        for ((places, center), rays) in corners.zip(centers).zip(&last.rays) {
+            for (place, &(inner, outer, depth)) in places.iter_mut().zip(rays) {
+                *place = [
+                    Vertex {
+                        pos: center + inner,
+                        uv: clear.lerp(full, depth),
+                        color,
+                    },
+                    Vertex {
+                        pos: center + outer,
+                        uv: clear,
+                        color,
+                    },
+                ];
             }
         }
-        let count = count as u32;
-        for i in 0..count {
-            let (at, next) = (base + i * 2, base + (i + 1) % count * 2);
-            list.quad_indices(at, at + 1, next + 1, next);
+        for (i, place) in list.new_quad_indices(COUNT).iter_mut().enumerate() {
+            let at = (base as usize + i * 2) as u16;
+            let next = (base as usize + (i + 1) % COUNT * 2) as u16;
+            *place = [at, at + 1, next + 1, at, next + 1, next];
         }
         true
+    }
+}
+
+impl ShadowCorner {
+    /// Rays from the center to where the shadow ends, for the corner with this number.
+    fn rays(
+        &self,
+        number: usize,
+        blur: f32,
+        arc_points: &[Vec2; ARC_SAMPLES],
+    ) -> [(Vec2, Vec2, f32); POINTS] {
+        const QUARTER: usize = ARC_SAMPLES / 4;
+        let Self {
+            radius,
+            hole,
+            hole_rounding,
+        } = *self;
+        // From here on as if this was the lower right corner. The points are the ends of rays, from
+        // the horizontal one to the vertical one.
+        let arc_center = hole - Vec2::splat(hole_rounding);
+        let mut points = [Vec2::ZERO; POINTS];
+        let (mut ray, mut hole_point) = (0, 0);
+        for point in &mut points {
+            let direction = arc_points[ray * QUARTER / CORNER_SEGMENTS];
+            let arc_step = hole_point * QUARTER / HOLE_SEGMENTS;
+            let on_arc = arc_center + arc_points[arc_step] * hole_rounding;
+            let takes_arc =
+                hole_point < HOLE_POINTS && (ray == RAYS || on_arc.cross(direction) >= 0.0);
+            if takes_arc && ray > 0 {
+                hole_point += 1;
+                *point = on_arc;
+                continue;
+            }
+            ray += 1;
+            let to_side = |distance: f32, along: f32| {
+                if along > 1e-6 {
+                    distance / along
+                } else {
+                    f32::INFINITY
+                }
+            };
+            let length = to_side(hole.x, direction.x).min(to_side(hole.y, direction.y));
+            *point = direction * length;
+            if point.x > arc_center.x && point.y > arc_center.y {
+                let along = direction.dot(arc_center);
+                let rest = hole_rounding * hole_rounding - arc_center.length_sq();
+                *point = direction * (along + (along * along + rest).max(0.0).sqrt());
+            }
+        }
+        let outward = Vec2::from(INWARD[number]) * -1.0;
+        if number % 2 == 1 {
+            points.reverse();
+        }
+        let end = radius + blur;
+        points.map(|point| {
+            let distance = point.length();
+            let outer = point * (end / distance.max(1e-3));
+            let inner = if distance < end { point } else { outer };
+            let depth = 0.5 + 0.5 * (radius - distance.min(end)) / blur;
+            (inner * outward, outer * outward, depth)
+        })
     }
 }
 

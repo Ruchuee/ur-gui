@@ -70,6 +70,13 @@ impl Harness {
         panic!("still not at rest after {MAX_FRAMES} frames");
     }
 
+    /// Runs a number of frames, for something that never comes to rest.
+    pub fn settle_for(&mut self, frames: usize, mut build: impl FnMut(&mut Ui)) {
+        for _ in 0..frames {
+            self.frame(&mut build);
+        }
+    }
+
     /// What the last frame looks like.
     pub fn image(&self, background: [u8; 4]) -> Image {
         let data = &self.ctx.output().draw_data;

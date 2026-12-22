@@ -360,6 +360,10 @@ impl<'a> NumberFormat<'a> {
 /// `%%` stands for a percent sign.
 fn push_text(text: &str, out: &mut String) {
     let mut rest = text;
+    if !rest.as_bytes().contains(&b'%') {
+        out.push_str(rest);
+        return;
+    }
     while let Some(at) = rest.find("%%") {
         out.push_str(&rest[..=at]);
         rest = &rest[at + 2..];
@@ -395,6 +399,49 @@ fn float_length(text: &str) -> usize {
     i
 }
 
+/// Adds a number with at least this many digits. The formatting of the standard library can do more,
+/// and takes several times as long.
+fn push_number(v: u64, digits: usize, out: &mut String) {
+    let mut buffer = [b'0'; 20];
+    let mut start = buffer.len();
+    let mut rest = v;
+    while rest > 0 {
+        start -= 1;
+        buffer[start] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+    }
+    let start = start.min(buffer.len() - digits.min(buffer.len()));
+    // These are digits.
+    out.push_str(std::str::from_utf8(&buffer[start..]).unwrap_or_default());
+}
+
+/// Adds a positive number with this many digits after the point, if that can be done with whole
+/// numbers and is exact. Otherwise it returns false and does nothing.
+///
+/// That is the case for all that was an `f32`: it has 24 bits, and 8 decimals add no more than 27.
+fn push_fixed(v: f64, decimals: usize, out: &mut String) -> bool {
+    const POWERS: [f64; 9] = [1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8];
+    let Some(&power) = POWERS.get(decimals) else {
+        return false;
+    };
+    if v >= 1e9 || f64::from(v as f32) != v {
+        return false;
+    }
+    // Rounds halves to the even number, as the standard library does.
+    let scaled = v * power;
+    let whole = scaled as u64;
+    let rest = scaled - whole as f64;
+    let up = rest > 0.5 || rest == 0.5 && whole % 2 == 1;
+    let scaled = whole + u64::from(up);
+    let power = power as u64;
+    push_number(scaled / power, 1, out);
+    if decimals > 0 {
+        out.push('.');
+        push_number(scaled % power, decimals, out);
+    }
+    true
+}
+
 impl Spec {
     fn write(&self, v: Number, out: &mut String) {
         let start = out.len();
@@ -413,6 +460,10 @@ impl Spec {
                 _ => Ok(()),
             }
             .and_then(|()| match self.conversion {
+                b'd' | b'i' | b'u' if digits <= 1 && u64::try_from(v).is_ok() => {
+                    push_number(v as u64, 1, out);
+                    Ok(())
+                }
                 b'x' => write!(out, "{v:0digits$x}"),
                 b'X' => write!(out, "{v:0digits$X}"),
                 _ => write!(out, "{v:0digits$}"),
@@ -493,6 +544,7 @@ impl Spec {
                 }
                 Ok(())
             }
+            _ if push_fixed(v, precision, out) => Ok(()),
             _ => write!(out, "{v:.precision$}"),
         }
     }
@@ -542,6 +594,31 @@ mod tests {
         assert_eq!(show("no number", 3), "no number");
         assert_eq!(show("100%% sure", 3), "100% sure");
         assert_eq!(show("%", 3), "%");
+    }
+
+    #[test]
+    fn the_fast_way_writes_the_same() {
+        let mut state = 1_u32;
+        let mut texts = (String::new(), String::new());
+        for i in 0..20_000 {
+            state = state.wrapping_mul(0x9E37_79B1).wrapping_add(i);
+            // All kinds of numbers, and those that people have to do with.
+            for v in [f32::from_bits(state).abs(), (state >> 12) as f32 / 1024.0] {
+                let decimals = i as usize % 9;
+                texts.0.clear();
+                texts.1.clear();
+                let v = f64::from(v);
+                if push_fixed(v, decimals, &mut texts.0) {
+                    let _ = write!(texts.1, "{v:.decimals$}");
+                    assert_eq!(texts.0, texts.1, "{v:?} with {decimals}");
+                }
+            }
+        }
+        let mut out = String::new();
+        assert!(!push_fixed(0.1, 3, &mut out), "it is not an f32");
+        push_number(7, 3, &mut out);
+        push_number(u64::MAX, 1, &mut out);
+        assert_eq!(out, format!("007{}", u64::MAX));
     }
 
     #[test]

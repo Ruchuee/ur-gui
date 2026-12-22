@@ -2,6 +2,7 @@
 
 use super::{Role, WindowFlags, WindowIdx, WindowState, Windows};
 use crate::Ui;
+use crate::debug::log;
 use crate::nav::NavLayer;
 use crate::viewport::ViewportId;
 
@@ -106,8 +107,14 @@ impl Ui {
     /// inside of it. `None` takes the focus from all windows.
     ///
     /// Ported from `FocusWindow`.
-    pub(crate) fn focus_window(&mut self, window: Option<WindowIdx>) {
+    pub(crate) fn focus_window_at(&mut self, window: Option<WindowIdx>) {
         if self.windows.focused != window {
+            log!(
+                self,
+                FOCUS,
+                "The focus goes to {}",
+                self.windows.name_of(window)
+            );
             self.set_nav_window(window);
             let state = window.map(|idx| &self.windows[idx].nav);
             self.items.focused = state.and_then(|nav| nav.last_ids[0]);
@@ -156,7 +163,7 @@ impl Ui {
     /// that had it last.
     pub(crate) fn focus_window_or_last_child(&mut self, idx: WindowIdx) {
         let inside = self.focused_in_dock_host(idx).unwrap_or(idx);
-        self.focus_window(Some(self.windows.last_focused_child(inside)));
+        self.focus_window_at(Some(self.windows.last_focused_child(inside)));
     }
 
     /// [`focus_window`](Self::focus_window), except if a modal window is open that the window is
@@ -164,7 +171,7 @@ impl Ui {
     /// front of the modal window are closed.
     pub(crate) fn focus_window_unless_below_modal(&mut self, window: Option<WindowIdx>) {
         if self.windows.focused == window {
-            return self.focus_window(window);
+            return self.focus_window_at(window);
         }
         let windows = &self.windows;
         let blocks = |idx: &WindowIdx| {
@@ -175,7 +182,7 @@ impl Ui {
         };
         let open = self.popups.open.iter().filter_map(|popup| popup.window);
         let Some(modal) = open.into_iter().find(blocks) else {
-            return self.focus_window(window);
+            return self.focus_window_at(window);
         };
         if let Some(window) = window
             && self.windows[window].root == window
@@ -220,12 +227,12 @@ impl Ui {
         });
         match next {
             Some(idx) => self.focus_window_or_last_child(idx),
-            None => self.focus_window(None),
+            None => self.focus_window_at(None),
         }
     }
 
     /// Gives the current window the focus, and brings it to the front.
     pub fn focus_current_window(&mut self) {
-        self.focus_window(Some(self.current_window()));
+        self.focus_window_at(Some(self.current_window()));
     }
 }

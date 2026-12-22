@@ -199,6 +199,7 @@ fn a_steady_frame_does_not_allocate() {
         }
     });
 
+    editing_hebrew_does_not_allocate();
     values_do_not_allocate();
     tables_do_not_allocate();
     docking_does_not_allocate();
@@ -552,4 +553,35 @@ fn values_do_not_allocate() {
             ui.wheel([0.0, if i <= 60 { -1.0 } else { 1.0 }]);
         }
     });
+}
+
+/// Text in both directions, which has more to find out about the cursor and the selection.
+fn editing_hebrew_does_not_allocate() {
+    let mut ui = Harness::new([800.0, 600.0], 1.0);
+    let text = "abc שלום עולם def, שלום עולם 123 and more of it\nשלום";
+    let (mut line, mut lines) = (text.replace('\n', " "), text.to_owned());
+    let mut build = |ui: &mut Ui| {
+        let window = ui.window("w").pos([0.0, 0.0]).size([260.0, 300.0]);
+        window.show(|ui| {
+            ui.input_text("##line", &mut line);
+            InputText::new("##lines", &mut lines)
+                .multiline([240.0, 120.0])
+                .word_wrap()
+                .show(ui);
+        });
+    };
+    for y in [45.0, 80.0] {
+        ui.sleep(1.0);
+        ui.click([60.0, y], &mut build);
+        for _ in 0..4 {
+            ui.key(Modifiers::SHIFT + Key::RightArrow);
+            ui.settle_for(2, &mut build);
+        }
+        // The cursor blinks meanwhile.
+        ui.settle_for(100, &mut build);
+        let before = COUNT.load(Ordering::Relaxed);
+        ui.settle_for(100, &mut build);
+        let count = COUNT.load(Ordering::Relaxed) - before;
+        assert_eq!(count, 0, "{count} allocations in the input at {y}");
+    }
 }

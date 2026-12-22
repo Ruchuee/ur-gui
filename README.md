@@ -57,6 +57,8 @@ cargo run -p ur-gui-demo --example demo -- vulkan    # with plain Vulkan
 Drag a window out of the main window to give it one of its own. Wayland does not allow that; add
 the argument `x11` to try it there. With `transparent`, you can see what is behind the main window.
 
+In the demo, *Tools > Pick a widget* shows where in the code a widget comes from.
+
 On NixOS, run these inside of `nix develop`, which provides the libraries that are loaded
 at run time. Rust itself has to be installed already.
 
@@ -64,24 +66,28 @@ at run time. Rust itself has to be installed already.
 
 ur-gui is **early**. It is not on crates.io yet, and its API will change.
 
-| Works today | Still to come |
-| --- | --- |
-| Windows, child windows, scrolling, layout | Debug tools |
-| Docking: windows as tabs or next to each other, in layouts that are remembered | The cursor in right-to-left text |
-| Windows outside of the main window (Windows, macOS, X11) | The rest of the demo |
-| Every widget: sliders, text input, color pickers, trees, tabs, lists, plots | |
-| Tables that the user can sort, resize, reorder and scroll | |
-| Popups, modal windows, menus, tooltips, drag and drop | |
-| The keyboard for everything, clipboard, input methods | |
-| Text in any language, bold, italic, variable fonts, color emoji, LCD antialiasing | |
-| A dark and a light theme, shadows, gradients, animation | |
-| Custom widgets and drawing | |
-| winit with wgpu or Vulkan | |
+What works:
 
-The goal is everything that Dear ImGui's docking branch can do. The
-[milestones](docs/porting.md#milestones) show what comes next, and the
-[benchmarks](docs/performance.md#results) how it compares: text is already faster than in
-Dear ImGui, the rest not yet.
+- Windows, child windows, scrolling, layout
+- Docking: windows as tabs or next to each other, in layouts that are remembered
+- Windows outside of the main window (Windows, macOS, X11)
+- Every widget: sliders, text input, color pickers, trees, tabs, lists, plots
+- Tables that the user can sort, resize, reorder and scroll
+- Popups, modal windows, menus, tooltips, drag and drop
+- The keyboard for everything, clipboard, input methods, touch
+- Text in any language, also to type it, with bold, italic, variable fonts, color emoji and LCD
+  antialiasing
+- A dark and a light theme, shadows, gradients, animation, and a style editor
+- Custom widgets and drawing
+- A debug window that shows what goes on inside, and finds the line of code that makes a widget
+- winit with wgpu or Vulkan
+
+That is all that Dear ImGui's docking branch can do, apart from a few things that were
+[left out on purpose](docs/goals.md#removed-relative-to-imgui). Linux is where it is used and tested.
+On Windows and macOS it compiles, but has not been tried yet.
+
+The [benchmarks](docs/performance.md#results) compare it to Dear ImGui: text and tables are faster,
+most of the rest takes about as long, and at worst it takes a quarter longer.
 
 ## Crates
 

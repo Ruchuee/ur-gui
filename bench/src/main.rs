@@ -5,6 +5,13 @@
 //! ./scripts/fetch-upstream.sh
 //! cargo run --release --manifest-path bench/Cargo.toml
 //! ```
+//!
+//! With `PROFILE=plain` or `PROFILE=default`, a scene is only drawn with ur-gui, in the style of Dear
+//! ImGui or in the default one, for as long as a profiler needs to find out where the time goes:
+//!
+//! ```sh
+//! PROFILE=plain perf record bench/target/release/ur-gui-bench widgets
+//! ```
 
 use std::ffi::c_int;
 use std::time::{Duration, Instant};
@@ -59,6 +66,16 @@ fn main() {
     let wanted: Vec<String> = std::env::args().skip(1).collect();
     for (i, (name, scene)) in scenes.into_iter().enumerate() {
         if !wanted.is_empty() && !wanted.iter().any(|w| w == name) {
+            continue;
+        }
+        if let Some(only) = std::env::var_os("PROFILE") {
+            let ctx = &mut contexts[usize::from(only == "default")];
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(3) {
+                time += Duration::from_micros(16_667);
+                ctx.set_time(time);
+                ctx.frame(scene);
+            }
             continue;
         }
         let (mut vertices, mut commands) = (0, 0);

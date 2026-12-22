@@ -257,7 +257,7 @@ windows transparent while they are docked only works inside the main window.
   the context the size and scale factor, sets the cursor, requests frames and
   returns how long the event loop may sleep. It turns on input methods where text is typed,
   and opens links. After `Platform::enable_viewports`, it also has the windows of the other
-  viewports. Touch is added with the milestone that needs it.
+  viewports. The first finger on a touch screen is a mouse with its left button held.
 - `Window::request_redraw` can be called from any thread, which makes it the waker for
   `RepaintHandle`.
 - winit has no clipboard. `SystemClipboard` is one for `Context::set_clipboard`, made with

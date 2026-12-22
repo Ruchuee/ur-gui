@@ -7,6 +7,7 @@ use super::draw::{CHANNEL_BG0, CHANNEL_NO_CLIP};
 use super::{Instance, Row, TableFlags, TableIdx, TableSizing, TableState};
 use crate::Ui;
 use crate::context::MouseCursor;
+use crate::debug::log;
 use crate::id::Id;
 use crate::input::MouseButton;
 use crate::item::HoveredFlags;
@@ -333,6 +334,7 @@ impl Ui {
             && let Some(settings) = self.settings.tables.get(table.id)
         {
             table.apply_settings(settings);
+            log!(self, TABLES, "{} gets its settings back", table.name);
         }
         table.is_initializing = false;
         table.fix_order();

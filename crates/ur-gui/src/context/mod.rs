@@ -10,6 +10,7 @@ mod output;
 mod repaint;
 mod settings;
 
+use std::any::Any;
 use std::time::{Duration, Instant};
 
 pub(crate) use clipboard::AnyClipboard;
@@ -18,11 +19,12 @@ pub use config::{Config, Messages};
 pub use output::{FrameOutput, MouseCursor, TextInputArea};
 pub(crate) use repaint::RepaintRequests;
 pub use repaint::{Repaint, RepaintHandle};
+pub(crate) use settings::write_last_used;
 pub(crate) use settings::{Settings, WindowSettings, parse_pair};
 pub use settings::{SettingsHandler, SettingsWriter};
 
 use crate::anim::Animations;
-use crate::debug::Capture;
+use crate::debug::{Capture, Debug, LogEvents, log};
 use crate::docking::Docking;
 use crate::dragdrop::DragDrop;
 use crate::draw::{DrawShared, RendererCapabilities, Subpixels, TextGamma};
@@ -116,6 +118,10 @@ impl Context {
                 number_edit: NumberEdit::default(),
                 color_edit: ColorEditState::default(),
                 tree_open: Storage::new(),
+                debug: Box::default(),
+                state: Storage::new(),
+                forced_wants_mouse: None,
+                forced_wants_keyboard: None,
                 tables: Tables::default(),
                 tab_bars: Storage::new(),
                 tab_bar_stack: Vec::new(),
@@ -255,6 +261,7 @@ impl Context {
     /// Reports an event. It has an effect in the next frame, or in a later one if there are
     /// many.
     pub fn push_event(&mut self, event: Event) {
+        log!(self.ui, INPUT, "{event:?}");
         self.ui.input.push(event);
     }
 
@@ -360,6 +367,19 @@ impl Context {
         self.ui.save_settings()
     }
 
+    /// Chooses what is written to the log, which the [`debug_window`](Ui::debug_window) shows. If
+    /// `to_stderr`, it also goes to the terminal, which is of use when the application stops
+    /// responding or disappears.
+    pub fn set_log(&mut self, events: LogEvents, to_stderr: bool) {
+        self.ui.debug.log.events = events;
+        self.ui.debug.log.to_stderr = to_stderr;
+    }
+
+    /// The lines of the log, oldest first.
+    pub fn log(&self) -> impl Iterator<Item = &str> {
+        self.ui.debug.log.lines().iter().map(String::as_str)
+    }
+
     /// Adds a section to the settings. Do it before [`load_settings`](Self::load_settings).
     pub fn add_settings_handler(&mut self, handler: impl SettingsHandler + 'static) {
         self.ui.settings.handlers.push(Box::new(handler));
@@ -403,6 +423,12 @@ pub struct Ui {
     pub(crate) color_edit: ColorEditState,
     /// Which tree nodes and headers are open, as far as anyone has changed that.
     pub(crate) tree_open: Storage<bool>,
+    pub(crate) debug: Box<Debug>,
+    /// For [`state`](Self::state).
+    pub(crate) state: Storage<Box<dyn Any + Send>>,
+    /// What the frame says about who the mouse and the keyboard are for.
+    pub(crate) forced_wants_mouse: Option<bool>,
+    pub(crate) forced_wants_keyboard: Option<bool>,
     pub(crate) tables: Tables,
     pub(crate) tab_bars: Storage<TabBarState>,
     /// The ones that are being added to.

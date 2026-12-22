@@ -9,6 +9,7 @@ mod fixed;
 pub mod geometry;
 mod pixel;
 mod rect;
+pub(crate) mod round;
 mod vec2;
 
 pub use color::Color;

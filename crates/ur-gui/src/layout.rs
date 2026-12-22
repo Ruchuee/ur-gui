@@ -369,6 +369,9 @@ impl Ui {
 
         self.item_size(rect.size(), None);
         self.item_add(rect, None);
+        if self.debug.shows_groups() {
+            self.note_group(rect);
+        }
 
         // The group is active, edited and so on if something inside is.
         let items = &mut self.items;

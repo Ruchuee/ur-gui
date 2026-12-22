@@ -20,8 +20,8 @@ that crosses the boundary is plain data, described in [backends.md](backends.md)
 
 ## Core modules
 
-Planned layout of the `ur-gui` crate. Lower entries may use higher ones, never
-the reverse.
+Lower entries may use higher ones, never the reverse. The exception is `debug::Entry`: with it, each
+part of the crate describes its own state for the debug window, so that its fields can stay private.
 
 | Module | Contents | Upstream origin |
 | --- | --- | --- |
@@ -43,7 +43,7 @@ the reverse.
 | `popup`, `nav`, `dragdrop`, `multiselect` | As named | matching sections |
 | `docking` | Dock nodes, dock spaces | DOCKING |
 | `viewport` | Viewports, monitors, platform window requests | VIEWPORTS |
-| `debug` | Metrics window, debug log, ID stack tool, item picker | METRICS, DEBUG LOG, OTHER DEBUG TOOLS |
+| `debug` | The debug window, the log, where IDs and widgets come from, the interface as text | METRICS, DEBUG LOG, OTHER DEBUG TOOLS, LOGGING |
 
 `math`, `id`, `texture`, `text` and `draw` do not depend on `Context`. They are
 usable and testable on their own: a test can build a `DrawList` or rasterize a
@@ -134,6 +134,8 @@ Rules that hold throughout the core:
 - No `unsafe` (`#![forbid(unsafe_code)]`).
 - No `Rc`, no `RefCell`. Shared access is solved by indices and by splitting
   state, not by runtime borrow checks.
+  One `Mutex` is there for the debug window: `ui.id` changes nothing, and writes down where an ID comes
+  from if somebody wants to know.
 - No heap allocation in a steady frame. Buffers live in the context and are
   reused. See [performance.md](performance.md).
 
@@ -254,6 +256,22 @@ application.
   return `Result`.
 - Widget calls never return `Result`.
 
+## Finding out what is going on
+
+`ui.debug_window(&mut open)` shows the state of everything. What it does not cost while it is closed
+is what decided how it works:
+
+- **State** is described when a tab is visible: each module turns its own into lines of text
+  (`Entry`), which do not borrow anything, so the window can be drawn while looking at it.
+- **Where a widget comes from.** An ID is a hash, and does not tell what it was made of. While the tab
+  about items is visible, all IDs of a frame are written down along with their scope and the label or
+  key. For the place in the source code, `ui.pick_item()` lets the user click a widget. In the next
+  frame, the call stack is captured when that ID comes along, and what is not code of the application
+  is left out. For all other items this takes one comparison, and only while something is wanted.
+- **The log** has a line for what ur-gui decides: which window gets the focus, which item is in use,
+  what is docked. `Context::set_log` chooses the kinds of events, and nothing is formatted for others.
+- **What was drawn** is a copy of the last frame, made only while somebody looks at it.
+
 ## Settings persistence
 
 The context saves and loads window positions, sizes, collapsed state, what the user has
@@ -261,7 +279,8 @@ done to the columns of tables, and how windows are docked, as text in the spirit
 produces and consumes a string (`Context::save_settings`, `load_settings`); where
 it is stored is up to the host. `FrameOutput::save_settings` tells when: some
 seconds after the user has changed something. What a window does by itself, such as
-fitting its content, is no reason to save.
+fitting its content, is no reason to save. With `Config::settings_kept_days`, windows and tables that
+have not been shown for so long are forgotten, which is for names that never come again.
 
 The application adds sections of its own with a `SettingsHandler`.
 

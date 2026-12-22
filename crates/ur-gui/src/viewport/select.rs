@@ -6,6 +6,7 @@
 use super::update::takes_inputs;
 use super::{ViewportFlags, ViewportId, ViewportState};
 use crate::Ui;
+use crate::debug::{log, shown_rect};
 use crate::math::{PixelGrid, Rect};
 use crate::window::{Role, WindowFlags, WindowIdx, WindowRequest};
 
@@ -301,6 +302,13 @@ impl Ui {
                 viewports.bring_to_front(id);
                 self.update_viewport_monitor(id);
                 self.viewports[id].reset_lists(&mut self.shared);
+                log!(
+                    self,
+                    VIEWPORTS,
+                    "{id:?} is made for {:?}, at {}",
+                    self.windows[idx].name,
+                    shown_rect(rect)
+                );
                 id
             }
         };

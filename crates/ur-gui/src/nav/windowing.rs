@@ -256,7 +256,7 @@ impl Ui {
             window = parent;
         }
         if window != focused {
-            self.focus_window(Some(window));
+            self.focus_window_at(Some(window));
             self.windows[window].last_focused_child = Some(focused);
         }
         let layer = if has_menu(&self.windows, window) && self.nav.layer == NavLayer::Main {

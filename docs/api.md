@@ -343,6 +343,26 @@ outlined when the mouse is over one of them, along with a message.
   subset (`"%.3f"`, `"%d ms"`), parsed by ur-gui. It is compact, well known,
   and is what parsing typed-in values depends on.
 
+## Finding mistakes
+
+```rust
+if ui.input().is_key_pressed(Key::F12) { shows_debug = !shows_debug; }
+ui.debug_window(&mut shows_debug);
+```
+
+- `ui.pick_item()` lets the next click choose a widget. The debug window then shows the lines of code
+  that make it.
+- `ui.flash_color(col)` lets a color of the style blink where it is used.
+- `ui.explain_text(text)` shows the characters, bytes, glyphs and fonts of a text.
+- `ctx.set_log(LogEvents::USUAL, true)` writes what happens to the terminal.
+- `ur_gui_demo::StyleEditor` changes a style and writes it down as code.
+
+## Changing other windows
+
+Options of a window are part of its builder. From somewhere else, it is found by its name:
+`ui.focus_window(name)`, `ui.move_window`, `ui.resize_window`, `ui.collapse_window`. `ui.clear_focus()`
+gives the keyboard back to the application.
+
 ## Types
 
 - Flags are `bitflags` types: `WindowFlags::NO_RESIZE | WindowFlags::NO_MOVE`.
@@ -405,6 +425,16 @@ after the thing they open.
 | `GetCursorScreenPos`, `GetContentRegionAvail` | `ui.cursor_pos()`, `ui.available_size()` |
 | `IsMouseClicked`, `IsKeyPressed`, ... | methods of `ui.input()` |
 | `Shortcut` | `ui.shortcut(Modifiers::COMMAND + Key::S)` |
+| `SetItemKeyOwner` | `ui.claim_key(key)` |
+| `GetItemClickedCountWithSingleClickDelay` | `ui.delayed_click_count(button)` |
+| `SetNextFrameWantCaptureMouse` | `ui.set_wants_mouse(wanted)` |
+| `SetWindowFocus(name)`, `SetWindowPos(name)`, ... | `ui.focus_window(name)`, `ui.move_window(name, pos)`, ... |
+| `GetStateStorage` | `ui.state::<T>(id)` |
+| `SetNextItemStorageID`, `TreeNodeGetOpen` | `TreeNode::open_id(id)`, `ui.is_tree_node_open(label)` |
+| `GetMousePosOnOpeningCurrentPopup` | `ui.popup_mouse_pos()` |
+| `ShowMetricsWindow`, `ShowDebugLogWindow`, `ShowIDStackToolWindow` | `ui.debug_window(&mut open)` |
+| `DebugStartItemPicker`, `DebugFlashStyleColor`, `DebugTextEncoding` | `ui.pick_item()`, `ui.flash_color(col)`, `ui.explain_text(text)` |
+| `ShowStyleEditor`, `ShowUserGuide` | `ur_gui_demo::StyleEditor`, `ur_gui_demo::user_guide` |
 | `GetWindowDrawList` | `ui.draw_list()` |
 
 `SetNext*` functions become builder options, since the builder is where the
@@ -420,7 +450,8 @@ example.
 
 A widget returns early if `ui.is_skipping()`, computes its rectangle from
 `ui.cursor_pos()`, calls `ui.item_size` and `ui.item_add`, and draws if the latter
-says that it can be seen.
+says that it can be seen. What it has to remember, such as how far it is scrolled, can be in
+`ui.state::<T>(id)`, unless it is of interest to the application.
 
 Text on a line shares a baseline. A widget tells `item_size` how far below its top
 its baseline is. Upstream aligns the upper edges of text, which only looks right if

@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use crate::draw::Subpixels;
-use crate::{ColorEditFlags, HoveredFlags};
+use crate::{ColorEditFlags, HoveredFlags, NavCursor};
 
 /// Text that ur-gui itself shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -86,6 +86,9 @@ pub struct Config {
     /// How far the mouse has to move with a button held before that is dragging, in logical
     /// pixels.
     pub drag_threshold: f32,
+    /// How long to wait after a click whether there is another one, in seconds. For
+    /// [`Ui::delayed_click_count`](crate::Ui::delayed_click_count).
+    pub single_click_delay: f32,
     /// How long a button that repeats has to be held before it does, in seconds.
     pub repeat_delay: f32,
     /// The time between two repetitions, in seconds.
@@ -96,6 +99,16 @@ pub struct Config {
     /// application has other uses for these keys. Tab still goes from one text input to the next
     /// then.
     pub keyboard_navigation: bool,
+    /// While a window has the focus, the keyboard is for ur-gui, and
+    /// [`FrameOutput::wants_keyboard`](crate::FrameOutput::wants_keyboard) says so. Turn it off for
+    /// an application that uses the keyboard as well, and is fine with both reacting to a key.
+    pub navigation_captures_keyboard: bool,
+    /// When the item is marked that the keyboard is used with.
+    pub nav_cursor: NavCursor,
+    /// If there is nothing else that Escape could end, it takes the focus from the item.
+    pub escape_clears_item_focus: bool,
+    /// The same, and also from the window, so that the keyboard is for the application again.
+    pub escape_clears_window_focus: bool,
     /// Moving the focus with the keyboard also moves the mouse there. Only works if the platform
     /// allows it.
     pub navigation_moves_mouse: bool,
@@ -128,6 +141,12 @@ pub struct Config {
     /// Clicking next to the grab of a scrollbar scrolls by a page instead of to the clicked
     /// position. Shift does the respective other.
     pub scrollbar_scrolls_by_page: bool,
+    /// Ctrl+C copies what is written in the focused window, unless something in it is in use.
+    pub copy_windows_as_text: bool,
+    /// Draw the mouse cursor, for a platform that has none, or for a recording. That of the system
+    /// is hidden while the mouse is over a window of ur-gui. See
+    /// [`Style::mouse_cursor_scale`](crate::style::Style::mouse_cursor_scale).
+    pub draw_mouse_cursor: bool,
 
     /// Windows can be docked: dropped on others to share their place, or to lie next to them. A
     /// single window can be excluded with [`Window::dockable`](crate::Window::dockable).
@@ -175,12 +194,19 @@ pub struct Config {
     /// How many seconds after a change the [`FrameOutput`](super::FrameOutput) asks to save the
     /// settings.
     pub settings_save_delay: f32,
+    /// Forget the places of windows and tables that have not been shown for this many days. For an
+    /// application whose windows have the names of files, for example. It has to be set before
+    /// [`load_settings`](super::Context::load_settings).
+    pub settings_kept_days: Option<u32>,
     /// Free the buffers of windows that have not been shown for this many seconds.
     pub memory_compact_delay: f32,
 
     /// When several widgets under the mouse have the same ID, mark them and explain what to do
     /// about it. On by default in debug builds.
     pub highlight_id_conflicts: bool,
+    /// Go on as if the window had the focus after it has lost it. Otherwise all keys and buttons are
+    /// released then, which is in the way when stepping through the application in a debugger.
+    pub ignore_focus_loss: bool,
 }
 
 impl Default for Config {
@@ -189,9 +215,14 @@ impl Default for Config {
             double_click_time: 0.30,
             double_click_distance: 6.0,
             drag_threshold: 6.0,
+            single_click_delay: 0.60,
             repeat_delay: 0.275,
             repeat_interval: 0.050,
             keyboard_navigation: true,
+            navigation_captures_keyboard: true,
+            nav_cursor: NavCursor::Auto,
+            escape_clears_item_focus: true,
+            escape_clears_window_focus: false,
             navigation_moves_mouse: false,
             tooltip_flags_mouse: HoveredFlags::STATIONARY
                 | HoveredFlags::DELAY_SHORT
@@ -208,6 +239,8 @@ impl Default for Config {
             move_windows_from_anywhere: false,
             resize_windows_from_edges: true,
             scrollbar_scrolls_by_page: false,
+            copy_windows_as_text: false,
+            draw_mouse_cursor: false,
             docking: true,
             docking_splits: true,
             docking_tabs: true,
@@ -222,8 +255,10 @@ impl Default for Config {
             viewports_focus_windows: true,
             subpixels: None,
             settings_save_delay: 5.0,
+            settings_kept_days: None,
             memory_compact_delay: 60.0,
             highlight_id_conflicts: cfg!(debug_assertions),
+            ignore_focus_loss: false,
         }
     }
 }

@@ -1,7 +1,8 @@
 //! Keys become requests, and items answer them.
 
-use super::{ActivateFlags, InitKind, JustMoved, MoveFlags, Nav, NavItem, NavLayer};
+use super::{ActivateFlags, InitKind, JustMoved, MoveFlags, Nav, NavCursor, NavItem, NavLayer};
 use crate::Ui;
+use crate::debug::{log, shown_id};
 use crate::id::Id;
 use crate::input::{Key, Modifiers};
 use crate::item::ItemFlags;
@@ -356,7 +357,7 @@ impl Ui {
             self.nav.init_request = true;
             self.nav.init_from_move = true;
             self.nav.init_result = NavItem::default();
-            self.nav.cursor_visible = true;
+            self.nav_show_cursor();
         }
 
         let Some(focused) = focused else {
@@ -506,6 +507,13 @@ impl Ui {
                 has_selection: result.selection.is_some(),
             });
         }
+        log!(
+            self,
+            NAVIGATION,
+            "Starts at {} in {:?}",
+            shown_id(result.id),
+            result.window.map(|idx| self.windows[idx].name.as_str())
+        );
         self.set_nav_id(result.id, self.nav.layer, result.scope, result.rect);
         self.nav.is_alive = true;
         if result.selection.is_some() {
@@ -513,7 +521,9 @@ impl Ui {
         }
         if self.nav.init_from_move {
             self.nav_show_cursor();
-        } else if self.nav.init_kind == InitKind::Default {
+        } else if self.nav.init_kind == InitKind::Default
+            && self.config.nav_cursor != NavCursor::Manual
+        {
             self.nav.cursor_visible = self.nav_is_active();
         } else {
             self.nav.is_unseen = self.nav.init_kind == InitKind::First && !self.nav.cursor_visible;
@@ -591,6 +601,15 @@ impl Ui {
             }
         }
 
+        log!(
+            self,
+            NAVIGATION,
+            "Moved {:?} from {} to {} in {:?}",
+            self.nav.move_dir,
+            shown_id(self.items.focused),
+            shown_id(Some(id)),
+            self.windows[window].name
+        );
         if self.windows.focused != Some(window) {
             self.windows.focused = Some(window);
             self.nav.last_selection = None;

@@ -240,7 +240,7 @@ impl Ui {
             state.size_authority = Authority::Window;
             if let Some(host) = host {
                 if self.windows.focused == Some(host) {
-                    self.focus_window(Some(window));
+                    self.focus_window_at(Some(window));
                 }
                 self.inherit_viewport(window, host);
             }

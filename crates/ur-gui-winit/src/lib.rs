@@ -85,7 +85,7 @@ use ur_gui::{
 use viewports::Viewports;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::error::OsError;
-use winit::event::{ElementState, Ime, KeyEvent, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, Ime, KeyEvent, MouseScrollDelta, Touch, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{ModifiersState, PhysicalKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
@@ -107,6 +107,8 @@ pub struct Platform {
     modifiers: Modifiers,
     /// The mouse has left the window while a button was held.
     left_window: bool,
+    /// The finger that is used as a mouse. Others have no effect.
+    finger: Option<u64>,
     cursor: MouseCursor,
     /// Where the input method was told that text is typed.
     text_input: Option<TextInputArea>,
@@ -132,6 +134,7 @@ impl Platform {
             held_buttons: 0,
             modifiers: Modifiers::empty(),
             left_window: false,
+            finger: None,
             cursor: MouseCursor::Arrow,
             text_input: None,
             wake_at: None,
@@ -399,6 +402,29 @@ impl Platform {
                 }
                 ctx.push_event(Event::MouseButton { button, pressed });
             }
+            WindowEvent::Touch(touch) => {
+                let Some(phase) = track_finger(&mut self.finger, touch) else {
+                    return true;
+                };
+                viewports.mouse_moved(id, touch.location, self.scale, ctx);
+                match phase {
+                    FingerPhase::Down => {
+                        self.held_buttons += 1;
+                        viewports.captured.get_or_insert(id);
+                        ctx.push_event(Event::TouchStart);
+                    }
+                    FingerPhase::Moved => {}
+                    FingerPhase::Up => {
+                        self.held_buttons = self.held_buttons.saturating_sub(1);
+                        if self.held_buttons == 0 {
+                            viewports.captured = None;
+                        }
+                        ctx.push_event(LEFT_RELEASED);
+                        // There is no mouse now that could be over anything.
+                        viewports.mouse_left(ctx);
+                    }
+                }
+            }
             WindowEvent::Focused(focused) => {
                 // Keys and buttons that are held stay so from one window to the other.
                 viewports.focus_changed(id, *focused, ctx);
@@ -442,6 +468,25 @@ impl Platform {
                 } else {
                     self.held_buttons = self.held_buttons.saturating_sub(1);
                     if self.held_buttons == 0 && std::mem::take(&mut self.left_window) {
+                        push(Event::MouseLeave);
+                    }
+                }
+            }
+            WindowEvent::Touch(touch) => {
+                let Some(phase) = track_finger(&mut self.finger, touch) else {
+                    return;
+                };
+                let pos = vec2(touch.location.x as f32, touch.location.y as f32) / self.scale;
+                push(Event::MouseMove { pos });
+                match phase {
+                    FingerPhase::Down => {
+                        self.held_buttons += 1;
+                        push(Event::TouchStart);
+                    }
+                    FingerPhase::Moved => {}
+                    FingerPhase::Up => {
+                        self.held_buttons = self.held_buttons.saturating_sub(1);
+                        push(LEFT_RELEASED);
                         push(Event::MouseLeave);
                     }
                 }
@@ -591,6 +636,35 @@ fn translate_button(button: winit::event::MouseButton) -> Option<MouseButton> {
     })
 }
 
+const LEFT_RELEASED: Event = Event::MouseButton {
+    button: MouseButton::Left,
+    pressed: false,
+};
+
+/// What the finger does that is used as a mouse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FingerPhase {
+    Down,
+    Moved,
+    Up,
+}
+
+/// `None` for all fingers but the first.
+fn track_finger(finger: &mut Option<u64>, touch: &Touch) -> Option<FingerPhase> {
+    match (touch.phase, *finger) {
+        (TouchPhase::Started, None) => {
+            *finger = Some(touch.id);
+            Some(FingerPhase::Down)
+        }
+        (TouchPhase::Moved, Some(id)) if id == touch.id => Some(FingerPhase::Moved),
+        (TouchPhase::Ended | TouchPhase::Cancelled, Some(id)) if id == touch.id => {
+            *finger = None;
+            Some(FingerPhase::Up)
+        }
+        _ => None,
+    }
+}
+
 fn translate_modifiers(state: ModifiersState) -> Modifiers {
     let mut modifiers = Modifiers::empty();
     modifiers.set(Modifiers::CTRL, state.control_key());
@@ -603,7 +677,7 @@ fn translate_modifiers(state: ModifiersState) -> Modifiers {
 #[cfg(test)]
 mod tests {
 
-    use winit::event::{DeviceId, TouchPhase};
+    use winit::event::DeviceId;
     use winit::keyboard::KeyCode;
 
     use super::*;
@@ -654,6 +728,34 @@ mod tests {
         );
         assert_eq!(platform.size(), vec2(400.0, 200.0));
         assert_eq!(platform.physical_size(), [600, 300]);
+    }
+
+    #[test]
+    fn one_finger_is_a_mouse() {
+        let mut platform = platform();
+        let touch = |id, phase, x: f64| {
+            WindowEvent::Touch(Touch {
+                device_id: DEVICE,
+                phase,
+                location: PhysicalPosition::new(x, 15.0),
+                force: None,
+                id,
+            })
+        };
+        let at = |x: f32| Event::MouseMove { pos: vec2(x, 10.0) };
+        let down = events(&mut platform, touch(7, TouchPhase::Started, 30.0));
+        assert_eq!(down, [at(20.0), Event::TouchStart]);
+        // Another one changes nothing.
+        assert_eq!(
+            events(&mut platform, touch(8, TouchPhase::Started, 60.0)),
+            []
+        );
+        assert_eq!(events(&mut platform, touch(8, TouchPhase::Ended, 60.0)), []);
+        let moved = events(&mut platform, touch(7, TouchPhase::Moved, 45.0));
+        assert_eq!(moved, [at(30.0)]);
+        let up = events(&mut platform, touch(7, TouchPhase::Ended, 45.0));
+        assert_eq!(up, [at(30.0), LEFT_RELEASED, Event::MouseLeave]);
+        assert_eq!(platform.held_buttons, 0);
     }
 
     #[test]

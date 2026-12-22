@@ -61,13 +61,15 @@ this table and the document it points to.
 | Gamma | Luminance-aware coverage correction with gamma and contrast controls. |
 | Text extras | Shaping (kerning, ligatures, complex scripts), color emoji, variable fonts, system font lookup and fallback. |
 | Bold and italic | Scopes that apply to whatever font is current, not fonts of their own. |
-| Right-to-left text | Displayed in the right order from milestone 6. The cursor in it comes last. |
+| Right-to-left text | Displayed in the right order. The left and right arrow keys move the cursor to where they point, and not by the order of the text. |
+| Debug tools | One window with a tab for each topic, instead of several windows. The tabs can be pulled out. |
+| Item picker | Shows the file and the line that make a widget. No debugger is needed. |
 | Language of Chinese characters | That of the system, unless the application sets one. |
 | Default font | The system UI font, when the application loads none. No font data is embedded. |
 | Looks | ImGui's style system and presets, a new default theme, plus shadows, gradients and animation. |
 | Default theme | Neutral gray with one accent color, and dark unless the application chooses the light one. |
 | Animation | Colors, check marks and tabs change gradually, tree nodes unfold, popups grow from where they were opened. All within 0.2 seconds, and each kind can be turned off. |
-| Performance | Low CPU per frame, lean GPU output, idle when nothing changes. Dirty-region rendering is a later optimization, not a requirement. |
+| Performance | Low CPU per frame, lean GPU output, idle when nothing changes. Dirty-region rendering is a later optimization, not a requirement: the time went into the CPU instead. |
 | First backends | `ur-gui-wgpu`, `ur-gui-ash`, `ur-gui-winit`. |
 | Targets | Windows, Linux, macOS, including use inside a host's render loop. |
 | License | MIT, keeping Dear ImGui's copyright notice. |
@@ -85,6 +87,9 @@ this table and the document it points to.
 | Legacy Columns API | Superseded upstream by Tables. |
 | Custom allocator hooks, `ImVector`, `ImPool`, `ImChunkStream` | `Vec`, slabs and the global allocator. |
 | `printf`-style formatting | `format_args!`. |
+| Key repetition with other delays (`GetKeyPressedAmount`) | The operating system repeats keys, as the user has set it up there. |
+| `GetStateStorage`, a map of numbers for each window | `ui.state`, which holds any type. |
+| Debug options for unbalanced `Begin` and `End` | Closures make them balanced. |
 | Stack-mismatch error recovery | Closures make unbalanced begin/end impossible. |
 | `imconfig.h` compile-time switches | Cargo features where a switch is still meaningful. |
 | The pre-1.92 texture path (build the whole atlas up front) | Renderers must support texture create, update and destroy. |
@@ -123,6 +128,7 @@ What the user of an application notices, apart from the decisions above:
 - Passwords are left out when the interface is captured as text.
 - A selected radio button has the background of a ticked checkbox.
 - There is a `switch`, which is a checkbox that looks like one.
+- The debug window describes what it shows in words, and not by the names of fields.
 - The content of a tree node is still there for a moment after it was closed, while it folds up.
 
 ## Non-goals

@@ -21,7 +21,9 @@
 mod atlas;
 mod bitmap;
 mod cache;
+mod caret;
 mod color;
+mod describe;
 mod face;
 mod font;
 mod hash;
@@ -36,12 +38,14 @@ mod table;
 use std::path::Path;
 
 pub use atlas::{Atlas, AtlasId, AtlasRect};
+pub(crate) use caret::{Caret, Neighbor};
+pub(crate) use describe::describe_glyph;
 pub(crate) use font::TextStyle;
 pub use font::{
     Antialiasing, DEFAULT_FONT_SIZE, Family, Font, FontEntry, FontError, FontId, HintEngine,
     Hinting, Weight,
 };
-pub(crate) use hash::FastMap;
+pub(crate) use hash::{FastHasher, FastMap};
 pub(crate) use layout::{GlyphQuad, TextRequest};
 
 use crate::math::F26Dot6;

@@ -84,6 +84,8 @@ impl Ui {
         }
         self.update_docking();
 
+        self.begin_debug_frame();
+
         // Widgets that are not inside of a window go to this one. It is only shown if there
         // are any.
         self.begin_window(
@@ -106,7 +108,7 @@ impl Ui {
         if !self.windows[fallback].write_accessed {
             self.windows[fallback].active = false;
             if self.windows.focused_root() == Some(fallback) {
-                self.focus_window(None);
+                self.focus_window_at(None);
             }
         }
         self.nav_end_frame();
@@ -121,6 +123,8 @@ impl Ui {
         self.request_repaint_to_settle();
 
         self.draw_dim_background();
+        self.draw_picker();
+        self.draw_mouse_cursor();
         let size = if self.is_main_minimized() {
             Vec2::ZERO
         } else {
@@ -137,14 +141,17 @@ impl Ui {
         self.shared
             .take_texture_requests(&mut output.texture_requests);
 
-        output.cursor = self.cursor;
-        output.wants_mouse = self.mouse_available
-            && (self.windows.hovered.is_some()
-                || self.input.is_any_mouse_down()
-                || self.is_any_popup_open());
-        output.wants_keyboard = self.items.active.is_some()
-            || self.nav_is_active()
+        output.cursor = if self.config.draw_mouse_cursor && self.is_mouse_over_ui() {
+            MouseCursor::Hidden
+        } else {
+            self.cursor
+        };
+        let wants_mouse = self.is_mouse_over_ui();
+        let wants_keyboard = self.items.active.is_some()
+            || self.config.navigation_captures_keyboard && self.nav_is_active()
             || self.popups.top_modal(&self.windows).is_some();
+        output.wants_mouse = self.forced_wants_mouse.take().unwrap_or(wants_mouse);
+        output.wants_keyboard = self.forced_wants_keyboard.take().unwrap_or(wants_keyboard);
         output.text_input = self.text_input_area;
         output.set_mouse_pos = self.nav.set_mouse_pos;
         output.open_url = self.open_url.take();
@@ -152,8 +159,35 @@ impl Ui {
         if self.input.has_queued_events() {
             self.repaint.now();
         }
+        self.end_debug_frame(output);
         output.repaint = self.repaint.take();
         self.input.end_frame();
+    }
+
+    /// Whether the mouse is for ur-gui, and not for what the application has below.
+    fn is_mouse_over_ui(&self) -> bool {
+        self.mouse_available
+            && (self.windows.hovered.is_some()
+                || self.input.is_any_mouse_down()
+                || self.is_any_popup_open())
+    }
+
+    /// Draws the mouse cursor in front of everything else, if the platform does not.
+    fn draw_mouse_cursor(&mut self) {
+        let Some(mouse) = self.input.mouse_pos() else {
+            return;
+        };
+        // Over the application's own content it is up to that.
+        if !self.config.draw_mouse_cursor || !self.is_mouse_over_ui() {
+            return;
+        }
+        if matches!(self.cursor, MouseCursor::Wait | MouseCursor::Progress) {
+            self.repaint.now();
+        }
+        let (cursor, scale, time) = (self.cursor, self.style.mouse_cursor_scale, self.time);
+        let viewport = self.viewports.mouse;
+        self.foreground_of(viewport)
+            .mouse_cursor(cursor, mouse, scale, time);
     }
 
     /// Asks for another frame if the next one will be different without anything happening. For
@@ -198,6 +232,18 @@ impl Ui {
             .font(font.id)
             .size(font.size)
             .fill(Color::WHITE);
+    }
+
+    /// Decides whether this frame says that the mouse is for ur-gui, instead of finding out by what is
+    /// below it. That is [`FrameOutput::wants_mouse`].
+    pub fn set_wants_mouse(&mut self, wanted: bool) {
+        self.forced_wants_mouse = Some(wanted);
+    }
+
+    /// The same for the keyboard, which is [`FrameOutput::wants_keyboard`]. For example, a view that
+    /// has the focus may want the application to react to keys all the same.
+    pub fn set_wants_keyboard(&mut self, wanted: bool) {
+        self.forced_wants_keyboard = Some(wanted);
     }
 
     /// Requests another frame right after this one, for something that moves by itself.

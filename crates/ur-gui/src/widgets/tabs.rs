@@ -2,6 +2,7 @@
 //! etc."
 
 use crate::Ui;
+use crate::debug::{Entry, shown_flags, shown_id, shown_rect};
 use crate::draw::Corners;
 use crate::id::{Id, visible_label};
 use crate::input::MouseButton;
@@ -155,6 +156,42 @@ pub(crate) struct TabBarPlace {
 
 /// For docking, where windows are added to a tab bar before it is shown.
 impl TabBarState {
+    /// For the debug window.
+    ///
+    /// Ported from `DebugNodeTabBar`.
+    pub fn describe(&self, id: Id, frame: u64) -> Entry {
+        let is_shown = self.frame + 1 >= frame;
+        let mut entry = Entry::new(format!(
+            "{} with {} tabs{}",
+            shown_id(Some(id)),
+            self.tabs.len(),
+            if is_shown { "" } else { ", not shown" }
+        ))
+        .dimmed(!is_shown);
+        entry.line(format!("Flags: {}", shown_flags(self.flags)));
+        entry.line(format!("At {}", shown_rect(self.rect)));
+        entry.line(format!(
+            "Scrolled to {:.1}, on the way to {:.1}, tabs are {:.1} wide, ideally {:.1}",
+            self.scroll, self.scroll_target, self.all_width, self.ideal_width
+        ));
+        let tabs = self.tabs.iter().map(|tab| {
+            let is_selected = self.selected == Some(tab.id);
+            let mut entry = Entry::new(format!(
+                "{:?} {}, at {:.1}, {:.1} wide, ideally {:.1}",
+                tab.label,
+                shown_id(Some(tab.id)),
+                tab.offset,
+                tab.width,
+                tab.content_width
+            ))
+            .selected(is_selected);
+            entry.line(format!("Flags: {}", shown_flags(tab.flags)));
+            entry
+        });
+        entry.group("Tabs", tabs);
+        entry
+    }
+
     pub fn has(&self, id: Id) -> bool {
         self.find(id).is_some()
     }

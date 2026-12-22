@@ -5,6 +5,7 @@
 use std::f32::consts::PI;
 
 use super::{Corners, Painter};
+use crate::math::round::round;
 use crate::math::{Color, Dir, Rect, Vec2, vec2};
 
 /// How an arrow looks. Comes from the style.
@@ -38,7 +39,7 @@ impl Painter<'_> {
         };
         let sideways = vec2(-forward.y, forward.x);
         let density = self.pixel_density();
-        let round = |v: f32| (v * density).round() / density;
+        let snap = |v: f32| round(v * density) / density;
 
         let radius = size * 0.5;
         let is_filled = shape.thickness <= 0.0;
@@ -46,7 +47,7 @@ impl Painter<'_> {
             0.0
         } else {
             // At least a pixel, even if the arrow is hardly larger than that.
-            round(
+            snap(
                 (radius * shape.thickness)
                     .min(radius * 0.5)
                     .max(1.0 / density),
@@ -67,7 +68,7 @@ impl Painter<'_> {
             center - height + width,
         ];
         if is_filled {
-            self.triangle(points.map(|p| vec2(round(p.x), round(p.y))))
+            self.triangle(points.map(|p| vec2(snap(p.x), snap(p.y))))
                 .fill(color);
         } else {
             self.polyline(&points)
@@ -86,8 +87,8 @@ impl Painter<'_> {
         let at = |x: f32, y: f32| {
             let at = pos + vec2(x, y) * size;
             vec2(
-                (at.x * density).round() / density,
-                (at.y * density).round() / density,
+                round(at.x * density) / density,
+                round(at.y * density) / density,
             )
         };
         self.rect(Rect::new(at(0.2, 0.15), at(0.8, 0.3)))

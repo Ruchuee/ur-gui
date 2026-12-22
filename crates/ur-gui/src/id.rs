@@ -6,6 +6,7 @@
 
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Identifies a widget, a window or any other piece of state across frames.
 ///
@@ -72,7 +73,7 @@ impl std::fmt::Debug for Id {
 
 /// The part of a label that is shown: everything before the first `##`.
 pub fn visible_label(label: &str) -> &str {
-    match find_marker(label.as_bytes(), b"##") {
+    match find_marker(label.as_bytes(), 2) {
         Some(at) => &label[..at],
         None => label,
     }
@@ -81,21 +82,46 @@ pub fn visible_label(label: &str) -> &str {
 /// The part of a label that identifies the widget: everything after the last `###`.
 fn hashed_part(label: &str) -> &str {
     let mut rest = label;
-    while let Some(at) = find_marker(rest.as_bytes(), b"###") {
+    while let Some(at) = find_marker(rest.as_bytes(), 3) {
         rest = &rest[at + 3..];
     }
     rest
 }
 
+/// Where there are this many `#` in a row for the first time.
 #[inline]
-fn find_marker(bytes: &[u8], marker: &[u8]) -> Option<usize> {
+fn find_marker(bytes: &[u8], count: usize) -> Option<usize> {
     // Nearly all labels are done here, and this is much faster than looking for all of it.
-    if !bytes.contains(&b'#') {
+    if !has_byte(bytes, b'#') {
         return None;
     }
-    bytes
-        .windows(marker.len())
-        .position(|window| window == marker)
+    let mut found = 0;
+    bytes.iter().enumerate().find_map(|(i, &byte)| {
+        found = if byte == b'#' { found + 1 } else { 0 };
+        (found == count).then(|| i + 1 - count)
+    })
+}
+
+/// Whether a byte is part of a text, eight at a time. The search of the standard library is made for
+/// long texts, and labels are short.
+#[inline]
+pub(crate) fn has_byte(bytes: &[u8], byte: u8) -> bool {
+    const LOW: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = LOW << 7;
+    let wanted = LOW * u64::from(byte);
+    // Has a bit for a byte that is zero.
+    let find = |word: u64| {
+        let rest = word ^ wanted;
+        rest.wrapping_sub(LOW) & !rest & HIGH
+    };
+    let (chunks, tail) = bytes.as_chunks::<8>();
+    if let Some(last) = bytes.last_chunk::<8>() {
+        // The last ones overlap those before.
+        let words = chunks.iter().chain([last]);
+        return words.fold(0, |found, word| found | find(u64::from_le_bytes(*word))) != 0;
+    }
+    // What is beyond the end is zero, and that is not looked for.
+    find(short_to_u64(tail)) != 0
 }
 
 const MIX: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -159,16 +185,37 @@ impl Hasher for IdHasher {
 /// A map from [`Id`] to a value.
 ///
 /// A sorted array: lookups are a binary search over contiguous memory, and insertion, which
-/// is rare for widget state, shifts the entries behind it.
-#[derive(Clone, Debug)]
+/// is rare for widget state, shifts the entries behind it. Asking again for one of the last few is
+/// even faster.
 pub struct Storage<T> {
     entries: Vec<(Id, T)>,
+    /// Where those were that have been asked for, by the lowest bits of their IDs. Any value is fine,
+    /// so threads do not have to agree on it.
+    guesses: [AtomicU32; GUESSES],
+}
+
+const GUESSES: usize = 16;
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Storage<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_map().entries(self.iter()).finish()
+    }
+}
+
+impl<T: Clone> Clone for Storage<T> {
+    fn clone(&self) -> Self {
+        Self {
+            entries: self.entries.clone(),
+            guesses: Default::default(),
+        }
+    }
 }
 
 impl<T> Default for Storage<T> {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
+            guesses: Default::default(),
         }
     }
 }
@@ -239,8 +286,18 @@ impl<T> Storage<T> {
         self.entries.iter_mut().map(|(id, value)| (*id, value))
     }
 
+    #[inline]
     fn search(&self, id: Id) -> Result<usize, usize> {
-        self.entries.binary_search_by_key(&id, |entry| entry.0)
+        let guess = &self.guesses[id.raw() as usize % GUESSES];
+        let at = guess.load(Ordering::Relaxed) as usize;
+        if self.entries.get(at).is_some_and(|entry| entry.0 == id) {
+            return Ok(at);
+        }
+        let found = self.entries.binary_search_by_key(&id, |entry| entry.0);
+        if let Ok(at) = found {
+            guess.store(at as u32, Ordering::Relaxed);
+        }
+        found
     }
 }
 
@@ -274,6 +331,19 @@ mod tests {
             let mut padded = [0; 8];
             padded[..len].copy_from_slice(&bytes[..len]);
             assert_eq!(short_to_u64(&bytes[..len]), u64::from_le_bytes(padded));
+        }
+    }
+
+    #[test]
+    fn bytes_are_found_wherever_they_are() {
+        for len in 0..40 {
+            let mut bytes = vec![b'"'; len];
+            assert!(!has_byte(&bytes, b'#'), "{len}");
+            for at in 0..len {
+                bytes[at] = b'#';
+                assert!(has_byte(&bytes, b'#'), "{at} of {len}");
+                bytes[at] = 0xff;
+            }
         }
     }
 

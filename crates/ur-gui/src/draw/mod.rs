@@ -31,6 +31,8 @@
 
 mod arc;
 mod baked;
+mod circle_cache;
+mod cursor;
 mod cut;
 mod data;
 mod fill;
@@ -49,6 +51,7 @@ mod stroke;
 mod text;
 mod triangulate;
 
+pub(crate) use data::ListOwner;
 pub use data::{DrawBuffers, DrawData, RendererCapabilities, ScissorRect, Subpixels, TextGamma};
 pub use gradient::{Fill, Gradient, GradientStops};
 pub use helpers::ArrowShape;

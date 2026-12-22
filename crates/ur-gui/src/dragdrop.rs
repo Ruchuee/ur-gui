@@ -6,6 +6,7 @@
 use std::any::Any;
 
 use crate::Ui;
+use crate::debug::{Entry, shown_id};
 use crate::docking::DraggedWindow;
 use crate::id::Id;
 use crate::input::{Key, MouseButton};
@@ -87,6 +88,21 @@ impl std::fmt::Debug for DragDrop {
 }
 
 impl DragDrop {
+    /// For the debug window.
+    pub fn describe(&self) -> Entry {
+        let mut entry = Entry::new("Drag and drop");
+        let Some(active) = &self.active else {
+            entry.line("Nothing is being dragged");
+            return entry;
+        };
+        entry.line(format!("From {}", shown_id(Some(active.source))));
+        entry.line(format!(
+            "Accepted by {}",
+            shown_id(active.accepted_by_previous)
+        ));
+        entry
+    }
+
     pub fn begin_frame(&mut self) {
         self.hold_pressed = None;
         self.in_source = false;
@@ -226,7 +242,7 @@ impl Ui {
                 if hovered && self.input.is_mouse_clicked(button) {
                     self.set_active_id(id);
                     self.items.active_button = Some(button);
-                    self.focus_window(Some(current));
+                    self.focus_window_at(Some(current));
                 }
                 if self.items.active == Some(id) {
                     self.items.active_allows_overlap = hovered;

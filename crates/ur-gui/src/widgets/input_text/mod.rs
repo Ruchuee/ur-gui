@@ -11,15 +11,18 @@ use std::ops::Range;
 
 use edit::Editor;
 pub(crate) use lines::Lines;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::Ui;
 use crate::context::{MouseCursor, TextInputArea};
+use crate::debug::{Entry, shown_id};
 use crate::id::{Id, visible_label};
 use crate::input::{Key, KeyChord, Modifiers, MouseButton, Owner, Route};
 use crate::item::{ItemFlags, ItemOptions, LastItem};
 use crate::math::{Dir, Rect, Vec2, vec2};
 use crate::nav::ActivateFlags;
 use crate::style::{Col, StyleVar};
+use crate::text::{Caret, Fonts, Neighbor, TextRequest};
 use crate::widgets::slider::NumberFrame;
 use crate::window::{ChildFlags, Cond, WindowFlags, WindowIdx, WindowRequest};
 
@@ -156,9 +159,31 @@ pub(crate) struct TextEdit {
     flags: InputTextFlags,
     /// A line that is being looked at, so that the text can be borrowed at the same time.
     line_buffer: String,
+    /// Where parts of a line are.
+    spans: Vec<(f32, f32)>,
 }
 
 impl TextEdit {
+    /// For the debug window.
+    ///
+    /// Ported from `DebugNodeInputTextState`.
+    pub fn describe(&self) -> Entry {
+        let mut entry = Entry::new("Text input");
+        entry.line(format!("Last used: {}", shown_id(self.id)));
+        // Nobody should find a password here.
+        let length = self.editor.text().len();
+        entry.line(format!(
+            "{length} bytes in {} lines, cursor at {}, other end of the selection at {}",
+            self.lines.count(),
+            self.editor.cursor,
+            self.editor.anchor
+        ));
+        let (undo, redo) = self.editor.steps();
+        entry.line(format!("{undo} steps to undo, {redo} to redo"));
+        entry.line(format!("Scrolled by {:.1}", self.scroll_x));
+        entry
+    }
+
     /// Whether the user is typing the number of this slider or drag.
     pub fn is_typing_number(&self, id: Id) -> bool {
         self.number_id == Some(id)
@@ -728,7 +753,7 @@ impl<'a> InputText<'a> {
             ui.input.set_button_owner(MouseButton::Left, id);
         }
         ui.set_focus_id(id, current);
-        ui.focus_window(Some(current));
+        ui.focus_window_at(Some(current));
         if by_keyboard {
             ui.nav_show_cursor();
         }
@@ -784,57 +809,128 @@ impl<'a> InputText<'a> {
         if !self.flags.contains(InputTextFlags::PASSWORD) {
             return text;
         }
-        use unicode_segmentation::UnicodeSegmentation;
         buffer.clear();
         buffer.extend(text.graphemes(true).map(|_| self.dot));
         buffer
     }
 
-    /// How far a place in a line is from its start.
-    fn x_of(&self, ui: &mut Ui, line: &str, at: usize) -> f32 {
+    /// Calls a function with a line as it is shown, laid out for the direction of its paragraph.
+    fn with_line<T>(
+        &self,
+        ui: &mut Ui,
+        line: Row<'_>,
+        f: impl FnOnce(&mut Fonts, &TextRequest<'_>) -> T,
+    ) -> T {
         let mut buffer = std::mem::take(&mut ui.shortened);
-        let shown_at = self.shown(&line[..at], &mut buffer).len();
-        let shown = self.shown(line, &mut buffer);
-        let request = ui.text_request(shown, None);
-        let x = ui.shared.fonts_mut().caret_x(&request, shown_at);
+        let shown = self.shown(line.text, &mut buffer);
+        let request = TextRequest {
+            is_rtl: line.is_rtl,
+            ..ui.text_request(shown, None)
+        };
+        let result = f(ui.shared.fonts_mut(), &request);
         ui.shortened = buffer;
-        x
+        result
+    }
+
+    /// The place in what is shown, of which there is another one for a password.
+    fn shown_place(&self, line: &str, at: usize) -> usize {
+        if self.flags.contains(InputTextFlags::PASSWORD) {
+            line[..at].graphemes(true).count() * self.dot.len_utf8()
+        } else {
+            at
+        }
+    }
+
+    /// How far the cursor is from the left edge of a line.
+    fn x_of(&self, ui: &mut Ui, line: Row<'_>, caret: Caret) -> f32 {
+        let at = self.shown_place(line.text, caret.at);
+        let caret = Caret { at, ..caret };
+        self.with_line(ui, line, |fonts, request| fonts.caret_x(request, caret))
+    }
+
+    /// Where the parts of a line are that contain a part of its text.
+    fn spans(&self, ui: &mut Ui, line: Row<'_>, range: Range<usize>, add: impl FnMut(f32, f32)) {
+        let start = self.shown_place(line.text, range.start);
+        let end = self.shown_place(line.text, range.end);
+        self.with_line(ui, line, |fonts, request| {
+            fonts.spans(request, start..end, add);
+        });
     }
 
     /// The place in a line that is closest to a position.
-    fn place_at(&self, ui: &mut Ui, line: &str, x: f32) -> usize {
-        let mut buffer = std::mem::take(&mut ui.shortened);
-        let shown = self.shown(line, &mut buffer);
-        let request = ui.text_request(shown, None);
-        let mut at = ui.shared.fonts_mut().caret_at(&request, x);
+    fn place_at(&self, ui: &mut Ui, line: Row<'_>, x: f32) -> Caret {
+        let mut caret = self.with_line(ui, line, |fonts, request| fonts.caret_at(request, x));
         if self.flags.contains(InputTextFlags::PASSWORD) {
-            use unicode_segmentation::UnicodeSegmentation;
-            let index = at / self.dot.len_utf8();
-            let mut graphemes = line.grapheme_indices(true);
-            at = graphemes.nth(index).map_or(line.len(), |(at, _)| at);
+            let index = caret.at / self.dot.len_utf8();
+            let mut graphemes = line.text.grapheme_indices(true);
+            caret.at = graphemes.nth(index).map_or(line.text.len(), |(at, _)| at);
         }
-        ui.shortened = buffer;
-        at
+        caret
+    }
+
+    /// Whether a line starts at the right.
+    fn starts_at_right(&self, ui: &mut Ui, line: Row<'_>) -> bool {
+        // Most text is, and this does not.
+        if line.text.is_ascii() && line.is_rtl.is_none() {
+            return false;
+        }
+        self.with_line(ui, line, |fonts, request| fonts.is_rtl(request))
+    }
+
+    /// The distance from the left edge of the box to that of a line. One that starts at the right is
+    /// at the right edge. If it does not fit, its end is out of sight, which is at the left, unless
+    /// there are several lines. Those are all scrolled at once, and that begins at the left.
+    fn left_of(&self, ui: &mut Ui, area: &TextArea, line: Row<'_>) -> f32 {
+        if !self.starts_at_right(ui, line) {
+            return 0.0;
+        }
+        let width = self.with_line(ui, line, |fonts, request| fonts.measure(request).x);
+        let left = area.inner_width - width;
+        ui.grid.floor1(if self.is_multiline {
+            left.max(0.0)
+        } else {
+            left
+        })
     }
 
     /// Where a position on the screen is in the text, and whether it is at the end of a wrapped
     /// line.
-    fn hit(&self, ui: &mut Ui, area: &TextArea, pos: Vec2) -> (usize, bool) {
+    fn hit(&self, ui: &mut Ui, area: &TextArea, pos: Vec2) -> (Caret, bool) {
         let line_height = ui.font.line_height;
         let row = ((pos.y - area.origin.y) / line_height).floor().max(0.0) as usize;
         let row = if self.is_multiline { row } else { 0 };
-        self.place_in_row(ui, row, pos.x - area.origin.x + ui.text_edit.scroll_x)
+        self.place_in_row(ui, area, row, pos.x - area.origin.x + ui.text_edit.scroll_x)
     }
 
-    fn place_in_row(&self, ui: &mut Ui, row: usize, x: f32) -> (usize, bool) {
-        let mut text = std::mem::take(&mut ui.text_edit.line_buffer);
-        let range = ui.text_edit.lines.range(row);
+    fn place_in_row(&self, ui: &mut Ui, area: &TextArea, row: usize, x: f32) -> (Caret, bool) {
+        self.with_row(ui, row, |ui, line, start| {
+            let left = self.left_of(ui, area, line);
+            let mut caret = self.place_at(ui, line, x - left);
+            let is_end = caret.at == line.text.len() && ui.text_edit.lines.is_wrapped(row);
+            caret.at += start;
+            (caret, is_end)
+        })
+    }
+
+    /// Calls a function with a line of the text that is being edited, and where that starts.
+    fn with_row<T>(
+        &self,
+        ui: &mut Ui,
+        row: usize,
+        f: impl FnOnce(&mut Ui, Row<'_>, usize) -> T,
+    ) -> T {
+        let edit = &mut ui.text_edit;
+        let mut text = std::mem::take(&mut edit.line_buffer);
+        let range = edit.lines.range(row);
         text.clear();
-        text.push_str(&ui.text_edit.editor.text()[range.clone()]);
-        let at = self.place_at(ui, &text, x);
+        text.push_str(&edit.editor.text()[range.clone()]);
+        let line = Row {
+            text: &text,
+            is_rtl: edit.lines.is_rtl(row),
+        };
+        let result = f(ui, line, range.start);
         ui.text_edit.line_buffer = text;
-        let at = range.start + at;
-        (at, at == range.end && ui.text_edit.lines.is_wrapped(row))
+        result
     }
 
     fn select_with_mouse(&self, ui: &mut Ui, area: &TextArea, hovered: bool) {
@@ -852,7 +948,7 @@ impl<'a> InputText<'a> {
             ui.input.set_button_owner(MouseButton::Left, area.id);
         }
         if clicks >= 2 && !shift {
-            let (at, _) = self.hit(ui, area, mouse);
+            let at = self.hit(ui, area, mouse).0.at;
             let editor = &mut ui.text_edit.editor;
             let range = if clicks % 2 == 0 {
                 if self.flags.contains(InputTextFlags::PASSWORD) {
@@ -870,9 +966,9 @@ impl<'a> InputText<'a> {
             ui.text_edit.selection_locked = true;
             ui.text_edit.show_cursor(ui.time);
         } else if clicks == 1 && !ui.text_edit.selection_locked {
-            let (at, prefers_end) = self.hit(ui, area, mouse);
+            let (caret, prefers_end) = self.hit(ui, area, mouse);
             let editor = &mut ui.text_edit.editor;
-            editor.move_to(at, shift);
+            editor.move_to_caret(caret, shift);
             editor.prefers_line_end = prefers_end;
             editor.end_step();
             ui.text_edit.show_cursor(ui.time);
@@ -884,10 +980,10 @@ impl<'a> InputText<'a> {
         {
             let is_outside = !area.frame.contains(mouse);
             if ui.input.mouse_delta() != Vec2::ZERO || is_outside {
-                let (at, prefers_end) = self.hit(ui, area, mouse);
+                let (caret, prefers_end) = self.hit(ui, area, mouse);
                 let editor = &mut ui.text_edit.editor;
-                if editor.cursor != at {
-                    editor.move_to(at, true);
+                if editor.caret() != caret {
+                    editor.move_to_caret(caret, true);
                     editor.prefers_line_end = prefers_end;
                     ui.text_edit.follows_cursor = true;
                     ui.text_edit.show_cursor(ui.time);
@@ -1062,36 +1158,16 @@ impl<'a> InputText<'a> {
             &mut ui.text_edit.editor
         }
 
-        if pressed(ui, Key::LeftArrow) {
-            let e = &ui.text_edit.editor;
-            let to = if to_end {
-                self.row_start(ui)
-            } else if by_word && !is_password {
-                e.word_start(e.cursor)
+        if pressed(ui, Key::LeftArrow) || pressed(ui, Key::RightArrow) {
+            let to_right = !pressed(ui, Key::LeftArrow);
+            let by = if to_end {
+                Step::Line
             } else if by_word {
-                0
-            } else if e.has_selection() && !shift {
-                e.selection().start
+                Step::Word
             } else {
-                e.previous(e.cursor)
+                Step::Character
             };
-            editor(ui).move_to(to, shift);
-        } else if pressed(ui, Key::RightArrow) {
-            let e = &ui.text_edit.editor;
-            let to = if to_end {
-                self.row_end(ui)
-            } else if by_word && is_password {
-                e.text().len()
-            } else if by_word && is_mac {
-                e.word_end(e.cursor)
-            } else if by_word {
-                e.next_word_start(e.cursor)
-            } else if e.has_selection() && !shift {
-                e.selection().end
-            } else {
-                e.next(e.cursor)
-            };
-            editor(ui).move_to(to, shift);
+            self.move_sideways(ui, area, to_right, by, shift);
         } else if self.is_multiline && (pressed(ui, Key::UpArrow) || pressed(ui, Key::DownArrow)) {
             let up = pressed(ui, Key::UpArrow);
             if to_end {
@@ -1106,12 +1182,12 @@ impl<'a> InputText<'a> {
                 let scroll = ui.scroll().y + if up { -line } else { line };
                 ui.set_scroll_y(scroll);
             } else {
-                self.move_rows(ui, if up { -1 } else { 1 }, shift);
+                self.move_rows(ui, area, if up { -1 } else { 1 }, shift);
             }
         } else if self.is_multiline && (pressed(ui, Key::PageUp) || pressed(ui, Key::PageDown)) {
             let page = area.page_lines as isize;
             let up = pressed(ui, Key::PageUp);
-            self.move_rows(ui, if up { -page } else { page }, shift);
+            self.move_rows(ui, area, if up { -page } else { page }, shift);
         } else if pressed(ui, Key::Home) {
             let to = if modifiers.contains(Modifiers::CTRL) {
                 0
@@ -1127,7 +1203,7 @@ impl<'a> InputText<'a> {
                 let to = self.row_end(ui);
                 let row = ui.text_edit.lines.row_of(&ui.text_edit.editor);
                 let is_wrapped = ui.text_edit.lines.is_wrapped(row);
-                editor(ui).move_to(to, shift);
+                editor(ui).move_to_caret(Caret::after(to), shift);
                 editor(ui).prefers_line_end = is_wrapped;
             }
         } else if pressed(ui, Key::Delete) && can_edit && !is_cut {
@@ -1227,44 +1303,198 @@ impl<'a> InputText<'a> {
         ui.text_edit.lines.range(row).end
     }
 
+    /// Moves the cursor to the left or to the right on the screen. In text that is read from right to
+    /// left, the left arrow key goes on in the text.
+    fn move_sideways(&self, ui: &mut Ui, area: &TextArea, to_right: bool, by: Step, select: bool) {
+        let is_password = self.flags.contains(InputTextFlags::PASSWORD);
+        let row = ui.text_edit.lines.row_of(&ui.text_edit.editor);
+        let caret = ui.text_edit.editor.caret();
+        let (neighbor, is_rtl) = self.with_row(ui, row, |ui, line, start| {
+            // Nothing in it runs from right to left. That of a password is not shown anyway.
+            if line.text.is_ascii() && line.is_rtl.is_none() || is_password {
+                return (Neighbor::Plain, false);
+            }
+            let caret = Caret {
+                at: caret.at - start,
+                ..caret
+            };
+            let mut neighbor = self.with_line(ui, line, |fonts, request| {
+                fonts.neighbor(request, caret, to_right)
+            });
+            if let Neighbor::Character { text, around, .. } = &mut neighbor {
+                *text = text.start + start..text.end + start;
+                *around = around.start + start..around.end + start;
+            }
+            (neighbor, self.starts_at_right(ui, line))
+        });
+
+        let e = &ui.text_edit.editor;
+        let forward = to_right != is_rtl;
+        if by == Step::Line {
+            let range = ui.text_edit.lines.range(row);
+            let to = if forward { range.end } else { range.start };
+            let is_wrapped = forward && ui.text_edit.lines.is_wrapped(row);
+            let editor = &mut ui.text_edit.editor;
+            editor.move_to(to, select);
+            editor.is_after = forward;
+            editor.prefers_line_end = is_wrapped;
+            return;
+        }
+        if by == Step::Character && e.has_selection() && !select {
+            let selection = e.selection();
+            let (start, end) = (Caret::before(selection.start), Caret::after(selection.end));
+            let rows = (
+                ui.text_edit.lines.row_at(start.at, false),
+                ui.text_edit.lines.row_at(end.at, true),
+            );
+            // The end of the selection that is on that side.
+            let end_is_right = if rows.0 == rows.1 && neighbor != Neighbor::Plain {
+                self.with_row(ui, rows.0, |ui, line, first| {
+                    let mut x = |caret: Caret| {
+                        let at = caret.at - first;
+                        self.x_of(ui, line, Caret { at, ..caret })
+                    };
+                    x(start) <= x(end)
+                })
+            } else {
+                !is_rtl
+            };
+            let to = if end_is_right == to_right { end } else { start };
+            ui.text_edit.editor.move_to_caret(to, false);
+            return;
+        }
+
+        let word = |from: usize, forward: bool| {
+            if !forward {
+                e.word_start(from)
+            } else if cfg!(target_os = "macos") {
+                e.word_end(from)
+            } else {
+                e.next_word_start(from)
+            }
+        };
+        let is_plain = neighbor == Neighbor::Plain;
+        // Only a space so far, and the word is on the other side of a change of direction.
+        let mut goes_on = false;
+        let (at, forward) = match neighbor {
+            Neighbor::Plain if by == Step::Word && is_password => {
+                (if forward { e.text().len() } else { 0 }, forward)
+            }
+            Neighbor::Plain if by == Step::Word => (word(e.cursor, forward), forward),
+            Neighbor::Plain if forward => (e.next(e.cursor), true),
+            Neighbor::Plain => (e.previous(e.cursor), false),
+            Neighbor::Character {
+                text,
+                is_rtl,
+                around,
+            } => {
+                let forward = to_right != is_rtl;
+                let (from, to) = if forward {
+                    (text.start, text.end)
+                } else {
+                    (text.end, text.start)
+                };
+                let at = if by == Step::Word {
+                    // What comes next in the text is somewhere else, if it has another direction.
+                    word(from, forward).clamp(around.start, around.end)
+                } else {
+                    to
+                };
+                goes_on = by == Step::Word
+                    && (at == around.start || at == around.end)
+                    && !e.has_word(from.min(at)..from.max(at));
+                (at, forward)
+            }
+            Neighbor::End { is_start } => {
+                let next = if is_start {
+                    row.checked_sub(1)
+                } else {
+                    Some(row + 1)
+                };
+                if let Some(next) = next.filter(|&next| next < ui.text_edit.lines.count()) {
+                    self.enter_row(ui, area, next, to_right, select);
+                }
+                return;
+            }
+        };
+        let next = ui.text_edit.lines.row_at(at, false);
+        if is_plain && next != row {
+            // It may not be plain there.
+            let is_plain = is_password
+                || self.with_row(ui, next, |ui, line, _| {
+                    self.with_line(ui, line, |fonts, request| fonts.is_plain(request))
+                });
+            if !is_plain {
+                self.enter_row(ui, area, next, to_right, select);
+                return;
+            }
+        }
+        let stays = !is_plain
+            && ui.text_edit.lines.is_wrapped(row)
+            && at == ui.text_edit.lines.range(row).end
+            && forward;
+        let editor = &mut ui.text_edit.editor;
+        editor.move_to(at, select);
+        editor.is_after = forward;
+        editor.prefers_line_end = stays;
+        if goes_on {
+            self.move_sideways(ui, area, to_right, by, select);
+        }
+    }
+
+    /// Moves the cursor to a line that it comes to with the left or right arrow key.
+    fn enter_row(&self, ui: &mut Ui, area: &TextArea, row: usize, to_right: bool, select: bool) {
+        let old = ui.text_edit.lines.row_of(&ui.text_edit.editor);
+        let mut starts_at_right =
+            |row| self.with_row(ui, row, |ui, line, _| self.starts_at_right(ui, line));
+        let (caret, prefers_end) = if starts_at_right(old) == starts_at_right(row) {
+            // Where one gets to when reading on.
+            let far = if to_right { -1e6 } else { 1e6 };
+            self.place_in_row(ui, area, row, far)
+        } else if row > old {
+            (Caret::before(ui.text_edit.lines.range(row).start), false)
+        } else {
+            (Caret::after(ui.text_edit.lines.range(row).end), false)
+        };
+        let editor = &mut ui.text_edit.editor;
+        editor.move_to_caret(caret, select);
+        editor.prefers_line_end = prefers_end;
+    }
+
     /// Moves the cursor up and down, and back to its old column after shorter lines.
-    fn move_rows(&self, ui: &mut Ui, by: isize, select: bool) {
+    fn move_rows(&self, ui: &mut Ui, area: &TextArea, by: isize, select: bool) {
         let edit = &ui.text_edit;
         let row = edit.lines.row_of(&edit.editor);
         let target = row.saturating_add_signed(by).min(edit.lines.count() - 1);
         let x = match edit.editor.wanted_x {
             Some(x) => x,
-            None => self.cursor_x(ui),
+            None => self.cursor_x(ui, area),
         };
         if target == row {
             // At the first line it goes to the start, at the last to the end.
             let to = if by < 0 {
-                self.row_start(ui)
+                Caret::before(self.row_start(ui))
             } else {
-                self.row_end(ui)
+                Caret::after(self.row_end(ui))
             };
-            ui.text_edit.editor.move_to(to, select);
+            ui.text_edit.editor.move_to_caret(to, select);
             return;
         }
-        let (at, prefers_end) = self.place_in_row(ui, target, x);
+        let (caret, prefers_end) = self.place_in_row(ui, area, target, x);
         let editor = &mut ui.text_edit.editor;
-        editor.move_to(at, select);
+        editor.move_to_caret(caret, select);
         editor.wanted_x = Some(x);
         editor.prefers_line_end = prefers_end;
     }
 
-    /// How far the cursor is from the start of its line.
-    fn cursor_x(&self, ui: &mut Ui) -> f32 {
-        let edit = &mut ui.text_edit;
-        let row = edit.lines.row_of(&edit.editor);
-        let range = edit.lines.range(row);
-        let mut line = std::mem::take(&mut edit.line_buffer);
-        line.clear();
-        line.push_str(&edit.editor.text()[range.clone()]);
-        let at = edit.editor.cursor - range.start;
-        let x = self.x_of(ui, &line, at);
-        ui.text_edit.line_buffer = line;
-        x
+    /// How far the cursor is from the left edge of the box, if that is not scrolled.
+    fn cursor_x(&self, ui: &mut Ui, area: &TextArea) -> f32 {
+        let row = ui.text_edit.lines.row_of(&ui.text_edit.editor);
+        let caret = ui.text_edit.editor.caret();
+        self.with_row(ui, row, |ui, line, start| {
+            let at = caret.at - start;
+            self.left_of(ui, area, line) + self.x_of(ui, line, Caret { at, ..caret })
+        })
     }
 
     fn revert(&self, ui: &mut Ui) {
@@ -1345,7 +1575,7 @@ impl<'a> InputText<'a> {
 
     /// Tells the platform where the text is that is being typed.
     fn request_input(&self, ui: &mut Ui, area: &TextArea) {
-        let x = self.cursor_x(ui);
+        let x = self.cursor_x(ui, area);
         let edit = &ui.text_edit;
         let row = edit.lines.row_of(&edit.editor);
         let line_height = ui.font.line_height;
@@ -1359,6 +1589,22 @@ impl<'a> InputText<'a> {
             });
         }
     }
+}
+
+/// A line, without the line break.
+#[derive(Clone, Copy)]
+struct Row<'t> {
+    text: &'t str,
+    /// Whether it starts at the right, if its paragraph has to decide that.
+    is_rtl: Option<bool>,
+}
+
+/// How far the left and right arrow keys go.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Character,
+    Word,
+    Line,
 }
 
 /// Where the text is on the screen.
@@ -1385,20 +1631,32 @@ impl InputText<'_> {
         ui.text_edit.id == Some(area.id) && (ui.items.active == Some(area.id) || is_scrolling)
     }
 
-    /// Scrolls to the side to keep the cursor in sight.
-    fn follow_sideways(&self, ui: &mut Ui, area: &TextArea, cursor_x: f32) -> f32 {
+    /// Scrolls to the side to keep the cursor in sight. `starts_at_right` if that is where the text
+    /// begins, which is then in sight without scrolling.
+    fn follow_sideways(
+        &self,
+        ui: &mut Ui,
+        area: &TextArea,
+        cursor_x: f32,
+        starts_at_right: bool,
+    ) -> f32 {
         let step = area.inner_width * 0.25;
         let scroll = ui.text_edit.scroll_x;
         if self.flags.contains(InputTextFlags::NO_HORIZONTAL_SCROLL) {
             return 0.0;
         }
-        if cursor_x < scroll {
-            ui.grid.floor1((cursor_x - step).max(0.0))
+        let scroll = if cursor_x < scroll {
+            cursor_x - step
         } else if cursor_x - area.inner_width >= scroll {
-            ui.grid.floor1(cursor_x - area.inner_width + step)
+            cursor_x - area.inner_width + step
         } else {
             scroll
-        }
+        };
+        ui.grid.floor1(if starts_at_right {
+            scroll.min(0.0)
+        } else {
+            scroll.max(0.0)
+        })
     }
 
     /// `clip` is for the text, unless everything is clipped already.
@@ -1420,46 +1678,63 @@ impl InputText<'_> {
         if composition {
             line.insert_str(cursor, ui.input.composition());
         }
+        let row = Row {
+            text: &line,
+            is_rtl: None,
+        };
+        let left = self.left_of(ui, area, row);
 
         if !has_text || is_mixed {
             let hint = if is_mixed { "-" } else { self.hint };
             let color = ui.color(Col::TextDisabled);
+            let pos = area.origin + vec2(hint_left(ui, area, hint), 0.0);
             ui.mark_next_text("{", "}");
-            ui.note_text(area.origin, hint);
+            ui.note_text(pos, hint);
             let mut p = ui.draw_list();
-            let text = p.text(area.origin, hint);
+            let text = p.text(pos, hint);
             match clip {
                 Some(clip) => text.clip_rect(clip),
                 None => text,
             }
             .fill(color);
         }
-        let mut origin = area.origin;
+        let mut origin = area.origin + vec2(left, 0.0);
         if is_active {
             if std::mem::take(&mut ui.text_edit.follows_cursor) {
-                let x = self.x_of(ui, &line, cursor);
-                ui.text_edit.scroll_x = self.follow_sideways(ui, area, x);
+                let is_after = ui.text_edit.editor.is_after;
+                let caret = Caret {
+                    at: cursor,
+                    is_after,
+                };
+                let x = left + self.x_of(ui, row, caret);
+                let starts_at_right = self.starts_at_right(ui, row);
+                ui.text_edit.scroll_x = self.follow_sideways(ui, area, x, starts_at_right);
             }
             origin.x -= ui.text_edit.scroll_x;
             let selection = ui.text_edit.editor.selection();
             if !composition && !selection.is_empty() {
                 let end = selection.end.min(line.len());
-                self.draw_selection(ui, origin, &line, selection.start.min(end)..end);
+                self.draw_selection(ui, origin, row, selection.start.min(end)..end);
             }
         } else if self.flags.contains(InputTextFlags::ELIDE_LEFT) && has_text {
-            let end = line.len();
-            let width = self.x_of(ui, &line, end);
-            origin.x -= (width - area.inner_width).max(0.0);
+            // The end of the text is what counts.
+            let width = self.with_line(ui, row, |fonts, request| fonts.measure(request).x);
+            let hidden = (width - area.inner_width).max(0.0);
+            origin.x = if self.starts_at_right(ui, row) {
+                origin.x + hidden
+            } else {
+                origin.x - hidden
+            };
         }
         if has_text && !is_mixed {
             ui.mark_next_text("{", "}");
-            self.draw_text(ui, origin, &line, clip);
+            self.draw_text(ui, origin, row, clip);
         }
         if composition {
-            self.draw_composition(ui, origin, &line, cursor);
+            self.draw_composition(ui, origin, row, cursor);
         }
         if is_active {
-            self.draw_cursor(ui, origin, &line, cursor);
+            self.draw_cursor(ui, origin, row, cursor);
         }
         ui.text_edit.line_buffer = line;
     }
@@ -1469,12 +1744,12 @@ impl InputText<'_> {
         is_active && !self.is_read_only() && !ui.input.composition().is_empty()
     }
 
-    fn draw_text(&self, ui: &mut Ui, pos: Vec2, line: &str, clip: Option<Rect>) {
+    fn draw_text(&self, ui: &mut Ui, pos: Vec2, line: Row<'_>, clip: Option<Rect>) {
         let mut buffer = std::mem::take(&mut ui.shortened);
-        let shown = self.shown(line, &mut buffer);
+        let shown = self.shown(line.text, &mut buffer);
         let color = ui.color(Col::Text);
         let mut p = ui.draw_list();
-        let text = p.text(pos, shown);
+        let text = p.text(pos, shown).rtl(line.is_rtl);
         match clip {
             Some(clip) => text.clip_rect(clip),
             None => text,
@@ -1486,21 +1761,24 @@ impl InputText<'_> {
         ui.shortened = buffer;
     }
 
-    fn draw_selection(&self, ui: &mut Ui, origin: Vec2, line: &str, range: Range<usize>) {
-        let start = self.x_of(ui, line, range.start);
-        let end = self.x_of(ui, line, range.end);
+    fn draw_selection(&self, ui: &mut Ui, origin: Vec2, line: Row<'_>, range: Range<usize>) {
         let height = ui.font.line_height;
-        let (start, end) = (
-            ui.grid.floor1(origin.x + start),
-            ui.grid.round1(origin.x + end),
-        );
-        let rect = Rect::new([start, origin.y], [end.max(start), origin.y + height]);
         let color = ui.color(Col::TextSelectedBg);
-        ui.draw_list().rect(rect).fill(color);
+        let mut spans = std::mem::take(&mut ui.text_edit.spans);
+        self.spans(ui, line, range, |from, to| spans.push((from, to)));
+        for (from, to) in spans.drain(..) {
+            let (from, to) = (
+                ui.grid.floor1(origin.x + from),
+                ui.grid.round1(origin.x + to),
+            );
+            let rect = Rect::new([from, origin.y], [to.max(from), origin.y + height]);
+            ui.draw_list().rect(rect).fill(color);
+        }
+        ui.text_edit.spans = spans;
     }
 
     /// A line below what is being composed, and a thicker one below the selected part of that.
-    fn draw_composition(&self, ui: &mut Ui, origin: Vec2, line: &str, start: usize) {
+    fn draw_composition(&self, ui: &mut Ui, origin: Vec2, line: Row<'_>, start: usize) {
         let end = start + ui.input.composition().len();
         let selected = ui
             .input
@@ -1511,32 +1789,38 @@ impl InputText<'_> {
         let color = ui.color(Col::Text);
         for (range, thickness) in [(Some(start..end), 1.0), (selected, 2.0)] {
             let Some(range) = range.filter(|range| {
-                line.is_char_boundary(range.start)
-                    && range.end <= line.len()
-                    && line.is_char_boundary(range.end)
+                line.text.is_char_boundary(range.start)
+                    && range.end <= line.text.len()
+                    && line.text.is_char_boundary(range.end)
             }) else {
                 continue;
             };
-            let from = origin.x + self.x_of(ui, line, range.start);
-            let to = origin.x + self.x_of(ui, line, range.end);
             let thickness = ui.grid.length(thickness);
-            ui.draw_list()
-                .rect(Rect::new([from, y], [to, y + thickness]))
-                .fill(color);
+            let mut spans = std::mem::take(&mut ui.text_edit.spans);
+            self.spans(ui, line, range, |from, to| spans.push((from, to)));
+            for (from, to) in spans.drain(..) {
+                let (from, to) = (origin.x + from, origin.x + to);
+                ui.draw_list()
+                    .rect(Rect::new([from, y], [to, y + thickness]))
+                    .fill(color);
+            }
+            ui.text_edit.spans = spans;
         }
     }
 
-    fn draw_cursor(&self, ui: &mut Ui, origin: Vec2, line: &str, cursor: usize) {
+    fn draw_cursor(&self, ui: &mut Ui, origin: Vec2, line: Row<'_>, cursor: usize) {
         if ui.items.active != ui.text_edit.id {
             return;
         }
         let mut at = cursor;
+        let mut is_after = ui.text_edit.editor.is_after;
         if self.composition(ui, true) {
             // The input method says where, or wants to have none.
             let Some((_, end)) = ui.input.composition_cursor() else {
                 return;
             };
             at += end;
+            is_after |= end > 0;
         }
         if ui.config.input_text_cursor_blink && ui.input.has_focus() {
             let wait = ui.text_edit.next_blink(ui.time);
@@ -1545,8 +1829,10 @@ impl InputText<'_> {
                 return;
             }
         }
-        let at = line.floor_char_boundary(at);
-        let x = ui.grid.round1(origin.x + self.x_of(ui, line, at));
+        let at = line.text.floor_char_boundary(at);
+        let x = ui
+            .grid
+            .round1(origin.x + self.x_of(ui, line, Caret { at, is_after }));
         let width = ui.style.input_text_cursor_size.max(ui.grid.pixel());
         let height = ui.font.line_height;
         let color = ui.color(Col::InputTextCursor);
@@ -1588,11 +1874,12 @@ impl InputText<'_> {
         };
         if is_empty {
             let color = ui.color(Col::TextDisabled);
+            let pos = area.origin + vec2(hint_left(ui, area, self.hint), 0.0);
             if !self.hint.is_empty() {
                 ui.mark_next_text("{", "}");
-                ui.note_text(area.origin, self.hint);
+                ui.note_text(pos, self.hint);
             }
-            ui.draw_list().text(area.origin, self.hint).fill(color);
+            ui.draw_list().text(pos, self.hint).fill(color);
         }
 
         let mut width = 0.0_f32;
@@ -1606,31 +1893,6 @@ impl InputText<'_> {
                 self.text.as_str()
             };
             line.push_str(&source[range.clone()]);
-            let origin = area.origin + vec2(0.0, row as f32 * line_height);
-            if is_active {
-                let selection = ui.text_edit.editor.selection();
-                let start = selection.start.max(range.start);
-                let end = selection.end.min(range.end);
-                if start < end || selection.start <= range.end && selection.end > range.end {
-                    let start = start.min(range.end);
-                    self.draw_selection(
-                        ui,
-                        origin,
-                        &line,
-                        start - range.start..end.max(start) - range.start,
-                    );
-                    if selection.end > range.end && !lines.is_wrapped(row) {
-                        // The line break is selected as well.
-                        let x = origin.x + self.x_of(ui, &line, line.len());
-                        let color = ui.color(Col::TextSelectedBg);
-                        let size = vec2(ui.grid.floor1(line_height * 0.4), line_height);
-                        let x = ui.grid.round1(x);
-                        ui.draw_list()
-                            .rect(Rect::from_min_size([x, origin.y], size))
-                            .fill(color);
-                    }
-                }
-            }
             let is_cursor_row = cursor_row == Some(row);
             let cursor = if is_cursor_row {
                 (ui.text_edit.editor.cursor - range.start).min(line.len())
@@ -1640,18 +1902,53 @@ impl InputText<'_> {
             if is_cursor_row && composition {
                 line.insert_str(cursor, ui.input.composition());
             }
+            let shown = Row {
+                text: &line,
+                is_rtl: lines.is_rtl(row),
+            };
+            let left = self.left_of(ui, area, shown);
+            let origin = area.origin + vec2(left, row as f32 * line_height);
+            let line_width = self.with_line(ui, shown, |fonts, request| fonts.measure(request).x);
+            // Input methods replace what is selected.
+            if is_active && !composition {
+                let selection = ui.text_edit.editor.selection();
+                let start = selection.start.max(range.start);
+                let end = selection.end.min(range.end);
+                if start < end || selection.start <= range.end && selection.end > range.end {
+                    let start = start.min(range.end);
+                    self.draw_selection(
+                        ui,
+                        origin,
+                        shown,
+                        start - range.start..end.max(start) - range.start,
+                    );
+                    if selection.end > range.end && !lines.is_wrapped(row) {
+                        // The line break is selected as well.
+                        let color = ui.color(Col::TextSelectedBg);
+                        let size = vec2(ui.grid.floor1(line_height * 0.4), line_height);
+                        let x = ui.grid.round1(if self.starts_at_right(ui, shown) {
+                            origin.x - size.x
+                        } else {
+                            origin.x + line_width
+                        });
+                        ui.draw_list()
+                            .rect(Rect::from_min_size([x, origin.y], size))
+                            .fill(color);
+                    }
+                }
+            }
             if !is_empty || self.hint.is_empty() {
                 let (first, last) = (row == 0, row + 1 == count);
                 ui.mark_next_text(if first { "{" } else { "" }, if last { "}" } else { "" });
             }
-            self.draw_text(ui, origin, &line, None);
+            self.draw_text(ui, origin, shown, None);
             if is_cursor_row {
                 if composition {
-                    self.draw_composition(ui, origin, &line, cursor);
+                    self.draw_composition(ui, origin, shown, cursor);
                 }
-                self.draw_cursor(ui, origin, &line, cursor);
+                self.draw_cursor(ui, origin, shown, cursor);
             }
-            width = width.max(ui.text_size(&line).x);
+            width = width.max(line_width);
         }
         if is_active {
             ui.text_edit.lines = lines;
@@ -1661,7 +1958,7 @@ impl InputText<'_> {
         ui.text_edit.line_buffer = line;
 
         if is_active && std::mem::take(&mut ui.text_edit.follows_cursor) {
-            cursor_x = self.cursor_x(ui);
+            cursor_x = self.cursor_x(ui, area);
             let row = cursor_row.unwrap_or(0);
             let top = area.origin.y + row as f32 * line_height;
             let (x, gap) = (area.origin.x + cursor_x, line_height);
@@ -1683,6 +1980,17 @@ impl InputText<'_> {
         layout.cursor = area.origin;
         layout.cursor_max = layout.cursor_max.max(area.origin + size);
     }
+}
+
+/// Where a hint goes, which is at the right if that is where its language starts.
+fn hint_left(ui: &mut Ui, area: &TextArea, hint: &str) -> f32 {
+    let request = ui.text_request(hint, None);
+    let fonts = ui.shared.fonts_mut();
+    if hint.is_ascii() || !fonts.is_rtl(&request) {
+        return 0.0;
+    }
+    let width = fonts.measure(&request).x;
+    ui.grid.floor1((area.inner_width - width).max(0.0))
 }
 
 /// Lines longer than this are cut off on display.

@@ -113,6 +113,16 @@ impl Ui {
         };
         let outer = self.border_hover_padding();
 
+        // That is six items for each window, of which all but one are far away from the mouse.
+        let area = self.windows[idx].rect().expand(Vec2::splat(outer));
+        let is_reached = self.input.mouse_is_in(area, self.style.touch_extra_padding);
+        if !is_reached && self.items.active_window != Some(idx) {
+            if corner_count > 0 && !is_child {
+                grips.0[0] = Some(self.color(Col::ResizeGrip));
+            }
+            return grips;
+        }
+
         // Edges that are moved out of sight could not be moved back.
         let mut limits = self.window_visibility_rect(idx);
         if self.moves_by_title_bar(idx) {

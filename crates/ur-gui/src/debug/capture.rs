@@ -1,6 +1,7 @@
 //! What is on the screen as text, for bug reports, tests and copying.
 
 use crate::Ui;
+use crate::input::{Key, Modifiers};
 use crate::math::Vec2;
 
 /// Spaces per level of a tree.
@@ -125,6 +126,14 @@ impl Ui {
         // Nodes that were opened for this close again.
         self.repaint.now();
         (result, Some(text))
+    }
+
+    /// Whether the user wants to have the text of the current window, which is at its beginning.
+    pub(crate) fn wants_copy_of_window(&mut self) -> bool {
+        let current = self.current_window();
+        self.items.active.is_none()
+            && self.windows.focused_root() == Some(self.windows[current].root)
+            && self.shortcut(Modifiers::COMMAND + Key::C)
     }
 
     /// Whether everything has to be shown, even if it cannot be seen.

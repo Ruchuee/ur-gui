@@ -164,8 +164,28 @@ contextual forms, complex scripts. `Font::feature` turns OpenType features on an
   like a long word.
 - **Bidirectional text** (Arabic, Hebrew) is reordered line by line (UAX #9). The first
   letter with a direction decides about that of a paragraph. One that runs from right to
-  left is aligned to the right edge of the text. The cursor and selection in such text
-  are the last stage.
+  left is aligned to the right edge of the text.
+
+## The cursor
+
+In text that runs in one direction, a place in the text is one on the screen. Where the direction
+changes it is two: behind the last Latin letter, and next to the first Hebrew one, which is at the
+right end of the Hebrew letters. A `Caret` is a place in the text and which of its two neighbors it is
+at (`text::caret`).
+
+- The **left and right arrow keys** go where they point, also through text whose direction changes. In
+  Hebrew and Arabic, the left one goes on in the text. With Ctrl they do the same word by word.
+- When something is typed, the cursor is next to that. So it is where the next letter will be.
+- A click goes to the character that is under the mouse, and its nearer side.
+- Home and End are the start and the end of the text, which is the right and the left edge of a Hebrew
+  line.
+- A selection is a part of the text. On the screen that can be several pieces.
+- Up and down keep to the same place horizontally.
+
+A text input shows a paragraph that runs from right to left at its right edge. If it is too long, one
+sees its start, as with any other. Lines of a wrapped paragraph are laid out one by one in a text
+input, each in the direction of the paragraph. A punctuation mark at the end of such a line, between
+two directions, can be on another side than it is when the paragraph is displayed as a whole.
 
 ## Positioning
 
@@ -370,4 +390,4 @@ Text lands in this order. Each stage leaves text usable.
    options per stack entry; Unicode line breaking; right-to-left text on display.
 4. *Done.* LCD antialiasing; antialiasing off.
 5. *Done.* Color glyphs.
-6. The cursor and selection in right-to-left text, and grapheme-aware editing.
+6. *Done.* The cursor and selection in right-to-left text, and grapheme-aware editing.

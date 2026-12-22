@@ -196,7 +196,7 @@ impl Ui {
                 } else if held - self.delta_time < DRAG_HOLD_TIME {
                     pressed = true;
                     self.drag_drop.hold_pressed = Some(id);
-                    self.focus_window(Some(current));
+                    self.focus_window_at(Some(current));
                 }
             }
             hovered |= self.drag_drop.shows_as_hovered(id);
@@ -267,7 +267,7 @@ impl Ui {
                 pressed = true;
             }
             if pressed {
-                self.nav.cursor_visible = false;
+                self.hide_nav_cursor();
             }
         }
 
@@ -369,7 +369,7 @@ impl Ui {
             self.focus_window_or_last_child(window);
         } else {
             self.set_focus_id(id, window);
-            self.focus_window(Some(window));
+            self.focus_window_at(Some(window));
         }
     }
 

@@ -76,6 +76,16 @@ pub enum TextureRequest {
     Destroy { id: TextureId },
 }
 
+impl TextureRequest {
+    /// How much has to be sent to the graphics card.
+    pub(crate) fn byte_count(&self) -> usize {
+        match self {
+            Self::Create { pixels, .. } | Self::Update { pixels, .. } => pixels.len(),
+            Self::Destroy { .. } => 0,
+        }
+    }
+}
+
 /// A texture whose pixels the core owns.
 #[derive(Clone, Debug)]
 pub struct TextureData {

@@ -1,3 +1,4 @@
+use super::round::{floor, round};
 use super::{Vec2, vec2};
 
 /// The grid of physical pixels, for coordinates in logical ones.
@@ -12,19 +13,6 @@ pub(crate) struct PixelGrid {
 /// Keeps a coordinate that is on the grid, except for a rounding error, from being moved by a
 /// whole pixel.
 const TOLERANCE: f32 = 1.0 / 64.0;
-
-/// [`f32::floor`] is a function call on processors that may lack an instruction for it, and this
-/// is done several times for every widget.
-#[inline]
-fn floor(v: f32) -> f32 {
-    // From here on there are no fractions.
-    const LARGE: f32 = (1 << 23) as f32;
-    if v.abs() >= LARGE || v.is_nan() {
-        return v;
-    }
-    let whole = v as i32 as f32;
-    if whole > v { whole - 1.0 } else { whole }
-}
 
 impl PixelGrid {
     pub fn new(density: f32) -> Self {
@@ -67,7 +55,7 @@ impl PixelGrid {
     #[inline]
     pub fn length(self, v: f32) -> f32 {
         if v > 0.0 {
-            (v * self.density).round().max(1.0) / self.density
+            round(v * self.density).max(1.0) / self.density
         } else {
             v
         }
@@ -83,24 +71,6 @@ impl PixelGrid {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rounds_down() {
-        for v in [
-            0.0,
-            0.5,
-            1.0,
-            -0.5,
-            -1.0,
-            -1.5,
-            1e6 + 0.5,
-            1e10,
-            -1e10,
-            f32::INFINITY,
-        ] {
-            assert_eq!(floor(v), v.floor());
-        }
-    }
 
     #[test]
     fn coordinates_on_the_grid_stay() {

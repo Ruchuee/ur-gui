@@ -35,6 +35,7 @@ impl Ui {
             size: self.font.size,
             density: self.grid.density(),
             wrap_width,
+            is_rtl: None,
         }
     }
 

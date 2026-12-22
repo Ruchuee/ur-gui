@@ -287,6 +287,19 @@ impl Nav {
     }
 }
 
+/// When the item is marked that the keyboard is used with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NavCursor {
+    /// After a key was pressed that moves the focus, until the mouse is used.
+    #[default]
+    Auto,
+    /// Always, while a window has the focus.
+    Always,
+    /// When the application says so, with
+    /// [`set_nav_cursor_visible`](crate::Ui::set_nav_cursor_visible).
+    Manual,
+}
+
 /// Keys that move the focus, or start using what has it.
 const NAV_KEYS: [Key; 7] = [
     Key::Space,
@@ -362,7 +375,11 @@ impl Ui {
         if !self.config.keyboard_navigation {
             self.nav.cursor_visible = false;
             self.nav.overrides_mouse = false;
-        } else if wants_mouse_pos && self.config.navigation_moves_mouse {
+        } else if self.config.nav_cursor == NavCursor::Always {
+            self.nav.cursor_visible = self.nav_is_active();
+        }
+        if wants_mouse_pos && self.config.keyboard_navigation && self.config.navigation_moves_mouse
+        {
             self.nav.set_mouse_pos = Some(self.nav_reference_pos(false));
         }
     }
@@ -476,7 +493,7 @@ impl Ui {
             {
                 let id = self.windows[child].child_id;
                 let rect = self.windows[child].rect();
-                self.focus_window(Some(parent));
+                self.focus_window_at(Some(parent));
                 let rect = self.nav_relative(parent, rect);
                 let scope = self.windows[parent].nav.scope;
                 self.set_nav_id(Some(id), NavLayer::Main, Some(scope), rect);
@@ -493,7 +510,16 @@ impl Ui {
         {
             self.windows[focused].nav.last_ids[0] = None;
         }
-        self.items.focused = None;
+        let (item, window) = (
+            self.config.escape_clears_item_focus,
+            self.config.escape_clears_window_focus,
+        );
+        if item || window {
+            self.items.focused = None;
+        }
+        if window {
+            self.focus_window_at(None);
+        }
     }
 
     fn nav_update_context_menu(&mut self) {
@@ -532,10 +558,19 @@ impl Ui {
     ///
     /// Ported from `SetNavCursorVisibleAfterMove`.
     pub(crate) fn nav_show_cursor(&mut self) {
-        self.nav.cursor_visible = self.nav_is_active();
+        if self.config.nav_cursor != NavCursor::Manual {
+            self.nav.cursor_visible = self.nav_is_active();
+        }
         self.nav.is_unseen = false;
         self.nav.overrides_mouse = true;
         self.nav.mouse_pos_dirty = true;
+    }
+
+    /// Stops marking the focused item, since the mouse has been used.
+    pub(crate) fn hide_nav_cursor(&mut self) {
+        if self.config.nav_cursor == NavCursor::Auto {
+            self.nav.cursor_visible = false;
+        }
     }
 
     /// Ported from `SetNavWindow`.
@@ -604,7 +639,7 @@ impl Ui {
         if self.items.active_by_keyboard {
             self.nav.overrides_mouse = true;
         } else {
-            self.nav.cursor_visible = false;
+            self.hide_nav_cursor();
         }
         self.clear_preferred_pos();
     }

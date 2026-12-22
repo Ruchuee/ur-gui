@@ -332,7 +332,7 @@ impl Ui {
             return;
         }
         let flags = self.nav.move_flags;
-        self.focus_window(Some(bar));
+        self.focus_window_at(Some(bar));
         let nav = &self.windows[bar].nav;
         let (id, scope, rect) = (
             nav.last_ids[layer as usize],
@@ -694,7 +694,7 @@ impl<'a> Menu<'_, 'a> {
             // It may be open already because of the mouse, but now the keyboard moves into it.
             if by_arrow && !ui.nav.init_request {
                 let menu = ui.current_window();
-                ui.focus_window(Some(menu));
+                ui.focus_window_at(Some(menu));
                 ui.nav_init_window(menu, false);
             }
             content(ui)

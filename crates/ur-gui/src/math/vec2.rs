@@ -1,3 +1,4 @@
+use super::round;
 use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
 /// A 2D vector: a position, a size or an offset in logical pixels.
@@ -89,17 +90,17 @@ impl Vec2 {
 
     #[inline]
     pub fn floor(self) -> Self {
-        vec2(self.x.floor(), self.y.floor())
+        vec2(round::floor(self.x), round::floor(self.y))
     }
 
     #[inline]
     pub fn ceil(self) -> Self {
-        vec2(self.x.ceil(), self.y.ceil())
+        vec2(round::ceil(self.x), round::ceil(self.y))
     }
 
     #[inline]
     pub fn round(self) -> Self {
-        vec2(self.x.round(), self.y.round())
+        vec2(round::round(self.x), round::round(self.y))
     }
 
     #[inline]
@@ -186,6 +187,37 @@ impl From<(f32, f32)> for Vec2 {
     #[inline]
     fn from((x, y): (f32, f32)) -> Self {
         vec2(x, y)
+    }
+}
+
+#[cfg(feature = "mint")]
+mod mint_conversions {
+    use mint::{Point2, Vector2};
+
+    use super::{Vec2, vec2};
+
+    macro_rules! convert {
+        ($($other:ident),*) => {
+            $(
+                impl From<$other<f32>> for Vec2 {
+                    fn from(v: $other<f32>) -> Self {
+                        vec2(v.x, v.y)
+                    }
+                }
+
+                impl From<Vec2> for $other<f32> {
+                    fn from(v: Vec2) -> Self {
+                        Self { x: v.x, y: v.y }
+                    }
+                }
+            )*
+        };
+    }
+
+    convert!(Point2, Vector2);
+
+    impl mint::IntoMint for Vec2 {
+        type MintType = Vector2<f32>;
     }
 }
 

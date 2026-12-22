@@ -5,6 +5,7 @@
 //! here they are one type. [`Input`] spreads them over frames and answers questions about the
 //! current one; [`Ui::shortcut`](crate::Ui::shortcut) decides who gets a key.
 
+mod describe;
 mod routing;
 mod state;
 
@@ -35,6 +36,13 @@ pub enum Event {
         button: MouseButton,
         pressed: bool,
     },
+    /// A finger has touched the screen, at the position of the [`MouseMove`](Self::MouseMove) that
+    /// has to come right before. From here on it is the left mouse button: its movements are those of
+    /// the mouse, and when it is lifted, the button is released and the mouse leaves.
+    ///
+    /// Unlike a mouse, it was not over anything before. So what is below it gets a frame to notice
+    /// that it is hovered.
+    TouchStart,
     MouseWheel {
         delta: WheelDelta,
     },
@@ -147,14 +155,27 @@ impl From<Key> for KeyChord {
     }
 }
 
-/// A key, named after what it does in the current keyboard layout: `Key::A` is the key that
-/// types an "a", wherever it is.
-///
-/// Where a layout has no Latin letters, the letter keys are those of a US keyboard, so that
-/// shortcuts such as Ctrl+C work there as well.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+macro_rules! keys {
+    ($($(#[$attribute:meta])* $key:ident),* $(,)?) => {
+        /// A key, named after what it does in the current keyboard layout: `Key::A` is the key that
+        /// types an "a", wherever it is.
+        ///
+        /// Where a layout has no Latin letters, the letter keys are those of a US keyboard, so that
+        /// shortcuts such as Ctrl+C work there as well.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Key {
+            $($(#[$attribute])* $key,)*
+        }
+
+        impl Key {
+            /// All keys, for example for a list in which one can be chosen.
+            pub const ALL: &[Self] = &[$(Self::$key),*];
+        }
+    };
+}
+
 #[rustfmt::skip]
-pub enum Key {
+keys! {
     Tab,
     LeftArrow, RightArrow, UpArrow, DownArrow,
     PageUp, PageDown, Home, End,

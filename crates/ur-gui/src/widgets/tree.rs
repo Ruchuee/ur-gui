@@ -97,6 +97,7 @@ pub struct TreeNode<'a> {
     lines: Option<TreeLines>,
     selection_index: Option<usize>,
     visible: Option<&'a mut bool>,
+    open_id: Option<Id>,
 }
 
 impl<'a> TreeNode<'a> {
@@ -112,6 +113,7 @@ impl<'a> TreeNode<'a> {
             lines: None,
             selection_index: None,
             visible: None,
+            open_id: None,
         }
     }
 
@@ -159,6 +161,13 @@ impl<'a> TreeNode<'a> {
     /// [`Cond::FirstUseEver`] is the same as [`Cond::Once`].
     pub fn open_when(mut self, when: Cond, open: bool) -> Self {
         self.open = Some((open, when));
+        self
+    }
+
+    /// Nodes with the same ID here are open or closed together, wherever they are. Usually it is an ID
+    /// of the application's data, so that a node stays open when it moves to another parent.
+    pub fn open_id(mut self, id: Id) -> Self {
+        self.open_id = Some(id);
         self
     }
 
@@ -330,7 +339,8 @@ impl<'a> TreeNode<'a> {
             hit.max.x = frame.min.x + text_width + slack;
         }
 
-        let mut is_open = self.is_open(ui, id);
+        let open_id = self.open_id.unwrap_or(id);
+        let mut is_open = self.is_open(ui, open_id);
         if self.selection_index.is_some() {
             ui.items.next_selection = self.selection_index;
         }
@@ -432,7 +442,7 @@ impl<'a> TreeNode<'a> {
             }
             if toggled {
                 is_open = !is_open;
-                ui.tree_open.insert(id, is_open);
+                ui.tree_open.insert(open_id, is_open);
                 ui.start_fold(id, is_open);
                 ui.items.last.status |= ItemStatus::TOGGLED_OPEN;
                 ui.repaint.now();
@@ -555,6 +565,12 @@ impl Ui {
         content: impl FnOnce(&mut Self) -> R,
     ) -> Option<R> {
         TreeNode::header(label).show(self, content)
+    }
+
+    /// Whether a node with this label in the current scope is open. One that was not shown yet and
+    /// that nobody has opened is not, even if it will be by default.
+    pub fn is_tree_node_open(&self, label: &str) -> bool {
+        self.tree_open.get(self.id(label)) == Some(&true)
     }
 
     /// Opens or closes a node with this label in the current scope.

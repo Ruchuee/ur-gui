@@ -5,6 +5,7 @@
 
 use super::{ViewportEvent, ViewportFlags, ViewportId, ViewportOutput, ViewportState};
 use crate::Ui;
+use crate::debug::log;
 use crate::draw::{DrawData, Subpixels};
 use crate::id::visible_label;
 use crate::math::{PixelGrid, Rect, Vec2};
@@ -89,6 +90,7 @@ impl Ui {
             if self.viewports.get(id).is_none() {
                 continue;
             }
+            log!(self, VIEWPORTS, "{id:?}: {event:?}");
             let viewport = &mut self.viewports[id];
             let is_main = id == ViewportId::MAIN;
             match event {
@@ -165,6 +167,7 @@ impl Ui {
                 continue;
             }
             let id = viewport.id;
+            log!(self, VIEWPORTS, "{id:?} is removed");
             self.viewports.list.remove(i);
             for window in self.windows.iter_mut() {
                 if window.viewport == Some(id) {

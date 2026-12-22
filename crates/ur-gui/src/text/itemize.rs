@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use harfrust::{Script, unicode};
-use unicode_bidi::ParagraphBidiInfo;
+use unicode_bidi::{Level, ParagraphBidiInfo};
 use unicode_properties::{EmojiStatus, UnicodeEmoji};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -370,18 +370,23 @@ impl Fonts {
         Some(first)
     }
 
-    /// Splits a paragraph. Returns whether it runs from right to left as a whole.
+    /// Splits a paragraph. Returns whether it runs from right to left as a whole, which can also be
+    /// decided for it.
     pub(super) fn itemize(
         &mut self,
         font: FontId,
         stack: usize,
         text: &str,
+        is_rtl: Option<bool>,
         items: &mut Vec<Item>,
     ) -> bool {
         items.clear();
         let is_ascii = text.is_ascii();
-        let bidi = (!is_ascii && text.chars().any(affects_direction))
-            .then(|| ParagraphBidiInfo::new(text, None));
+        let is_mixed = !is_ascii && text.chars().any(affects_direction);
+        let bidi = (is_mixed || is_rtl == Some(true)).then(|| {
+            let level = is_rtl.map(|is_rtl| if is_rtl { Level::rtl() } else { Level::ltr() });
+            ParagraphBidiInfo::new(text, level)
+        });
         let level_at = |at: usize| bidi.as_ref().map_or(0, |bidi| bidi.levels[at].number());
         let cjk = if is_ascii {
             Cjk::default()

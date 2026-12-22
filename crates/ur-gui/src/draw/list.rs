@@ -1,8 +1,10 @@
 use std::any::Any;
 use std::sync::Arc;
 
+use super::data::ListOwner;
 use super::splitter::Splitter;
 use super::{DrawBuffers, DrawFlags, DrawShared};
+use crate::math::round::round;
 use crate::math::{Rect, Vec2, vec2};
 use crate::text::GlyphQuad;
 use crate::texture::TextureId;
@@ -162,6 +164,12 @@ impl DrawList {
         self.buffers.clear();
         self.header.base_vertex = 0;
         self.push_cmd();
+    }
+
+    /// Says whose it is. The buffers change, so this has to be repeated after each
+    /// [`reset`](Self::reset).
+    pub(crate) fn set_owner(&mut self, owner: ListOwner) {
+        self.buffers.owner = owner;
     }
 
     /// Frees all memory that is only kept to be used again.
@@ -341,18 +349,44 @@ impl DrawList {
     pub(super) fn prim_quad(&mut self, points: [Vec2; 4], uvs: [Vec2; 4], color: [u8; 4]) {
         let base = self.reserve(6, 4);
         self.quad_indices(base, base + 1, base + 2, base + 3);
-        // In one piece, because this is done for every glyph.
-        let vertices: [Vertex; 4] = std::array::from_fn(|i| Vertex {
-            pos: points[i],
-            uv: uvs[i],
-            color,
-        });
-        self.buffers.vertices.extend_from_slice(&vertices);
+        for (i, vertex) in self.new_vertices(4).iter_mut().enumerate() {
+            *vertex = Vertex {
+                pos: points[i],
+                uv: uvs[i],
+                color,
+            };
+        }
     }
 
-    /// Glyphs, moved by `offset`, which is in physical pixels like themselves.
-    pub(super) fn prim_glyphs(&mut self, quads: &[GlyphQuad], offset: Vec2, color: [u8; 4]) {
-        let pixel = self.fringe;
+    /// Adds as many vertices, to be written right after. Adding them one by one checks for each
+    /// whether there is room, and an array of them would have to be copied from the stack, which the
+    /// processor can only do once everything has been written there.
+    #[inline]
+    pub(super) fn new_vertices(&mut self, count: usize) -> &mut [Vertex] {
+        let start = self.buffers.vertices.len();
+        self.buffers
+            .vertices
+            .resize(start + count, Vertex::default());
+        &mut self.buffers.vertices[start..]
+    }
+
+    /// The same for the indices of quads, which are two triangles each.
+    #[inline]
+    pub(super) fn new_quad_indices(&mut self, count: usize) -> &mut [[u16; 6]] {
+        let start = self.buffers.indices.len();
+        self.buffers.indices.resize(start + count * 6, 0);
+        self.buffers.indices[start..].as_chunks_mut().0
+    }
+
+    /// Glyphs, with four vertices for each of them. `offset` is in logical pixels, as the vertices are.
+    pub(super) fn prim_glyphs(
+        &mut self,
+        quads: &[GlyphQuad],
+        vertices: &[Vertex],
+        offset: Vec2,
+        color: [u8; 4],
+    ) {
+        let mut vertices = vertices;
         for quads in quads.chunk_by(|a, b| a.texture == b.texture) {
             if quads[0].texture != self.header.texture {
                 self.set_texture(quads[0].texture);
@@ -362,27 +396,22 @@ impl DrawList {
             } else {
                 color
             };
+            let own;
+            (own, vertices) = vertices.split_at(quads.len() * 4);
             // All at once, because most of what is drawn is text.
-            for quads in quads.chunks(MAX_VERTICES_PER_CMD / 4) {
-                let base = self.reserve(quads.len() * 6, quads.len() * 4);
-                let indices = &mut self.buffers.indices;
-                indices.extend((0..quads.len() as u32).flat_map(|i| {
-                    let base = base + i * 4;
-                    [base, base + 1, base + 2, base, base + 2, base + 3].map(|index| index as u16)
-                }));
-                self.buffers.vertices.extend(quads.iter().flat_map(|quad| {
-                    let points = [quad.rect.min, quad.rect.max].map(|p| (p + offset) * pixel);
-                    let points = Rect {
-                        min: points[0],
-                        max: points[1],
-                    };
-                    let (points, uvs) = (points.corners(), quad.uv.corners());
-                    std::array::from_fn::<_, 4, _>(|i| Vertex {
-                        pos: points[i],
-                        uv: uvs[i],
-                        color,
-                    })
-                }));
+            for vertices in own.chunks(MAX_VERTICES_PER_CMD) {
+                let count = vertices.len() / 4;
+                let base = self.reserve(count * 6, count * 4);
+                for (i, place) in self.new_quad_indices(count).iter_mut().enumerate() {
+                    let base = (base as usize + i * 4) as u16;
+                    *place = [base, base + 1, base + 2, base, base + 2, base + 3];
+                }
+                let vertices = vertices.iter().map(|vertex| Vertex {
+                    pos: vertex.pos + offset,
+                    uv: vertex.uv,
+                    color,
+                });
+                self.buffers.vertices.extend(vertices);
             }
         }
     }
@@ -412,7 +441,7 @@ impl DrawList {
         !self.transformed
             && values.iter().all(|v| {
                 let physical = v * self.density;
-                (physical - physical.round()).abs() < 1.0 / 256.0
+                (physical - round(physical)).abs() < 1.0 / 256.0
             })
     }
 

@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use crate::Ui;
+use crate::debug::log;
 use crate::math::Dir;
 use crate::nav::MoveFlags;
 
@@ -102,6 +103,14 @@ impl Clipper {
 
     /// The items to submit next. `None` when that was all. Has to be called until then.
     pub fn step(&mut self, ui: &mut Ui) -> Option<Range<usize>> {
+        let range = self.find_next(ui);
+        if let Some(range) = &range {
+            log!(ui, CLIPPER, "Items {range:?} of {}", self.count);
+        }
+        range
+    }
+
+    fn find_next(&mut self, ui: &mut Ui) -> Option<Range<usize>> {
         if self.count == 0 {
             return None;
         }

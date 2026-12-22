@@ -5,6 +5,7 @@
 
 use super::{Authority, Axis, DockFlags, HostState, tab_bar_id};
 use crate::Ui;
+use crate::debug::{log, shown_id};
 use crate::id::Id;
 use crate::math::{Rect, Vec2, vec2};
 use crate::style::Col;
@@ -230,6 +231,7 @@ impl Ui {
     }
 
     fn delete_node(&mut self, node: Id) {
+        log!(self, DOCKING, "{} is removed", shown_id(Some(node)));
         self.remove_dock_tab_bar(node);
         self.dock.nodes.remove(node);
     }
@@ -246,6 +248,7 @@ impl Ui {
         ratio: f32,
         new: Option<Id>,
     ) {
+        log!(self, DOCKING, "{} is split", shown_id(Some(node)));
         let new = new.unwrap_or_else(|| self.dock.add(None));
         let heir = self.dock.add(None);
         let children = if inheritor == 0 {

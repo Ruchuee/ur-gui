@@ -7,11 +7,10 @@
 
 use std::ops::Range;
 
-use unicode_segmentation::UnicodeSegmentation;
-
 use super::font::TextStyle;
 use super::raster::Smoothing;
 use super::{Atlas, FontId, Fonts};
+use crate::draw::Vertex;
 use crate::math::{F26Dot6, Rect, Vec2, vec2};
 use crate::texture::TextureId;
 
@@ -27,6 +26,9 @@ pub(crate) struct TextRequest<'t> {
     pub density: f32,
     /// In logical pixels.
     pub wrap_width: Option<f32>,
+    /// Whether the text starts at the right. Without it, the first letter with a direction decides,
+    /// as is right for all but a line that was taken out of a paragraph.
+    pub is_rtl: Option<bool>,
 }
 
 impl<'t> TextRequest<'t> {
@@ -113,6 +115,9 @@ pub(crate) struct Paragraph {
     /// In logical pixels. Only known if it is one line that has been measured.
     pub(super) size: Option<Vec2>,
     pub quads: Vec<GlyphQuad>,
+    /// Four for each of `quads`, in logical pixels. Copying them is all that is left to do for text
+    /// that can be seen as a whole.
+    pub vertices: Vec<Vertex>,
     /// The position within a pixel that `quads` are for, how they are smoothed, and the state of
     /// the atlas.
     quads_for: Option<(F26Dot6, Smoothing, u64)>,
@@ -129,8 +134,22 @@ impl Paragraph {
             runs: Vec::with_capacity(2),
             lines: Vec::with_capacity(2),
             quads: Vec::with_capacity(16),
+            vertices: Vec::with_capacity(64),
             strikes: Vec::with_capacity(2),
             ..Self::default()
+        }
+    }
+
+    fn fill_vertices(&mut self, pixel: f32) {
+        self.vertices.clear();
+        for quad in &self.quads {
+            let (points, uvs) = (quad.rect.corners(), quad.uv.corners());
+            self.vertices
+                .extend_from_slice(&std::array::from_fn::<_, 4, _>(|i| Vertex {
+                    pos: points[i] * pixel,
+                    uv: uvs[i],
+                    color: [0; 4],
+                }));
         }
     }
 
@@ -187,35 +206,43 @@ impl Paragraph {
         });
     }
 
-    /// Where the cursor goes that is in front of the byte `at`.
-    ///
-    /// Glyphs are looked at in the order of the text. In text that runs from right to left, the
-    /// cursor is not where it should be yet.
-    fn caret(&self, text: &str, at: usize) -> F26Dot6 {
-        let mut x = F26Dot6::ZERO;
-        let mut glyphs = self.glyphs.iter().peekable();
-        while let Some(glyph) = glyphs.next() {
-            let start = glyph.cluster as usize;
-            if start >= at {
-                break;
+    /// Finds the parts of a line that run in one direction, in the order they are seen in from left
+    /// to right.
+    pub(super) fn visual_parts(&self, line: usize, parts: &mut Vec<Part>) {
+        parts.clear();
+        let line = self.lines[line].glyphs.clone();
+        let base_level = u8::from(self.is_rtl);
+        // Blanks at the end stay there, even if they come after text in the other direction. When
+        // wrapping, they are not part of the line's width.
+        let blanks = self.glyphs[line.clone()].iter().rev();
+        let blanks = blanks.take_while(|glyph| glyph.is_blank).count();
+        let text_end = line.end - blanks;
+        let is_wrapped = self.wrap_width.flatten().is_some();
+        let end = if is_wrapped { text_end } else { line.end };
+        for (index, run) in self.runs.iter().enumerate() {
+            for (range, level) in [
+                (line.start..text_end, run.level),
+                (text_end..end, base_level),
+            ] {
+                let start = run.glyphs.start.max(range.start);
+                let end = run.glyphs.end.min(range.end);
+                if start < end {
+                    parts.push(Part {
+                        glyphs: start..end,
+                        run: index,
+                        level,
+                    });
+                }
             }
-            let mut width = glyph.advance;
-            while let Some(next) = glyphs.next_if(|next| next.cluster == glyph.cluster) {
-                width += next.advance;
-            }
-            let end = glyphs
-                .peek()
-                .map_or(text.len(), |next| next.cluster as usize);
-            if at < end {
-                // Inside of a ligature, whose parts are taken to be equally wide.
-                let count = |text: &str| text.graphemes(true).count() as i32;
-                let part = count(&text[start..at]);
-                let all = count(&text[start..end]).max(1);
-                return x + F26Dot6::from_bits(width.to_bits() * part / all);
-            }
-            x += width;
         }
-        x
+        if !self.is_plain() {
+            reorder(parts, |part| part.level);
+        }
+    }
+
+    /// Whether all of it runs from left to right, so that it is seen in the order of the text.
+    pub(super) fn is_plain(&self) -> bool {
+        !self.is_rtl && self.runs.iter().all(|run| run.level == 0)
     }
 
     /// How much of the text fits into a width, in bytes. `None` if all of it does.
@@ -312,18 +339,18 @@ fn reorder<T>(parts: &mut [T], level: impl Fn(&T) -> u8) {
 /// A part of a run that is in some line.
 #[derive(Clone, Debug)]
 pub(super) struct Part {
-    glyphs: Range<usize>,
+    pub glyphs: Range<usize>,
     run: usize,
-    level: u8,
+    pub level: u8,
 }
 
 impl Fonts {
     /// The size in logical pixels, rounded up to whole physical ones.
     #[inline]
     pub(crate) fn measure(&mut self, request: &TextRequest<'_>) -> Vec2 {
-        // The same as the last one, which is common for labels. Nothing with line breaks is.
+        // Nearly all text is a single line that has been measured before.
         if request.wrap_width.is_none()
-            && let Some(paragraph) = self.cache.last(request, self.frame)
+            && let Some(paragraph) = self.cache.whole(request, self.frame)
             && paragraph.wrap_width == Some(None)
             && let Some(size) = paragraph.size
         {
@@ -356,58 +383,22 @@ impl Fonts {
         self.paragraph(request, line).fit(max).unwrap_or(line.len())
     }
 
-    /// How far the cursor in front of the byte `at` is from the left edge, in logical pixels. The
-    /// text has to be a single line.
-    pub(crate) fn caret_x(&mut self, request: &TextRequest<'_>, at: usize) -> f32 {
-        if at == 0 {
-            return 0.0;
-        }
-        let paragraph = self.paragraph(request, request.text);
-        paragraph.caret(request.text, at).to_f32() / request.density
-    }
-
-    /// The place between two characters that is closest to `x`, in logical pixels from the left
-    /// edge. The text has to be a single line.
-    pub(crate) fn caret_at(&mut self, request: &TextRequest<'_>, x: f32) -> usize {
-        let text = request.text;
-        let x = F26Dot6::from_f32(x * request.density);
-        let paragraph = self.paragraph(request, text);
-        // The character that the position is in, and then the parts of that.
-        let mut pen = F26Dot6::ZERO;
-        let mut glyphs = paragraph.glyphs.iter().peekable();
-        while let Some(glyph) = glyphs.next() {
-            let mut width = glyph.advance;
-            while let Some(next) = glyphs.next_if(|next| next.cluster == glyph.cluster) {
-                width += next.advance;
-            }
-            let start = glyph.cluster as usize;
-            let end = glyphs
-                .peek()
-                .map_or(text.len(), |next| next.cluster as usize);
-            if pen + width <= x && end < text.len() {
-                pen += width;
-                continue;
-            }
-            let count = text[start..end].graphemes(true).count().max(1) as i32;
-            for (i, (at, _)) in text[start..end].grapheme_indices(true).enumerate() {
-                let middle = width.to_bits() * (2 * i as i32 + 1) / (2 * count);
-                if x < pen + F26Dot6::from_bits(middle) {
-                    return start + at;
-                }
-            }
-            return end;
-        }
-        text.len()
-    }
-
     /// Where the lines of a text start that is wrapped at the width of the request. The first one
     /// always starts at 0. The text must not have line breaks.
-    pub(crate) fn line_starts(&mut self, request: &TextRequest<'_>, mut add: impl FnMut(usize)) {
+    ///
+    /// Also returns the direction that a line should be laid out for by itself, if it would not find
+    /// out by its own text.
+    pub(crate) fn line_starts(
+        &mut self,
+        request: &TextRequest<'_>,
+        mut add: impl FnMut(usize),
+    ) -> Option<bool> {
         let paragraph = self.paragraph(request, request.text);
         for line in &paragraph.lines {
             let first = paragraph.glyphs.get(line.glyphs.start);
             add(first.map_or(0, |glyph| glyph.cluster as usize));
         }
+        (paragraph.lines.len() > 1 && !paragraph.is_plain()).then_some(paragraph.is_rtl)
     }
 
     /// A paragraph ready to be drawn, with the pen at a position within a pixel.
@@ -430,6 +421,7 @@ impl Fonts {
         } else {
             let mut paragraph = std::mem::take(&mut self.cache[index]);
             self.place(request.font, &mut paragraph, x, smoothing, atlas);
+            paragraph.fill_vertices(1.0 / request.density);
             paragraph.quads_for = Some(wanted);
             self.cache[index] = paragraph;
         }
@@ -445,62 +437,23 @@ impl Fonts {
         smoothing: Smoothing,
         atlas: &mut Atlas,
     ) {
-        let Paragraph {
-            glyphs,
-            runs,
-            lines,
-            quads,
-            strikes,
-            ..
-        } = paragraph;
+        let mut quads = std::mem::take(&mut paragraph.quads);
+        let mut strikes = std::mem::take(&mut paragraph.strikes);
+        let mut parts = std::mem::take(&mut self.parts);
         quads.clear();
         strikes.clear();
-        let mut parts = std::mem::take(&mut self.parts);
-        let base_level = u8::from(paragraph.is_rtl);
-        let is_wrapped = paragraph.wrap_width.flatten().is_some();
-        let is_ltr = runs.iter().all(|run| run.level == 0);
-        for line in lines {
-            parts.clear();
-            // Blanks at the end stay there, even if they come after text in the other direction.
-            // When wrapping, they are not part of the line's width.
-            let blanks = glyphs[line.glyphs.clone()].iter().rev();
-            let blanks = blanks.take_while(|glyph| glyph.is_blank).count();
-            let text_end = line.glyphs.end - blanks;
-            let end = if is_wrapped {
-                text_end
-            } else {
-                line.glyphs.end
-            };
-            for (index, run) in runs.iter().enumerate() {
-                for (range, level) in [
-                    (line.glyphs.start..text_end, run.level),
-                    (text_end..end, base_level),
-                ] {
-                    let start = run.glyphs.start.max(range.start);
-                    let end = run.glyphs.end.min(range.end);
-                    if start < end {
-                        parts.push(Part {
-                            glyphs: start..end,
-                            run: index,
-                            level,
-                        });
-                    }
-                }
-            }
-            if !is_ltr {
-                reorder(&mut parts, |part| part.level);
-            }
-
+        for index in 0..paragraph.lines.len() {
+            paragraph.visual_parts(index, &mut parts);
             let first = quads.len();
             let mut pen = x;
             let mut bounds: Option<Rect> = None;
             for part in &parts {
-                let run = &runs[part.run];
+                let run = &paragraph.runs[part.run];
                 let strike = self.strike(font, run.face, run.size, smoothing);
                 if !strikes.contains(&strike) {
                     strikes.push(strike);
                 }
-                let part_glyphs = &glyphs[part.glyphs.clone()];
+                let part_glyphs = &paragraph.glyphs[part.glyphs.clone()];
                 for i in 0..part_glyphs.len() {
                     let glyph = if part.level % 2 == 0 {
                         &part_glyphs[i]
@@ -536,9 +489,12 @@ impl Fonts {
                     });
                 }
             }
+            let line = &mut paragraph.lines[index];
             line.quads = first..quads.len();
             line.bounds = bounds.unwrap_or_default();
         }
+        paragraph.quads = quads;
+        paragraph.strikes = strikes;
         self.parts = parts;
     }
 }

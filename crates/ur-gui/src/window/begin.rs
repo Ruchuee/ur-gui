@@ -35,7 +35,7 @@ impl Ui {
         let mut opener = self.windows.current_or_none();
         let mut parent = opener.filter(|_| is_child || role == Role::Submenu);
 
-        let found = self.windows.find(id);
+        let found = self.windows.find_next(id);
         let idx = found.unwrap_or_else(|| self.create_window(name, id, flags, parent));
         let is_new = found.is_none();
 
@@ -74,9 +74,7 @@ impl Ui {
             window.hole = None;
             window.dock.is_host = request.is_dock_host;
             window.dock.class = request.class;
-            let order = self.windows.begun;
-            self.windows[idx].begin_order = order;
-            self.windows.begun += 1;
+            self.windows[idx].begin_order = self.windows.note_begun(idx);
             let is_docked = !is_child && role == Role::Window && !request.is_dock_host;
             if is_docked
                 && let Some(host) =
@@ -310,7 +308,7 @@ impl Ui {
             window.set_cond_allowed(Cond::Appearing, false);
         }
         if request.focus {
-            self.focus_window(Some(idx));
+            self.focus_window_at(Some(idx));
         }
         size_given
     }
@@ -329,7 +327,7 @@ impl Ui {
     }
 
     /// Ported from `SetWindowSize`.
-    fn set_window_size(&mut self, idx: WindowIdx, size: Vec2) {
+    pub(super) fn set_window_size(&mut self, idx: WindowIdx, size: Vec2) {
         let size = self.grid_of(idx).round(size);
         let window = &mut self.windows[idx];
         if !window.is_child
@@ -380,6 +378,9 @@ impl Ui {
         window.clip_rect = Rect::EVERYTHING;
         window.ids.truncate(1);
         window.draw_list.reset(&self.shared, grid.density());
+        window
+            .draw_list
+            .set_owner(crate::draw::ListOwner::Window(window.id));
         if window.dock.is_host {
             window.channels.split(&mut window.draw_list, 2);
             window

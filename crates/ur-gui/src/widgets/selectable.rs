@@ -283,6 +283,6 @@ impl Ui {
         let rect = self.nav_relative(current, rect);
         let scope = self.focus_scope();
         self.set_nav_id(Some(id), layer, Some(scope), rect);
-        self.nav.cursor_visible = false;
+        self.hide_nav_cursor();
     }
 }

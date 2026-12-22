@@ -8,7 +8,7 @@ use std::fmt::Write;
 
 use super::layout::match_columns;
 use super::{ColumnState, SortDirection, TableFlags, TableState, Tables};
-use crate::context::SettingsWriter;
+use crate::context::{SettingsWriter, write_last_used};
 use crate::id::{Id, Storage};
 
 /// What is saved of a table. `None` is what the application says.
@@ -19,6 +19,8 @@ pub(crate) struct TableSettings {
     /// The font size that the widths are for.
     font_size: f32,
     columns: Vec<ColumnSettings>,
+    /// The day when it was shown the last time, if that is known and not today.
+    pub last_used: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -52,6 +54,8 @@ impl TableSettings {
         for line in lines {
             if let Some(size) = line.strip_prefix("FontSize=") {
                 settings.font_size = size.parse().unwrap_or(0.0);
+            } else if let Some(day) = line.strip_prefix("LastUsed=") {
+                settings.last_used = day.parse().ok();
             } else if let Some(line) = line.strip_prefix("Column") {
                 settings.columns.push(ColumnSettings::read(line));
             }
@@ -59,7 +63,8 @@ impl TableSettings {
         settings
     }
 
-    pub fn write(&self, id: Id, out: &mut SettingsWriter<'_>) {
+    /// If `is_dated`, along with the day when it was used.
+    pub fn write(&self, id: Id, is_dated: bool, out: &mut SettingsWriter<'_>) {
         if self.is_empty() {
             return;
         }
@@ -70,6 +75,9 @@ impl TableSettings {
         }
         for column in &self.columns {
             let _ = column.write(out);
+        }
+        if is_dated {
+            write_last_used(out, self.last_used);
         }
     }
 }
@@ -163,6 +171,7 @@ impl TableState {
             name: self.name.clone(),
             font_size: self.reference_size,
             columns: self.columns.iter().map(save).collect(),
+            last_used: None,
         }
     }
 
@@ -238,10 +247,11 @@ mod tests {
             name: "Window/Files".into(),
             font_size: 14.0,
             columns: vec![column, ColumnSettings::default()],
+            last_used: Some(20_000),
         };
         let mut text = String::new();
         let id = Id::new("table");
-        settings.write(id, &mut SettingsWriter::new("Table", &mut text));
+        settings.write(id, true, &mut SettingsWriter::new("Table", &mut text));
         let mut lines = text.lines();
         let header = format!("[Table][{:08X} Window/Files]", id.raw());
         assert_eq!(lines.next(), Some(header.as_str()));
@@ -267,6 +277,7 @@ mod tests {
         };
         settings.write(
             Id::new("table"),
+            true,
             &mut SettingsWriter::new("Table", &mut text),
         );
         assert_eq!(text, "");

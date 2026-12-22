@@ -4,6 +4,7 @@
 
 use super::{Axis, DockFlags, tab_bar_id};
 use crate::Ui;
+use crate::debug::{log, shown_id};
 use crate::id::Id;
 use crate::input::MouseButton;
 use crate::math::Dir;
@@ -140,6 +141,13 @@ impl Ui {
         payload: Option<WindowIdx>,
         split: Option<Split>,
     ) {
+        log!(
+            self,
+            DOCKING,
+            "{:?} is docked in {}",
+            payload.map(|idx| self.windows[idx].name.as_str()),
+            shown_id(Some(node))
+        );
         let mut node = node;
         // It is about to become a part of another one, or to be removed.
         let from = payload.and_then(|window| self.windows[window].dock.hosts.take());
@@ -234,6 +242,9 @@ impl Ui {
 
     pub(super) fn undock_window_saving(&mut self, window: WindowIdx, saved: Option<Id>) {
         let was_docked = self.windows[window].dock.node.is_some();
+        if was_docked {
+            log!(self, DOCKING, "{:?} is undocked", self.windows[window].name);
+        }
         match self.windows[window].dock.node {
             Some(node) => self.remove_window_from_node(node, window, saved),
             None => self.windows[window].dock.id = saved,
@@ -260,6 +271,7 @@ impl Ui {
         if self.dock[node].is_split() || self.dock[node].windows.is_empty() {
             return;
         }
+        log!(self, DOCKING, "All of {} is undocked", shown_id(Some(node)));
         let host = self.dock[node].host;
         let state = &self.dock[node];
         if state.is_root() || state.is_center {

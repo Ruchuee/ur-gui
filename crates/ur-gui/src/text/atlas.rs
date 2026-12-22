@@ -141,6 +141,17 @@ impl Atlas {
         &self.pages[index].texture
     }
 
+    /// Whether a texture holds colors, and not only how much of each texel is covered.
+    pub(crate) fn is_color(&self, id: TextureId) -> bool {
+        let page = self.pages.iter().find(|page| page.texture.id() == id);
+        page.is_some_and(|page| page.texture.kind() == TextureKind::Color)
+    }
+
+    /// How many texels of a page are in use, or were and cannot be used again yet.
+    pub(super) fn page_area(&self, index: usize) -> u64 {
+        self.pages[index].skyline.used_area()
+    }
+
     pub(crate) fn page_mut(&mut self, index: usize) -> &mut TextureData {
         &mut self.pages[index].texture
     }

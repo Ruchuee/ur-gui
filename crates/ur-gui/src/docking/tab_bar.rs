@@ -8,9 +8,9 @@ use crate::draw::Corners;
 use crate::id::Id;
 use crate::input::MouseButton;
 use crate::item::{HoveredFlags, ItemFlags};
-use crate::math::{Dir, Rect, Vec2, vec2};
+use crate::math::{Color, Dir, Rect, Vec2, vec2};
 use crate::nav::NavLayer;
-use crate::style::Col;
+use crate::style::{Col, Style};
 use crate::widgets::{ButtonFlags, TabBarFlags, TabBarPlace, TabFlags};
 use crate::window::{WindowFlags, WindowIdx};
 
@@ -23,6 +23,14 @@ pub(super) struct TabBarLayout {
     pub tabs: Rect,
     menu_button: Vec2,
     close_button: Vec2,
+}
+
+impl Style {
+    fn set_tab_colors(&mut self, colors: &[Color; TAB_COLORS.len()]) {
+        for (col, color) in TAB_COLORS.into_iter().zip(colors) {
+            self.colors[col] = *color;
+        }
+    }
 }
 
 impl Ui {
@@ -204,7 +212,7 @@ impl Ui {
         if self.windows.focused_root() == Some(window) {
             return;
         }
-        self.focus_window(Some(window));
+        self.focus_window_at(Some(window));
         if self.items.focused.is_none() {
             self.nav_init_window(window, false);
         }
@@ -320,6 +328,8 @@ impl Ui {
         self.tab_bar_stack.push(bar_id);
 
         let colors = TAB_COLORS.map(|col| self.style.colors[col]);
+        // Nearly always, all windows have the same.
+        let mut current = colors;
         self.dock[node].visible_window = None;
         for i in 0..self.dock[node].windows.len() {
             let window = self.dock[node].windows[i];
@@ -332,8 +342,9 @@ impl Ui {
                 flags |= TabFlags::UNSAVED_DOCUMENT;
             }
             let (tab, has_close_button) = (state.tab_id, state.has_close_button);
-            for (col, color) in TAB_COLORS.into_iter().zip(state.dock.colors) {
-                self.style.colors[col] = color;
+            if state.dock.colors != current {
+                current = state.dock.colors;
+                self.style.set_tab_colors(&current);
             }
             let name = std::mem::take(&mut state.name);
             let mut is_open = true;
@@ -357,8 +368,8 @@ impl Ui {
                 self.windows[host].nav.last_ids[NavLayer::Menu as usize] = Some(tab);
             }
         }
-        for (col, color) in TAB_COLORS.into_iter().zip(colors) {
-            self.style.colors[col] = color;
+        if current != colors {
+            self.style.set_tab_colors(&colors);
         }
         self.tab_bar_stack.pop();
         self.end_tab_bar(bar_id, backup);

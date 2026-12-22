@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::RangeInclusive;
 
 use crate::Ui;
+use crate::debug::{Entry, log, shown_id, shown_rect};
 use crate::id::{Id, Storage};
 use crate::input::{Key, Modifiers, MouseButton, Route};
 use crate::item::{HoveredFlags, ItemStatus};
@@ -339,6 +340,36 @@ pub(crate) struct MultiSelectState {
 }
 
 impl MultiSelectState {
+    /// For the debug window.
+    ///
+    /// Ported from `DebugNodeMultiSelectState` and `DebugNodeTypingSelectState`.
+    pub fn describe(&self) -> Entry {
+        let mut entry = Entry::new("Selecting several items");
+        for (id, list) in self.lists.iter() {
+            entry.line(format!(
+                "List {}: focus on {:?}, range from {:?}, which was selected: {:?}",
+                shown_id(Some(id)),
+                list.focused,
+                list.range_start,
+                list.range_selected
+            ));
+        }
+        if let Some(drag) = &self.drag {
+            entry.line(format!(
+                "Box in {}: {}, {}",
+                shown_id(Some(drag.id)),
+                shown_rect(drag.current),
+                if drag.is_active {
+                    "being drawn"
+                } else {
+                    "not started"
+                }
+            ));
+        }
+        entry.line(format!("Typed to find an item: {:?}", self.typed.text));
+        entry
+    }
+
     pub fn begin_frame(&mut self, frame: u64) {
         self.lists.retain(|_, list| list.last_frame + 1 >= frame);
         self.current = None;
@@ -471,7 +502,9 @@ impl Ui {
         let Some(current) = &mut self.multi_select.current else {
             return;
         };
+        let list = current.id;
         for request in current.requests.drain(..) {
+            log!(self, SELECTION, "{}: {request:?}", shown_id(Some(list)));
             self.repaint.now();
             match request {
                 Request::All(selected) => selection.set_all(count, selected),

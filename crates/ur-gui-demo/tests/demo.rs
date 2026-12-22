@@ -128,8 +128,10 @@ fn use_at_random_in(
     let settings = ui.ctx.save_settings();
     let mut other = harness();
     other.ctx.load_settings(&settings);
-    // How far a window can go depends on the height of its title bar.
+    // How far a window can go depends on the height of its title bar, and on whether it is moved by
+    // that.
     *other.ctx.style_mut() = ui.ctx.style().clone();
+    other.ctx.config_mut().clone_from(ui.ctx.config());
     let mut demo = Demo::new();
     other.settle(|ui| demo.show(ui));
     assert_eq!(other.ctx.save_settings(), settings);
@@ -196,6 +198,37 @@ fn survives_random_use_of_popups() {
 fn survives_random_use_of_the_rest() {
     use_at_random(Some("Configuration"), 4);
     use_at_random(Some("Layout and scrolling"), 5);
+}
+
+#[test]
+fn survives_random_use_of_widgets() {
+    use_at_random(Some("Basic widgets"), 9);
+    use_at_random(Some("Drawing and animation"), 10);
+}
+
+#[test]
+fn survives_random_use_of_inputs() {
+    use_at_random(Some("Mouse, keyboard and focus"), 11);
+}
+
+#[test]
+fn survives_random_use_of_the_debug_window() {
+    use_at_random_with(12, 1500, Demo::open_debug_window);
+}
+
+#[test]
+fn survives_random_use_of_the_debug_window_outside() {
+    use_outside_at_random(13, Demo::open_debug_window);
+}
+
+#[test]
+fn survives_random_use_of_the_style_editor() {
+    use_at_random_with(14, 1500, Demo::open_style_editor);
+}
+
+#[test]
+fn survives_random_use_of_examples() {
+    use_at_random_with(15, 3000, Demo::open_examples);
 }
 
 /// Only what is in the settings of the application is needed to have everything back.

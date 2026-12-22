@@ -12,10 +12,13 @@ workspace = true
 [features]
 # Lets renderer backends cast vertices to bytes.
 bytemuck = ["dep:bytemuck"]
+# Converts vectors from and to those of math libraries.
+mint = ["dep:mint"]
 
 [dependencies]
 bitflags = "2.13"
 bytemuck = { version = "1.25", features = ["derive"], optional = true }
+mint = { version = "0.5", optional = true }
 # The text stack. skrifa, harfrust and fontique share `read-fonts`; bump them together.
 fontique = { version = "0.14", features = ["fontconfig-dlopen"] }
 harfrust = "0.16"

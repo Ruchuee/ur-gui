@@ -75,6 +75,12 @@ impl Router {
         });
     }
 
+    /// All shortcuts that somebody asked for, and who has them.
+    pub fn routes(&self) -> impl Iterator<Item = (KeyChord, Option<Id>)> {
+        let entries = self.entries.iter();
+        entries.map(|(chord, entry)| (*chord, entry.current))
+    }
+
     /// Asks for a shortcut on behalf of `owner`. Returns whether it has it in this frame, which
     /// is decided by what everyone asked for in the last one.
     pub fn request(

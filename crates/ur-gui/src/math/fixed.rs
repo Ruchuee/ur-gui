@@ -1,5 +1,7 @@
 use std::ops::{Add, AddAssign, Neg, Sub, SubAssign};
 
+use super::round::round;
+
 /// A 26.6 fixed-point number: a count of 1/64 px.
 ///
 /// Font sizes, glyph advances and pen positions use it, so that equal sizes compare equal
@@ -31,7 +33,7 @@ impl F26Dot6 {
     /// Rounds to the nearest 1/64 px.
     #[inline]
     pub fn from_f32(v: f32) -> Self {
-        Self((v * 64.0).round() as i32)
+        Self(round(v * 64.0) as i32)
     }
 
     #[inline]

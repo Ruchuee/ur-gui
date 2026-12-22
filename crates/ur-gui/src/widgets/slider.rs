@@ -457,7 +457,7 @@ impl Ui {
                     self.set_active_id(id);
                     self.items.active_button = (!by_keyboard).then_some(MouseButton::Left);
                     self.set_focus_id(id, current);
-                    self.focus_window(Some(current));
+                    self.focus_window_at(Some(current));
                     self.items.claim_dirs(&[Dir::Left, Dir::Right]);
                 }
             }

@@ -379,6 +379,68 @@ fn text_being_edited() {
     );
 }
 
+fn both_directions(ui: &mut Ui) {
+    ui.window("Hebrew and Arabic")
+        .pos([10.0, 10.0])
+        .size([280.0, 250.0])
+        .show(|ui| {
+            ui.with_item_width(-1.0, |ui| {
+                let mut text = "abc שלום עולם def".to_owned();
+                ui.input_text("##mixed", &mut text);
+                let mut text = "שלום עולם abc (45)!".to_owned();
+                ui.input_text("##hebrew", &mut text);
+                let mut text = "السلام عليكم ".repeat(6);
+                ui.input_text("##long", &mut text);
+                let mut text = String::new();
+                ur_gui::InputText::new("##hint", &mut text)
+                    .hint("שלום")
+                    .show(ui);
+                let mut text = "שלום עולם means hello world, and this goes on for longer than a \
+                                line עולם שלום.\nabc\nשלום"
+                    .to_owned();
+                ur_gui::InputText::new("##lines", &mut text)
+                    .multiline([-1.0, 110.0])
+                    .flags(ur_gui::InputTextFlags::WORD_WRAP)
+                    .show(ui);
+            });
+        });
+}
+
+#[test]
+fn text_in_both_directions() {
+    let select = |at: [f32; 2], count: usize| {
+        move |ui: &mut Harness, build: &mut dyn FnMut(&mut Ui)| {
+            ui.click(at, &mut *build);
+            ui.key(Modifiers::CTRL + Key::Home);
+            ui.settle(&mut *build);
+            if at[1] < 60.0 {
+                ui.key(Key::Home);
+                ui.settle(&mut *build);
+                for _ in 0..2 {
+                    ui.key(Key::RightArrow);
+                    ui.settle(&mut *build);
+                }
+            }
+            for _ in 0..count {
+                ui.key(Modifiers::SHIFT + Key::RightArrow);
+                ui.settle(&mut *build);
+            }
+            if at[1] > 60.0 {
+                for _ in 0..5 {
+                    ui.key(Modifiers::SHIFT + Key::DownArrow);
+                    ui.settle(&mut *build);
+                }
+            }
+        }
+    };
+    let style = Style::imgui_dark();
+    let size = [300.0, 270.0];
+    let act = select([40.0, 45.0], 5);
+    golden("both_directions", size, &style, act, both_directions);
+    let act = select([40.0, 160.0], 0);
+    golden("both_directions_lines", size, &style, act, both_directions);
+}
+
 #[test]
 fn lists_dark() {
     golden(

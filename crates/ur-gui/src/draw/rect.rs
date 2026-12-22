@@ -6,9 +6,11 @@
 
 use super::arc::{ARC_SAMPLES, quarter_steps};
 use super::baked::{MAX_CORNER_RADIUS, MAX_CORNER_THICKNESS, corner_size};
+use super::list::Vertex;
 use super::painter::Painter;
 use super::stroke::MIN_COVERAGE;
 use super::{Corners, DrawFlags, StrokeOptions, StrokePosition};
+use crate::math::round::round;
 use crate::math::{Color, Rect, Vec2, vec2};
 
 /// The corners clockwise from the upper left, as in [`Rect::corners`], each with the
@@ -83,7 +85,7 @@ impl Painter<'_> {
             // The prerendered corners are smooth.
             let baked = DrawFlags::ANTI_ALIASED_FILL | DrawFlags::BAKED_CORNERS;
             if self.list.is_aligned([rounding]) && self.list.flags.contains(baked) {
-                let radius = (rounding * self.list.density).round() as usize;
+                let radius = round(rounding * self.list.density) as usize;
                 let size = corner_size(radius, 0) as f32 * fringe;
                 if (1..=MAX_CORNER_RADIUS).contains(&radius) && size * 2.0 < min_side {
                     self.add_rect_filled_baked(rect, color, size, radius, corners);
@@ -126,17 +128,23 @@ impl Painter<'_> {
             (max.y - bl, max.y - br, uv.max.y, bl, br),
             (max.y, max.y, uv.min.y, bl, br),
         ];
-        for (y_left, y_right, v, left, right) in rows {
-            list.vertex(vec2(min.x, y_left), vec2(uv.min.x, v), color);
-            list.vertex(vec2(min.x + left, y_left), vec2(uv.max.x, v), color);
-            list.vertex(vec2(max.x - right, y_right), vec2(uv.max.x, v), color);
-            list.vertex(vec2(max.x, y_right), vec2(uv.min.x, v), color);
+        let places = list.new_vertices(16).as_chunks_mut::<4>().0;
+        for (place, (y_left, y_right, v, left, right)) in places.iter_mut().zip(rows) {
+            let vertex = |x: f32, y: f32, u: f32| Vertex {
+                pos: vec2(x, y),
+                uv: vec2(u, v),
+                color,
+            };
+            *place = [
+                vertex(min.x, y_left, uv.min.x),
+                vertex(min.x + left, y_left, uv.max.x),
+                vertex(max.x - right, y_right, uv.max.x),
+                vertex(max.x, y_right, uv.min.x),
+            ];
         }
-        for row in 0..3 {
-            for column in 0..3 {
-                let i = base + row * 4 + column;
-                list.quad_indices(i + 4, i, i + 1, i + 5);
-            }
+        for (i, place) in list.new_quad_indices(9).iter_mut().enumerate() {
+            let i = (base as usize + i / 3 * 4 + i % 3) as u16;
+            *place = [i + 4, i, i + 1, i + 4, i + 1, i + 5];
         }
     }
 
@@ -170,8 +178,8 @@ impl Painter<'_> {
 
         let list = &mut *self.list;
         if list.is_rect_aligned(rect) && list.is_aligned([rounding, thickness]) {
-            let radius = (rounding * list.density).round() as usize;
-            let pixels = (thickness * list.density).round() as usize;
+            let radius = round(rounding * list.density) as usize;
+            let pixels = round(thickness * list.density) as usize;
             if pixels == 0 {
                 return;
             }
@@ -179,13 +187,16 @@ impl Painter<'_> {
                 // Outer and inner corners alternate.
                 let (uv, color) = (self.shared.uvs.white, color.to_rgba8());
                 let base = list.reserve(24, 8);
-                for (outer, (_, inward)) in rect.corners().into_iter().zip(CORNERS) {
-                    list.vertex(outer, uv, color);
-                    list.vertex(outer + inward * thickness, uv, color);
+                let outer = rect.corners();
+                let places = list.new_vertices(8).as_chunks_mut::<2>().0;
+                for (i, place) in places.iter_mut().enumerate() {
+                    let inner = outer[i] + CORNERS[i].1 * thickness;
+                    *place = [outer[i], inner].map(|pos| Vertex { pos, uv, color });
                 }
-                for side in 0..4 {
-                    let (i, next) = (base + side * 2, base + (side + 1) % 4 * 2);
-                    list.quad_indices(i, next, next + 1, i + 1);
+                for (side, place) in list.new_quad_indices(4).iter_mut().enumerate() {
+                    let i = (base as usize + side * 2) as u16;
+                    let next = (base as usize + (side + 1) % 4 * 2) as u16;
+                    *place = [i, next, next + 1, i, next + 1, i + 1];
                 }
                 return;
             }

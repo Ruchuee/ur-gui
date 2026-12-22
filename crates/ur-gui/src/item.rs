@@ -4,9 +4,10 @@
 //! the active ID.
 
 use crate::Ui;
+use crate::debug::{log, shown_id};
 use crate::draw::Painter;
 use crate::id::Id;
-use crate::input::{KeyChord, MouseButton, Route};
+use crate::input::{Key, KeyChord, MouseButton, Route};
 use crate::math::{Color, Dir, Rect, Vec2};
 use crate::nav::ActivateFlags;
 use crate::window::WindowIdx;
@@ -176,6 +177,8 @@ pub(crate) struct Items {
     /// The item that is being used: a button that is held, a window that is moved.
     pub active: Option<Id>,
     pub active_previous: Option<Id>,
+    /// The last one that was active, even if that is long ago.
+    pub active_last: Option<Id>,
     pub active_window: Option<WindowIdx>,
     /// Is `active` if that item was submitted in this frame.
     pub active_alive: Option<Id>,
@@ -320,6 +323,7 @@ impl Items {
             self.active_button = None;
         }
         self.active = id;
+        self.active_last = id.or(self.active_last);
         self.active_window = window;
         self.active_allows_overlap = false;
         self.active_survives_focus_loss = false;
@@ -481,6 +485,70 @@ impl Ui {
         }
     }
 
+    /// How often the last item was clicked, when it is clear that it was not more often: 1 when no
+    /// second click has followed within
+    /// [`Config::single_click_delay`](crate::Config::single_click_delay), 2 as soon as it was
+    /// clicked twice, and so on. 0 otherwise.
+    ///
+    /// This is for an item that does something for a click, and something else for a double click,
+    /// but not both. For example, a click on the name of a file that is selected changes the name,
+    /// and a double click opens it.
+    ///
+    /// Ported from `GetItemClickedCountWithSingleClickDelay`.
+    pub fn delayed_click_count(&mut self, button: MouseButton) -> u32 {
+        let count = self.input.mouse_click_count(button);
+        if count >= 2 && self.item().clicked(button) {
+            return count;
+        }
+        let id = self.items.last.id;
+        if id.is_none() || self.items.active_last != id || self.input.last_click_count(button) != 1
+        {
+            return 0;
+        }
+        let Some(released) = self.input.released_time(button) else {
+            return 0;
+        };
+        let delay = self.config.single_click_delay;
+        let delay = delay.max(self.config.double_click_time + 0.01);
+        let rest = released + f64::from(delay) - self.time;
+        if rest > 0.0 {
+            self.repaint.after(rest as f32);
+            return 0;
+        }
+        // Only in the first frame after that.
+        u32::from(rest + f64::from(self.delta_time) > 0.0)
+    }
+
+    pub fn is_any_item_hovered(&self) -> bool {
+        self.items.hovered.is_some() || self.items.hovered_previous.is_some()
+    }
+
+    /// Whether any item is being used, for example a slider that is held with the mouse.
+    pub fn is_any_item_active(&self) -> bool {
+        self.items.active.is_some()
+    }
+
+    /// Whether any item would react to the keyboard.
+    pub fn is_any_item_focused(&self) -> bool {
+        self.items.focused.is_some() && self.nav.cursor_visible
+    }
+
+    /// Keeps a key from being used for anything else while the last item is hovered or in use. For
+    /// example, a map that Space does something with, and not with what has the focus. Returns
+    /// whether that is the case.
+    ///
+    /// Ported from `SetItemKeyOwner`.
+    pub fn claim_key(&mut self, key: Key) -> bool {
+        let Some(id) = self.items.last.id else {
+            return false;
+        };
+        if self.items.hovered != Some(id) && self.items.active != Some(id) {
+            return false;
+        }
+        self.input.set_key_owner(key, id);
+        true
+    }
+
     /// Whether the mouse is over the last item, with options for what may be in the way and for
     /// how long to wait.
     ///
@@ -630,6 +698,11 @@ impl Ui {
         id: Option<Id>,
         options: ItemOptions,
     ) -> bool {
+        if self.debug.is_watching
+            && let Some(id) = id
+        {
+            self.watch_item(id, rect);
+        }
         let current = self.current_window();
         let window = &mut self.windows[current];
         window.write_accessed = true;
@@ -809,7 +882,7 @@ impl Ui {
                 ActivateFlags::PREFER_INPUT | ActivateFlags::FROM_SHORTCUT,
             ));
             self.nav_highlight_activated(id);
-            self.nav.cursor_visible = false;
+            self.hide_nav_cursor();
             self.repaint.now();
         }
     }
@@ -826,9 +899,24 @@ impl Ui {
             .set_active(Some(id), Some(window), self.frame_count);
         self.items.active_by_keyboard = self.nav.activate == Some(id)
             || self.nav.just_moved.is_some_and(|moved| moved.id == id);
+        log!(
+            self,
+            ACTIVE,
+            "{} in {:?} is in use, by the {}",
+            shown_id(Some(id)),
+            self.windows[window].name,
+            if self.items.active_by_keyboard {
+                "keyboard"
+            } else {
+                "mouse"
+            }
+        );
     }
 
     pub fn clear_active_id(&mut self) {
+        if let Some(active) = self.items.active {
+            log!(self, ACTIVE, "{} is let go", shown_id(Some(active)));
+        }
         self.leave_active(None);
         self.items.set_active(None, None, self.frame_count);
     }

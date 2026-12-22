@@ -4,6 +4,7 @@
 //! was opened by another is above it, and closing one closes everything above.
 
 use crate::Ui;
+use crate::debug::{Entry, log, shown_id};
 use crate::id::Id;
 use crate::input::{MouseButton, Owner};
 use crate::item::{HoveredFlags, ItemFlags};
@@ -26,6 +27,8 @@ pub(crate) struct OpenPopup {
     open_frame: u64,
     /// Where it should be.
     pub pos: Vec2,
+    /// Where the mouse was when it was opened.
+    mouse_pos: Option<Vec2>,
     /// The part of the parent that it was opened from.
     pub parent_layer: NavLayer,
 }
@@ -204,6 +207,22 @@ pub(crate) fn find_popup_pos(
 }
 
 impl Ui {
+    /// For the debug window.
+    pub(crate) fn describe_popups(&self) -> Entry {
+        let name = |idx: Option<WindowIdx>| idx.map(|idx| self.windows[idx].name.as_str());
+        let open = self.popups.open.iter().map(|popup| {
+            Entry::new(format!(
+                "{} in {:?}, gives the focus back to {:?}",
+                shown_id(Some(popup.id)),
+                name(popup.window),
+                name(popup.restore_focus)
+            ))
+        });
+        let mut entry = Entry::default();
+        entry.group("Open popups", open);
+        entry.into_children().remove(0)
+    }
+
     /// The part of the screen that a popup may use.
     ///
     /// Ported from `GetPopupAllowedExtentRect`.
@@ -302,6 +321,7 @@ impl Ui {
             restore_focus: self.windows.focused,
             open_frame: self.frame_count,
             pos,
+            mouse_pos: self.input.mouse_pos(),
             parent_layer: NavLayer::Main,
         };
         if let Some(existing) = self.popups.open.get_mut(depth) {
@@ -314,9 +334,22 @@ impl Ui {
             }
             self.close_popup_to_level(depth, true);
         }
+        log!(
+            self,
+            POPUPS,
+            "{} is opened, on level {depth}",
+            shown_id(Some(id))
+        );
         self.popups.open.push(popup);
         self.repaint.now();
         true
+    }
+
+    /// Where the mouse was when the current popup was opened, for example to add something there that
+    /// was chosen in a context menu.
+    pub fn popup_mouse_pos(&self) -> Option<Vec2> {
+        let current = self.popups.depth.checked_sub(1)?;
+        self.popups.open.get(current)?.mouse_pos
     }
 
     /// Whether a popup is open that would be shown here.
@@ -357,6 +390,12 @@ impl Ui {
         let Some(&lowest) = self.popups.open.get(remaining) else {
             return;
         };
+        log!(
+            self,
+            POPUPS,
+            "{} and all above it are closed, from level {remaining}",
+            shown_id(Some(lowest.id))
+        );
         self.popups.open.truncate(remaining);
         self.repaint.now();
         let Some(window) = lowest.window.filter(|_| restore_focus) else {
@@ -375,7 +414,7 @@ impl Ui {
             Some(target) if self.nav.layer == NavLayer::Main => {
                 self.focus_window_or_last_child(target);
             }
-            target => self.focus_window(target),
+            target => self.focus_window_at(target),
         }
     }
 

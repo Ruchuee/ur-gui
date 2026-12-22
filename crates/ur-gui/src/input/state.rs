@@ -39,11 +39,11 @@ impl Ownership {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct KeyState {
-    down: bool,
-    pressed: bool,
-    repeated: bool,
-    released: bool,
+pub(super) struct KeyState {
+    pub down: bool,
+    pub pressed: bool,
+    pub repeated: bool,
+    pub released: bool,
     owner: Ownership,
 }
 
@@ -57,6 +57,7 @@ struct ButtonState {
     /// Where it was pressed last.
     clicked_pos: Option<Vec2>,
     clicked_time: f64,
+    released_time: f64,
     /// How often it has been pressed in quick succession.
     click_count: u32,
     /// The square of how far the mouse has been away from `clicked_pos` since.
@@ -98,6 +99,7 @@ pub struct Input {
     double_click_time: f32,
     double_click_distance: f32,
     drag_threshold: f32,
+    ignore_focus_loss: bool,
 }
 
 impl Input {
@@ -122,6 +124,7 @@ impl Input {
             double_click_time: 0.0,
             double_click_distance: 0.0,
             drag_threshold: 0.0,
+            ignore_focus_loss: false,
         }
     }
 
@@ -145,6 +148,7 @@ impl Input {
         self.double_click_time = config.double_click_time;
         self.double_click_distance = config.double_click_distance;
         self.drag_threshold = config.drag_threshold;
+        self.ignore_focus_loss = config.ignore_focus_loss;
 
         for key in &mut self.keys {
             (key.pressed, key.repeated, key.released) = (false, false, false);
@@ -193,6 +197,14 @@ impl Input {
                     moved = true;
                 }
                 Event::MouseViewport(viewport) => self.mouse_viewport = *viewport,
+                Event::TouchStart => {
+                    let bit = 1 << MouseButton::Left as u32;
+                    if moved || buttons_changed & bit != 0 || wheeled {
+                        break;
+                    }
+                    self.buttons[MouseButton::Left as usize].down = true;
+                    buttons_changed |= bit;
+                }
                 &Event::MouseButton { button, pressed } => {
                     let bit = 1 << button as u32;
                     if buttons_changed & bit != 0 || wheeled {
@@ -250,6 +262,7 @@ impl Input {
                     self.composition.clone_from(text);
                     self.composition_cursor = *cursor;
                 }
+                Event::Focus(false) if self.ignore_focus_loss => {}
                 Event::Focus(focus) => {
                     self.has_focus = *focus;
                     focus_lost = !focus;
@@ -319,6 +332,8 @@ impl Input {
                 button.clicked_time = time;
                 button.clicked_pos = self.mouse_pos;
                 button.drag_distance_sq = 0.0;
+            } else if button.duration.is_none() && button.previous_duration.is_some() {
+                button.released_time = time;
             } else if button.down {
                 button.drag_distance_sq = button.drag_distance_sq.max(distance_sq);
             }
@@ -382,6 +397,12 @@ impl Input {
     /// Whether the button is held and the mouse has been moved with it, not just trembled.
     pub fn is_mouse_dragging(&self, button: MouseButton) -> bool {
         self.is_mouse_down(button) && self.was_dragged(button)
+    }
+
+    /// When the button was released, if it is not held again.
+    pub(crate) fn released_time(&self, button: MouseButton) -> Option<f64> {
+        let button = &self.buttons[button as usize];
+        (!button.down && button.click_count > 0).then_some(button.released_time)
     }
 
     /// The way from where the button was pressed to where the mouse is, while it is being
@@ -531,6 +552,18 @@ impl Input {
 
     pub(crate) fn key_has_owner(&self, key: Key) -> bool {
         self.keys[key as usize].owner.current.is_some()
+    }
+
+    pub(crate) fn key_owner(&self, key: Key) -> Option<Id> {
+        self.keys[key as usize].owner.current
+    }
+
+    pub(crate) fn button_owner(&self, button: MouseButton) -> Option<Id> {
+        self.buttons[button as usize].owner.current
+    }
+
+    pub(super) fn key_state(&self, key: Key) -> &KeyState {
+        &self.keys[key as usize]
     }
 
     /// For this frame only.

@@ -17,6 +17,7 @@
 mod begin;
 mod builder;
 mod cells;
+mod describe;
 mod draw;
 mod headers;
 mod layout;
@@ -29,6 +30,7 @@ use std::ops::{Index, IndexMut, Range};
 pub use builder::{Column, Columns, Table};
 pub use sort::{SortColumn, SortDirection, TableSort};
 
+pub(crate) use describe::TableRect;
 pub(crate) use settings::TableSettings;
 
 use crate::Ui;

@@ -6,6 +6,7 @@
 use std::f32::consts::TAU;
 
 use super::arc::{ARC_SAMPLES, MAX_SEGMENTS};
+use super::circle_cache::{CircleKey, Lookup};
 use super::painter::Painter;
 use super::stroke::MIN_COVERAGE;
 use super::{Corners, Fill, StrokeOptions, StrokePosition};
@@ -361,15 +362,64 @@ impl Stroke for Circle {
             fill_circle(s.painter, self.center, outer, s.color);
             return;
         }
+        // Thinner ones are drawn with another color.
+        let key = (s.thickness >= s.painter.list.fringe)
+            .then(|| CircleKey::new(s.painter.list, radius, Some((s.thickness, position))));
+        with_cache(s.painter, key, self.center, s.color, |painter| {
+            self.stroke_uncached(painter, s.color, s.thickness, radius, outer, position);
+        });
+    }
+}
+
+/// Draws a circle, or does it as the last time.
+fn with_cache(
+    painter: &mut Painter<'_>,
+    key: Option<CircleKey>,
+    center: Vec2,
+    color: Color,
+    draw: impl FnOnce(&mut Painter<'_>),
+) {
+    let Some(key) = key else {
+        draw(painter);
+        return;
+    };
+    let color = color.to_rgba8();
+    let circles = &mut painter.shared.circles;
+    match circles.draw(painter.list, key, center, color) {
+        Lookup::Done => {}
+        Lookup::Draw => draw(painter),
+        // Without a color, the inside could not be told from the edge.
+        Lookup::Keep if color[3] == 0 => draw(painter),
+        Lookup::Keep => {
+            let buffers = &painter.list.buffers;
+            let start = (buffers.vertices.len(), buffers.indices.len());
+            draw(painter);
+            painter
+                .shared
+                .circles
+                .keep(painter.list, key, center, start);
+        }
+    }
+}
+
+impl Circle {
+    fn stroke_uncached(
+        &self,
+        painter: &mut Painter<'_>,
+        color: Color,
+        thickness: f32,
+        radius: f32,
+        outer: f32,
+        position: StrokePosition,
+    ) {
         // Tessellated for the outer radius, to be consistent with rounded rectangles.
-        self.push_path(s.painter, radius, outer);
-        let points = s.painter.take_path();
+        self.push_path(painter, radius, outer);
+        let points = painter.take_path();
         // Up to the middle of a side, beyond which the stroke would overlap itself.
         let max_inner = radius * apothem(points.len() as u32);
         let options = StrokeOptions::closed_miter(position);
-        s.painter
-            .add_polyline(&points, s.color, s.thickness, options, max_inner);
-        s.painter.recycle_path(points);
+        painter.add_polyline(&points, color, thickness, options, max_inner);
+        painter.recycle_path(points);
     }
 }
 
@@ -392,10 +442,13 @@ fn fill_circle(painter: &mut Painter<'_>, center: Vec2, radius: f32, color: Colo
     } else {
         (radius, color)
     };
-    Circle { center, radius }.push_path(painter, radius, radius);
-    let points = painter.take_path();
-    painter.add_convex_filled(&points, color, true);
-    painter.recycle_path(points);
+    let key = CircleKey::new(painter.list, radius, None);
+    with_cache(painter, Some(key), center, color, |painter| {
+        Circle { center, radius }.push_path(painter, radius, radius);
+        let points = painter.take_path();
+        painter.add_convex_filled(&points, color, true);
+        painter.recycle_path(points);
+    });
 }
 
 #[derive(Debug)]

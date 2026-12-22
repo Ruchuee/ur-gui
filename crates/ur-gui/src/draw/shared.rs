@@ -1,8 +1,11 @@
 use super::arc::{ARC_SAMPLES, auto_segment_count, radius_for_segment_count};
 use super::baked::{self, BakedUvs};
+use super::circle_cache::CircleCache;
 use super::cut::Triangles;
+use super::shadow::LastShadow;
 use super::triangulate::Triangulator;
 use super::{DrawFlags, RendererCapabilities, Subpixels};
+use crate::math::round::ceil;
 use crate::math::{Rect, Vec2};
 use crate::text::{Antialiasing, Atlas, DEFAULT_FONT_SIZE, FontId, Fonts, TextStyle};
 use crate::texture::{TextureId, TextureRequest};
@@ -40,6 +43,9 @@ pub struct DrawShared {
     pub(super) arc_radius_cutoff: f32,
     /// Segment count of a full circle by radius in physical pixels.
     segment_counts: [u16; CACHED_RADII],
+
+    pub(super) circles: CircleCache,
+    pub(super) last_shadow: LastShadow,
 
     // Scratch buffers, kept so that drawing does not allocate.
     pub(super) merged_points: Vec<Vec2>,
@@ -83,6 +89,8 @@ impl DrawShared {
             merged_points: Vec::new(),
             normals: Vec::new(),
             lengths_sq: Vec::new(),
+            circles: CircleCache::new(),
+            last_shadow: LastShadow::default(),
             triangulator: Triangulator::default(),
             pieces: Triangles::default(),
         };
@@ -214,6 +222,7 @@ impl DrawShared {
         if self.circle_max_error == max_error {
             return;
         }
+        self.circles.clear();
         self.circle_max_error = max_error;
         for (radius, count) in self.segment_counts.iter_mut().enumerate() {
             *count = auto_segment_count(radius as f32, max_error) as u16;
@@ -224,7 +233,7 @@ impl DrawShared {
     /// The segments a full circle needs, by its radius in physical pixels.
     pub(super) fn circle_segment_count(&self, radius: f32) -> u32 {
         // Rounded up, to never reduce accuracy.
-        match self.segment_counts.get(radius.ceil() as usize) {
+        match self.segment_counts.get(ceil(radius) as usize) {
             Some(&count) => u32::from(count),
             None => auto_segment_count(radius, self.circle_max_error),
         }

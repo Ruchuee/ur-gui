@@ -52,7 +52,7 @@ impl Fonts {
         let size = self.physical_size(font, request.size, request.density);
         let stack = self.stack(font, request.style);
         let mut shaper = std::mem::take(&mut self.shaper);
-        let is_rtl = self.itemize(font, stack, text, &mut shaper.items);
+        let is_rtl = self.itemize(font, stack, text, request.is_rtl, &mut shaper.items);
         let Shaper {
             buffer,
             items,

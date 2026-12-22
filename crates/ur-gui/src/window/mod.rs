@@ -7,8 +7,10 @@
 mod begin;
 mod builder;
 mod decorations;
+mod describe;
 mod focus;
 mod hover;
+mod named;
 mod query;
 mod resize;
 mod scroll;
@@ -18,6 +20,7 @@ use std::ops::{Index, IndexMut};
 
 pub(crate) use builder::WindowRequest;
 pub use builder::{Child, Window};
+pub(crate) use describe::WindowRect;
 pub use query::FocusedFlags;
 pub(crate) use scroll::ScrollAlign;
 
@@ -619,6 +622,8 @@ pub(crate) struct Windows {
     stack: Vec<StackEntry>,
     /// How many windows were begun in this frame.
     begun: u32,
+    /// Which ones, and beyond that those of the last frame.
+    last_begun: Vec<WindowIdx>,
 
     /// The window under the mouse.
     pub hovered: Option<WindowIdx>,
@@ -746,6 +751,27 @@ impl Windows {
 
     pub fn find(&self, id: Id) -> Option<WindowIdx> {
         self.by_id.get(id).copied()
+    }
+
+    /// The same for the window that is begun next. That is nearly always the one that came at this
+    /// place in the last frame.
+    pub fn find_next(&self, id: Id) -> Option<WindowIdx> {
+        let guess = self.last_begun.get(self.begun as usize).copied();
+        guess
+            .filter(|&idx| self[idx].id == id)
+            .or_else(|| self.find(id))
+    }
+
+    /// Notes that a window is begun for the first time in this frame, and returns how many there were
+    /// before.
+    pub fn note_begun(&mut self, idx: WindowIdx) -> u32 {
+        let order = self.begun;
+        self.begun += 1;
+        match self.last_begun.get_mut(order as usize) {
+            Some(place) => *place = idx,
+            None => self.last_begun.push(idx),
+        }
+        order
     }
 
     /// Ported from `CreateNewWindow`.
@@ -951,6 +977,7 @@ impl Windows {
                     collapsed: window.collapsed,
                     dock_id: window.dock.id,
                     dock_order: window.dock.order.filter(|_| window.dock.id.is_some()),
+                    last_used: None,
                 },
             );
         }

@@ -32,6 +32,16 @@ impl<T: Copy> Table<T> {
         page[index % PAGE] = Some(value);
     }
 
+    /// Everything that was put in, in order.
+    pub fn entries(&self) -> impl Iterator<Item = (u32, T)> {
+        let pages = self.pages.iter().enumerate();
+        let pages = pages.filter_map(|(i, page)| Some((i, page.as_ref()?)));
+        pages.flat_map(|(i, page)| {
+            let entries = page.iter().enumerate();
+            entries.filter_map(move |(j, value)| Some(((i * PAGE + j) as u32, (*value)?)))
+        })
+    }
+
     #[cfg(test)]
     pub fn values(&self) -> impl Iterator<Item = &T> {
         self.pages
@@ -60,5 +70,7 @@ mod tests {
             [None; 3]
         );
         assert_eq!(table.values().count(), 4);
+        let entries: Vec<_> = table.entries().map(|(index, _)| index).collect();
+        assert_eq!(entries, [5, 63, 64, 100_000]);
     }
 }

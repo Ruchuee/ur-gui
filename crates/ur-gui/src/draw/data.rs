@@ -1,5 +1,6 @@
 use super::DrawList;
 use super::list::{DrawCmd, Vertex};
+use crate::id::Id;
 use crate::math::{Rect, Vec2};
 
 /// The finished geometry of one draw list.
@@ -8,6 +9,20 @@ pub struct DrawBuffers {
     pub commands: Vec<DrawCmd>,
     pub indices: Vec<u16>,
     pub vertices: Vec<Vertex>,
+    /// Whose it is, for the debug window.
+    pub(crate) owner: ListOwner,
+}
+
+/// What a draw list is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ListOwner {
+    /// One that the application made itself.
+    #[default]
+    Unknown,
+    Window(Id),
+    Background,
+    Foreground,
+    Dim,
 }
 
 impl DrawBuffers {

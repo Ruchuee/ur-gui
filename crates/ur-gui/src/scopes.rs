@@ -3,6 +3,7 @@
 //! Ported from `imgui.cpp`, "ID STACK" and "STYLING", where they are pairs of `Push` and `Pop`
 //! functions.
 
+use std::any::Any;
 use std::hash::Hash;
 
 use crate::Ui;
@@ -24,7 +25,12 @@ impl Ui {
 
     /// The ID that a widget with this label has, if it is submitted here.
     pub fn id(&self, label: &str) -> Id {
-        self.id_scope().child(label)
+        let scope = self.id_scope();
+        let id = scope.child(label);
+        if self.debug.ids.is_on {
+            self.debug.ids.note_label(id, scope, label);
+        }
+        id
     }
 
     /// Gives everything inside IDs of its own. Without it, widgets with the same label could not
@@ -45,12 +51,20 @@ impl Ui {
     /// # }
     /// ```
     pub fn with_id<R>(&mut self, key: impl Hash, content: impl FnOnce(&mut Self) -> R) -> R {
-        let id = self.id_scope().key(key);
+        let scope = self.id_scope();
+        let id = scope.key(&key);
+        if self.debug.ids.is_on {
+            self.debug.ids.note_key(id, scope, &key);
+        }
         self.with_raw_id(id, content)
     }
 
     /// Makes `id` itself the scope of everything inside, whatever the current one is.
     pub fn with_raw_id<R>(&mut self, id: Id, content: impl FnOnce(&mut Self) -> R) -> R {
+        if self.debug.ids.is_on {
+            // Unless it is known where it comes from.
+            self.debug.ids.note_raw(id);
+        }
         let current = self.current_window();
         self.windows[current].ids.push(id);
         let result = content(self);
@@ -316,6 +330,36 @@ impl Ui {
             wants_text: self.items.active.is_some() && self.items.active == self.text_edit.id,
         };
         self.router.request(chord, route, owner, context)
+    }
+
+    /// Something that a widget of your own has to remember, such as how far it has been scrolled. It
+    /// starts as the default, and is kept for as long as the [`Context`](crate::Context).
+    ///
+    /// ```
+    /// # use ur_gui::Ui;
+    /// # use ur_gui::math::Vec2;
+    /// #[derive(Default)]
+    /// struct Map {
+    ///     scroll: Vec2,
+    /// }
+    ///
+    /// fn map(ui: &mut Ui, name: &str) {
+    ///     let id = ui.id(name);
+    ///     let delta = ui.input().mouse_delta();
+    ///     ui.state::<Map>(id).scroll += delta;
+    /// }
+    /// ```
+    ///
+    /// If it was asked for with another type before, it starts over.
+    ///
+    /// Takes the place of `GetStateStorage`.
+    pub fn state<T: Any + Default + Send>(&mut self, id: Id) -> &mut T {
+        let id = id.key("state");
+        let entry = self.state.get_or_insert_with(id, || Box::new(T::default()));
+        if !entry.is::<T>() {
+            *entry = Box::new(T::default());
+        }
+        entry.downcast_mut().expect("it is of this type now")
     }
 
     /// Seconds since the first frame, or since what [`Context::set_time`] counts from.
