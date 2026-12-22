@@ -11,9 +11,6 @@ Each is a separate crate that depends on `ur-gui` and on one external library.
 The core depends on neither. The first three are `ur-gui-wgpu`, `ur-gui-ash`
 and `ur-gui-winit`.
 
-`ur-gui-wgpu` and `ur-gui-ash` implement the renderer contract for one viewport,
-and `ur-gui-winit` the parts of the platform contract about input, the cursor, input
-methods, the clipboard and idling. Signatures of what does not exist yet are sketches.
 
 ## Renderer contract
 
@@ -27,7 +24,6 @@ Once, at setup, to the context, as `RendererCapabilities`:
 | --- | --- |
 | `dual_source_blending` | Per-channel blend factors are available. Enables LCD text. |
 | `max_texture_size` | Upper bound for an atlas page. |
-| `viewports` | The renderer can draw into additional OS windows. Added with multi-viewport. |
 
 Two things that are optional upstream are mandatory here, because every modern
 API has them and it removes two code paths from the core: a base vertex per
@@ -95,7 +91,8 @@ into its own target, the host states it. The default is opaque.
 
 The platform backend pushes events into the context's queue:
 
-- mouse position, buttons, wheel, and which viewport the mouse is over,
+- mouse position, buttons, wheel, and which viewport the mouse is over if there can be
+  several,
 - key presses and releases as `Key` values, and the modifiers that are held,
 - text input, without control characters and without what shortcuts would type,
 - IME composition: the in-progress text and its cursor, so composition is
@@ -137,8 +134,9 @@ implementation of the trait `Clipboard`, which the application hands to
 
 ### Monitors
 
-The backend reports each monitor's bounds, work area, scale factor and
-subpixel layout. The layout feeds the LCD decision in [text.md](text.md).
+A backend that can show several windows reports each monitor's bounds, work area and scale
+factor with `Context::set_monitors`. The subpixel layout, which feeds the LCD decision in
+[text.md](text.md), comes with that.
 
 ### Idle
 
@@ -148,35 +146,51 @@ at a deadline, or wait for input. It also provides the waker behind
 
 ## Multi-viewport
 
-With viewports enabled, a ur-gui window dragged outside the main window gets an
-OS window of its own. Two traits carry this, mirroring the function tables in
-upstream's `ImGuiPlatformIO`:
+A *viewport* is a window of the operating system that windows of ur-gui are in. The main one
+belongs to the application. If the platform backend calls `Context::set_viewports_supported`, a
+window that does not fit into that one gets a viewport of its own, and so do popups, menus and
+tooltips that stick out. A window that is dragged back inside becomes a part of the main one
+again.
 
-```rust
-pub trait PlatformViewports {
-    fn create_window(&mut self, viewport: &Viewport);
-    fn destroy_window(&mut self, id: ViewportId);
-    fn show_window(&mut self, id: ViewportId);
-    fn set_pos(&mut self, id: ViewportId, pos: Vec2);
-    fn set_size(&mut self, id: ViewportId, size: Vec2);
-    fn set_focus(&mut self, id: ViewportId);
-    fn set_title(&mut self, id: ViewportId, title: &str);
-    fn set_alpha(&mut self, id: ViewportId, alpha: f32);
-    fn state(&self, id: ViewportId) -> ViewportState; // pos, size, focused, minimized, scale
-}
+Upstream has a table of functions that the core calls to create, move and question windows. Here
+it is plain data in both directions, like everything else that crosses the boundary:
 
-pub trait RendererViewports {
-    fn create_window(&mut self, viewport: &Viewport);
-    fn destroy_window(&mut self, id: ViewportId);
-    fn set_size(&mut self, id: ViewportId, size: Vec2);
-    fn render(&mut self, id: ViewportId, draw_data: &DrawData);
-    fn present(&mut self, id: ViewportId);
-}
-```
+- `FrameOutput::viewports` lists the windows that there should be, with position, size, scale,
+  title, flags and draw data. One that is not in the list any more has to be closed. The texture
+  requests in the `FrameOutput` are for all of them.
+- `ViewportEvent`s report what the user or the system has done to a window: moved, resized,
+  minimized, closed, focused. That a window is now where ur-gui wanted it is not reported.
+- `Context::move_main_viewport` reports that the application's window was moved.
+- `FrameOutput::focus_viewport` asks for the focus, for example after Ctrl+Tab.
 
-The core decides which viewports should exist; a helper applies those
-decisions through the two traits each frame. Applications that only use the
-main viewport never touch them.
+### Coordinates
+
+Positions count from the upper left corner of the main window's content, in logical pixels, with
+or without other viewports. (Upstream has desktop coordinates once there can be several, so that
+an application has to be changed for it.) When the main window is moved, the others stay where they
+are on the desktop, so their coordinates change.
+
+A monitor's scale applies to all of a window. If monitors have different scales, the desktop has no
+logical coordinates that fit together. A position is therefore meant as seen from a monitor, which
+`ViewportOutput::monitor` names, and there may be gaps between the logical rectangles of the
+monitors. The core decides which monitor a window belongs to: while it is moved, the one with the
+mouse, and otherwise it stays with the one that it has for as long as it touches that. Going by the
+larger part, as upstream does, makes a window jump back and forth between two scales.
+
+### The mouse
+
+While a button is held, the position has to be reported wherever the mouse is, and which window is
+below it is not known. The core then goes by which one had the focus last. A platform that knows
+better reports `Event::MouseViewport`.
+
+A backend whose system only reports positions relative to a window has to be careful when that
+window is the one that follows the mouse: the position is from before the window was moved.
+
+### Looks
+
+A window outside has no frame of the system unless `Config::viewports_decoration` is on. Its corners
+are not rounded and its background is opaque, because there is nothing behind it. The option to make
+windows transparent while they are docked only works inside the main window.
 
 ## ur-gui-wgpu
 
@@ -196,8 +210,11 @@ main viewport never touch them.
 - Dual-source blending is the wgpu feature `DUAL_SOURCE_BLENDING`. The
   application has to request it when creating the device; the backend checks
   the device and reports the capability either way.
-- For multi-viewport it creates and configures surfaces for the additional
-  windows.
+- `ViewportSurfaces` creates the surfaces for additional windows and draws into them, one
+  submission for each. It does not wait for the screen, since the application's window does that
+  already.
+- `Renderer::render_cut` draws into a target that has another size than the draw data, which is
+  what a window has for a moment after ur-gui has resized it.
 
 ## ur-gui-ash
 
@@ -225,27 +242,38 @@ main viewport never touch them.
   CPU can reach it.
 - `set_target` changes the target's format without losing the textures.
 - It is destroyed explicitly, since only the host knows when the GPU is done.
-- For multi-viewport it creates swapchains for the additional windows.
+- `ViewportSwapchains` creates the swapchains for additional windows, draws into them, submits and
+  presents. It is the only part that does so. It has a render pass and a pipeline of its own, so it
+  works with any target that the host uses for the rest, and needs no more than Vulkan 1.0 with
+  `VK_KHR_swapchain`. The host creates the surfaces.
 
 ## ur-gui-winit
 
 - Built on winit 0.30, the current stable line (0.31 is in beta).
 - winit only allows windows to be created from inside the event loop, so
-  viewport window requests are applied in the event handler.
+  `Platform::show_viewports` is called in the event handler, after each frame.
 - A `Platform` belongs to a window. It passes `WindowEvent`s on as `Event`s, tells
   the context the size and scale factor, sets the cursor, requests frames and
   returns how long the event loop may sleep. It turns on input methods where text is typed,
-  and opens links. Touch and monitors are added with the milestones that need them.
+  and opens links. After `Platform::enable_viewports`, it also has the windows of the other
+  viewports. Touch is added with the milestone that needs it.
 - `Window::request_redraw` can be called from any thread, which makes it the waker for
   `RepaintHandle`.
 - winit has no clipboard. `SystemClipboard` is one for `Context::set_clipboard`, made with
   arboard, and on Wayland with smithay-clipboard. There, only a program whose window has the
   focus gets to see the clipboard, so it has to use winit's connection. Handing that over is
-  the only `unsafe` in the crate.
+  `unsafe`.
 - Nor does winit report the subpixel layout. The backend will add small per-OS queries.
 - Multi-viewport needs global window positions, which Wayland does not
   provide. On Wayland the backend does not advertise viewports; X11, Windows
-  and macOS do. Upstream has the same limit.
+  and macOS do. Upstream has the same limit. A program can choose X11 on Wayland, as the demo
+  does with the argument `x11`.
+- winit reports neither where the mouse is on the desktop nor the work area of a monitor. The
+  backend asks X11 and Windows itself. On macOS, the position follows from that of the window, and
+  the work area is the whole monitor for now.
+- winit can neither keep a window from getting the focus when it is clicked nor tie a window to
+  another one, except on Windows. `ViewportFlags::NO_FOCUS_ON_CLICK` is only honored on X11, and
+  `ViewportOutput::parent` only on Windows.
 
 ## Running inside a host
 
@@ -273,7 +301,7 @@ A renderer backend is done when it:
 2. applies create, update and destroy texture requests,
 3. draws `DrawData` with the specified vertex layout, blend state and shader,
 4. honors scissor rectangles, base vertices and callback commands,
-5. optionally implements `RendererViewports`.
+5. optionally draws the additional viewports.
 
 `ur_gui_test::conformance` tests the first three and most of the fourth. A
 backend implements `TestRenderer` for a target in memory and is compared with the
@@ -286,6 +314,6 @@ A platform backend is done when it:
 3. applies cursor, IME and URL requests, and has a `Clipboard`,
 4. reports monitors,
 5. honors the repaint hint and provides a waker,
-6. optionally implements `PlatformViewports`.
+6. optionally shows the additional viewports, and reports what happens to them.
 
 The demo crate is the acceptance test for both.

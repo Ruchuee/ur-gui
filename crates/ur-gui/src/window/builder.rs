@@ -6,6 +6,7 @@ use crate::id::Id;
 use crate::item::ItemStatus;
 use crate::math::{Rect, Vec2, vec2};
 use crate::style::{Col, StyleVar};
+use crate::viewport::ViewportId;
 
 /// What a window was asked to be like in this frame.
 ///
@@ -35,6 +36,8 @@ pub(crate) struct WindowRequest<'a> {
     /// Where to dock it. Without an ID it is undocked.
     pub dock: Option<(Option<Id>, Cond)>,
     pub class: WindowClass,
+    /// Where it has to be.
+    pub viewport: Option<ViewportId>,
     /// It is there for a dock node.
     pub is_dock_host: bool,
 }
@@ -182,6 +185,13 @@ impl<'a> Window<'_, 'a> {
     pub fn pos_when(mut self, when: Cond, pos: impl Into<Vec2>) -> Self {
         let pivot = self.request.pos.map_or(Vec2::ZERO, |(_, _, pivot)| pivot);
         self.request.pos = Some((pos.into(), when, pivot));
+        self
+    }
+
+    /// Keeps it in a viewport, for example in the application's window with [`ViewportId::MAIN`].
+    /// Otherwise, a window that does not fit into that gets one of its own.
+    pub fn viewport(mut self, viewport: ViewportId) -> Self {
+        self.request.viewport = Some(viewport);
         self
     }
 
@@ -579,13 +589,14 @@ impl Ui {
         Painter::new(&mut window.draw_list, &mut self.shared)
     }
 
-    /// For drawing behind all windows.
+    /// For drawing behind all windows in the current [`viewport`](Self::viewport).
     pub fn background_draw_list(&mut self) -> Painter<'_> {
-        Painter::new(&mut self.background, &mut self.shared)
+        let current = self.viewports.current;
+        Painter::new(&mut self.viewports[current].background, &mut self.shared)
     }
 
-    /// For drawing in front of all windows.
+    /// For drawing in front of all windows in the current [`viewport`](Self::viewport).
     pub fn foreground_draw_list(&mut self) -> Painter<'_> {
-        Painter::new(&mut self.foreground, &mut self.shared)
+        self.foreground_of(self.viewports.current)
     }
 }

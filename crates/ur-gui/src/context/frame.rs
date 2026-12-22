@@ -1,5 +1,6 @@
 use super::{FrameOutput, MouseCursor, Repaint, Ui};
-use crate::math::{Color, Rect, vec2};
+use crate::math::{Color, Rect, Vec2, vec2};
+use crate::viewport::ViewportId;
 use crate::window::{Cond, WindowFlags, WindowRequest};
 
 /// Frames are assumed to be no further apart than this when something starts to move.
@@ -27,17 +28,17 @@ impl Ui {
 
         self.style.snap(self.grid);
         self.style.configure(&mut self.shared);
-        self.shared.set_full_clip_rect(self.viewport_rect());
         self.shared.begin_frame();
-        let density = self.grid.density();
-        self.background.reset(&self.shared, density);
-        self.foreground.reset(&self.shared, density);
-        self.dim.reset(&self.shared, density);
         self.set_font(Default::default(), self.style.font_size_base);
 
+        // The mouse is on the pixels of the viewport that it is in.
+        let mouse = self.viewports.get(self.viewports.under_mouse);
+        let grid = mouse
+            .filter(|viewport| viewport.id != ViewportId::MAIN)
+            .map_or(self.grid, |viewport| viewport.grid);
         let had_events = self
             .input
-            .begin_frame(&self.config, time, self.delta_time, self.grid);
+            .begin_frame(&self.config, time, self.delta_time, grid);
         if had_events {
             // Widgets see the effect of what comes after them only in the next frame.
             self.repaint.now();
@@ -67,6 +68,7 @@ impl Ui {
         self.windows.begin_frame(compact_before);
         self.tables.begin_frame(compact_before);
         self.cancel_drag_drop();
+        self.update_viewports();
         self.nav_update();
         self.update_undocking();
         self.update_hovered_window();
@@ -118,15 +120,18 @@ impl Ui {
         self.finish_docking();
         self.request_repaint_to_settle();
 
+        self.draw_dim_background();
+        let size = if self.is_main_minimized() {
+            Vec2::ZERO
+        } else {
+            self.display_size
+        };
         output
             .draw_data
-            .begin([0.0, 0.0], self.display_size, self.grid.density());
-        output.draw_data.add_list(&mut self.background);
-        let dim = self.draw_dim_background();
-        let front = self.nav_windows_in_front();
-        let dim = dim.map(|behind| (behind, &mut self.dim));
-        self.windows.draw(&mut output.draw_data, dim, front);
-        output.draw_data.add_list(&mut self.foreground);
+            .begin(Vec2::ZERO, size, self.grid.density());
+        self.draw_viewport(ViewportId::MAIN, &mut output.draw_data);
+        self.finish_viewports(&mut output.viewports, &output.draw_data);
+        output.focus_viewport = self.viewports.wants_focus;
         output.texture_requests.clear();
         self.shared
             .take_texture_requests(&mut output.texture_requests);
@@ -155,8 +160,8 @@ impl Ui {
     fn request_repaint_to_settle(&mut self) {
         if self.items.needs_another_frame()
             || self.nav.needs_another_frame()
-            || self.windows.needs_another_frame(self.grid)
-            || self.tables.needs_another_frame(self.frame_count, self.grid)
+            || self.windows.needs_another_frame()
+            || self.tables.needs_another_frame(self.frame_count)
         {
             self.repaint.now();
         }
@@ -173,16 +178,18 @@ impl Ui {
                     - In a loop, put each round into ui.with_id(i, |ui| ...).\n\
                     - Otherwise add \"##\" and something unique to the label, which is not shown.\n\
                     Turn this message off with Config::highlight_id_conflicts.";
-        let (font, viewport) = (self.font, self.viewport_rect());
+        let font = self.font;
+        let viewport = self.viewports.mouse;
+        let limits = self.viewports[viewport].rect();
         let padding = vec2(8.0, 8.0);
-        let mut p = crate::draw::Painter::new(&mut self.foreground, &mut self.shared);
+        let mut p = self.foreground_of(viewport);
         let size = p
             .text([0.0, 0.0], text)
             .font(font.id)
             .size(font.size)
             .measure();
         let rect = Rect::from_min_size(mouse + vec2(16.0, 10.0), size + padding * 2.0);
-        let shift = (rect.max - viewport.max).max(vec2(0.0, 0.0));
+        let shift = (rect.max - limits.max).max(vec2(0.0, 0.0));
         let rect = rect.translate(-shift);
         p.rect(rect).fill(Color::rgb(0.25, 0.05, 0.05));
         p.rect(rect).stroke(Color::rgb(1.0, 0.0, 0.0), 1.0);

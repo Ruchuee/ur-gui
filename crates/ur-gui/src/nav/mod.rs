@@ -742,7 +742,15 @@ impl Ui {
             rect.min.x + (padding.x * 4.0).min(rect.width()),
             rect.max.y - padding.y.min(rect.height()),
         );
-        self.grid.floor(pos.max(Vec2::ZERO).min(self.display_size))
+        let viewport = self
+            .windows
+            .focused
+            .and_then(|idx| self.windows[idx].viewport);
+        let limits = match viewport {
+            Some(id) => self.viewports[id].rect(),
+            None => self.viewport_rect(),
+        };
+        self.grid.floor(pos.max(limits.min).min(limits.max))
     }
 
     /// Marks an item if it has the focus and the keyboard is being used. Widgets call this after

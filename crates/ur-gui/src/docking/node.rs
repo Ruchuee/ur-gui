@@ -238,9 +238,13 @@ impl Ui {
             state.size = size;
             state.pos_authority = Authority::Window;
             state.size_authority = Authority::Window;
-            if host.is_some() && self.windows.focused == host {
-                self.focus_window(Some(window));
+            if let Some(host) = host {
+                if self.windows.focused == Some(host) {
+                    self.focus_window(Some(window));
+                }
+                self.inherit_viewport(window, host);
             }
+            self.dock[node].viewport = self.windows[window].viewport;
         }
         self.hide_dock_host(node, HostState::HiddenForSingleWindow);
         let state = &mut self.dock[node];
@@ -283,7 +287,13 @@ impl Ui {
             (Authority::Node, _) => Some(state.size),
             _ => None,
         };
+        // It takes the place of its first window. One that was pulled out finds another.
+        let viewport = match (state.pos_authority, first) {
+            (Authority::Window, Some(window)) => window.viewport,
+            _ => state.viewport,
+        };
         let request = WindowRequest {
+            viewport,
             pos: pos.map(|pos| (pos, Cond::Always, Vec2::ZERO)),
             size: size.map(|size| (size, Cond::Always)),
             id: Some(node.child("#HOST")),
@@ -316,6 +326,7 @@ impl Ui {
         state.size = size;
         state.pos_authority = Authority::Host;
         state.size_authority = Authority::Host;
+        state.viewport = None;
     }
 
     /// Ported from `DockNodeSetupHostWindow`.

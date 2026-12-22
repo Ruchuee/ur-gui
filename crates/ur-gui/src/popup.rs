@@ -10,6 +10,7 @@ use crate::item::{HoveredFlags, ItemFlags};
 use crate::math::{Dir, Rect, Vec2, vec2};
 use crate::nav::{MoveFlags, NavLayer};
 use crate::style::Col;
+use crate::viewport::ViewportId;
 use crate::window::{Cond, Role, WindowFlags, WindowIdx, WindowRequest, Windows};
 
 /// From the mouse to a tooltip, so that the cursor does not cover it.
@@ -203,9 +204,18 @@ pub(crate) fn find_popup_pos(
 }
 
 impl Ui {
-    /// The part of the screen that popups may use.
-    pub(crate) fn popup_limits(&self) -> Rect {
-        let screen = self.viewport_rect();
+    /// The part of the screen that a popup may use.
+    ///
+    /// Ported from `GetPopupAllowedExtentRect`.
+    pub(crate) fn popup_limits(&self, idx: WindowIdx) -> Rect {
+        let window = &self.windows[idx];
+        let monitor = window.monitor;
+        let monitor = monitor.and_then(|index| self.viewports.monitors.get(index));
+        let screen = match (monitor, window.viewport) {
+            (Some(monitor), _) => monitor.work_rect,
+            (None, Some(id)) => self.viewports[id].rect(),
+            (None, None) => self.viewport_rect(),
+        };
         let padding = self.style.display_safe_area_padding;
         let inset = |size: f32, padding: f32| if size > padding * 2.0 { padding } else { 0.0 };
         screen.expand(-vec2(
@@ -216,7 +226,7 @@ impl Ui {
 
     /// Ported from `FindBestWindowPosForPopup`.
     pub(crate) fn popup_window_pos(&mut self, idx: WindowIdx) -> Vec2 {
-        let outer = self.popup_limits();
+        let outer = self.popup_limits(idx);
         let window = &self.windows[idx];
         let (pos, size, mut side) = (window.pos, window.size, window.auto_pos_side);
         let everything = Rect::EVERYTHING;
@@ -757,10 +767,10 @@ impl Ui {
     }
 
     /// Draws what darkens everything behind a modal window, or behind the window chosen with
-    /// Ctrl+Tab. Returns the window it goes behind.
+    /// Ctrl+Tab, and decides which window it goes behind.
     ///
     /// Ported from `RenderDimmedBackgrounds`.
-    pub(crate) fn draw_dim_background(&mut self) -> Option<WindowIdx> {
+    pub(crate) fn draw_dim_background(&mut self) {
         let modal = self.popups.top_visible_modal(&self.windows);
         let target = self
             .nav
@@ -773,15 +783,34 @@ impl Ui {
                 (self.windows.lowest_within(modal), Col::ModalWindowDimBg)
             }
             (None, Some(target)) => (target, Col::NavWindowingDimBg),
-            (None, None) => return None,
+            (None, None) => return,
         };
         let color = self.color(col).multiply_alpha(self.dim_ratio);
-        let screen = self.viewport_rect();
-        if !color.is_invisible() {
-            let mut p = crate::draw::Painter::new(&mut self.dim, &mut self.shared);
-            p.rect(screen).fill(color);
-        }
         let root = self.windows[window].dock_root;
+        let own = self.windows[root].viewport.unwrap_or(ViewportId::MAIN);
+        for i in 0..self.viewports.len() {
+            let viewport = self.viewports.at_mut(i);
+            let (id, rect, owner) = (viewport.id, viewport.rect(), viewport.window);
+            let list = if id == own {
+                viewport.dim_behind = Some(root);
+                &mut viewport.dim
+            } else {
+                // Everything in it is behind the window, except for what was opened by that.
+                let stays = owner.is_some_and(|owner| match modal {
+                    Some(modal) => self.windows.is_above(owner, modal),
+                    None => self.windows[owner].flags.contains(WindowFlags::NO_INPUTS),
+                });
+                if stays {
+                    continue;
+                }
+                &mut viewport.foreground
+            };
+            if !color.is_invisible() {
+                let mut p = crate::draw::Painter::new(list, &mut self.shared);
+                p.with_absolute_clip_rect(rect, |p| p.rect(rect).fill(color));
+            }
+        }
+        let screen = self.viewports[own].rect();
         if root != window && self.windows[self.windows[window].root].dock.is_active {
             // The others that are docked in the same place are not behind it.
             let (outer, hole) = (self.windows[root].rect(), self.windows[window].rect());
@@ -808,7 +837,6 @@ impl Ui {
                 p.rect(around).rounding(rounding).stroke(color, thickness);
             });
         }
-        Some(root)
     }
 
     /// Fades the darkening in and out.
@@ -982,7 +1010,7 @@ impl<'a> Popup<'_, 'a> {
         let name = title.unwrap_or("##Popup");
         let window_id = if title.is_some() {
             if request.pos.is_none() {
-                let center = ui.display_size * 0.5;
+                let center = ui.viewport_rect().center();
                 request.pos = Some((center, Cond::FirstUseEver, Vec2::splat(0.5)));
             }
             flags |= WindowFlags::NO_COLLAPSE;

@@ -51,6 +51,9 @@ cargo run -p ur-gui-demo --example demo              # with wgpu
 cargo run -p ur-gui-demo --example demo -- vulkan    # with plain Vulkan
 ```
 
+Drag a window out of the main window to give it one of its own. Wayland does not allow that; add
+the argument `x11` to try it there.
+
 On NixOS, run these inside of `nix develop`, which provides the libraries that are loaded
 at run time. Rust itself has to be installed already.
 
@@ -60,10 +63,11 @@ ur-gui is **early**. It is not on crates.io yet, and its API will change.
 
 | Works today | Still to come |
 | --- | --- |
-| Windows, child windows, scrolling, layout | Windows outside of the main window |
-| Docking: windows as tabs or next to each other, in layouts that are remembered | Color emoji, LCD antialiasing |
-| Every widget: sliders, text input, color pickers, trees, tabs, lists, plots | A look of its own |
-| Tables that the user can sort, resize, reorder and scroll | Debug tools |
+| Windows, child windows, scrolling, layout | Color emoji, LCD antialiasing |
+| Docking: windows as tabs or next to each other, in layouts that are remembered | A look of its own |
+| Windows outside of the main window (Windows, macOS, X11) | Debug tools |
+| Every widget: sliders, text input, color pickers, trees, tabs, lists, plots | |
+| Tables that the user can sort, resize, reorder and scroll | |
 | Popups, modal windows, menus, tooltips, drag and drop | |
 | The keyboard for everything, clipboard, input methods | |
 | Text in any language, bold, italic, variable fonts | |

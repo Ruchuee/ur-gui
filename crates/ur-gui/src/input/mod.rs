@@ -12,18 +12,25 @@ pub use routing::Route;
 pub(crate) use routing::{Owner, RouteContext, Router};
 pub use state::Input;
 
+use crate::ViewportId;
 use crate::math::Vec2;
 
 /// Something that happened since the last event.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Event {
-    /// The mouse is at this position, in logical pixels.
+    /// The mouse is at this position, in logical pixels, counted from the upper left corner of the
+    /// application's window.
     MouseMove {
         pos: Vec2,
     },
     /// The mouse has left the window, and no button is held that would keep it captured.
     MouseLeave,
+    /// Which window is under the mouse, not counting any with
+    /// [`ViewportFlags::NO_INPUTS`](crate::ViewportFlags::NO_INPUTS). `None` if the platform does not
+    /// know, as while a button is held. Then ur-gui goes by where the windows are and which one had
+    /// the focus last.
+    MouseViewport(Option<ViewportId>),
     MouseButton {
         button: MouseButton,
         pressed: bool,
@@ -48,8 +55,9 @@ pub enum Event {
         /// hides the cursor.
         cursor: Option<(usize, usize)>,
     },
-    /// The window has gained or lost the keyboard focus. When it is lost, the releases of
-    /// keys that are held will not be reported.
+    /// The application has gained or lost the keyboard focus. When it is lost, the releases of
+    /// keys that are held will not be reported. It makes no difference which one of the
+    /// application's windows has it.
     Focus(bool),
 }
 

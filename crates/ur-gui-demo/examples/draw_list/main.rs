@@ -17,6 +17,7 @@
 //! `WGPU_POWER_PREF=low`.
 
 #[path = "../common/mod.rs"]
+#[allow(dead_code, reason = "only the demo has several windows")]
 mod common;
 mod scene;
 mod text_page;
@@ -25,7 +26,7 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::Instant;
 
-use common::{Api, Graphics, Next};
+use common::{Api, Graphics, Next, Options};
 use scene::Scene;
 use ur_gui::draw::{DrawData, DrawList, DrawShared, Painter};
 use ur_gui::input::Event;
@@ -34,17 +35,18 @@ use ur_gui_winit::Platform;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowId};
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let api = Api::from_args()?;
+    let options = Options::from_args()?;
+    let api = options.api;
     let mut app = App {
         api,
         state: None,
         error: None,
     };
-    EventLoop::new()?.run_app(&mut app)?;
+    options.event_loop()?.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
 }
 
@@ -183,7 +185,7 @@ impl State {
         self.window.pre_present_notify();
         if self
             .graphics
-            .finish(background, &self.requests, &self.data)?
+            .finish(background, &self.requests, Some(&self.data))?
         {
             self.window.request_redraw();
         }

@@ -12,7 +12,8 @@ use ash::{khr, vk};
 use ur_gui::draw::{DrawData, RendererCapabilities};
 use ur_gui::math::Color;
 use ur_gui::texture::TextureRequest;
-use ur_gui_ash::{RenderTarget, Renderer, RendererOptions};
+use ur_gui::{ViewportId, ViewportOutput};
+use ur_gui_ash::{RenderTarget, Renderer, RendererOptions, ViewportContext, ViewportSwapchains};
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::Window;
 
@@ -24,7 +25,7 @@ pub struct Vulkan {
     /// The surface must not outlive it.
     _window: Arc<Window>,
     /// The library, which must not be unloaded before the instance is gone.
-    _entry: ash::Entry,
+    entry: ash::Entry,
     instance: ash::Instance,
     surface_api: khr::surface::Instance,
     surface: vk::SurfaceKHR,
@@ -33,6 +34,8 @@ pub struct Vulkan {
     queue: vk::Queue,
     /// `None` only while everything is destroyed.
     renderer: Option<Renderer>,
+    /// The same.
+    viewports: Option<ViewportSwapchains<Arc<Window>>>,
     frames: Vec<Frame>,
     frame: usize,
 
@@ -139,17 +142,28 @@ impl Vulkan {
             options.frames_in_flight = FRAMES_IN_FLIGHT;
             options.dual_source_blending = dual_source_blending;
             let renderer = Renderer::new(&instance, physical_device, &device, options)?;
+            let queue = device.get_device_queue(queue_family, 0);
+            let context = ViewportContext {
+                entry: &entry,
+                instance: &instance,
+                physical_device,
+                device: &device,
+                queue,
+                queue_family,
+            };
+            let viewports = ViewportSwapchains::new(&context, FRAMES_IN_FLIGHT)?;
             let frames = (0..FRAMES_IN_FLIGHT)
                 .map(|_| Frame::new(&device, queue_family))
                 .collect::<VkResult<_>>()?;
             Ok(Self {
                 _window: window,
-                _entry: entry,
+                entry,
                 surface_api,
                 surface,
                 physical_device,
-                queue: device.get_device_queue(queue_family, 0),
+                queue,
                 renderer: Some(renderer),
+                viewports: Some(viewports),
                 frames,
                 frame: 0,
                 swapchain_api: khr::swapchain::Device::new(&instance, &device),
@@ -248,17 +262,20 @@ impl Vulkan {
         &mut self,
         background: Color,
         requests: &[TextureRequest],
-        data: &DrawData,
+        data: Option<&DrawData>,
     ) -> VkResult<()> {
         let device = &self.device;
         let renderer = self.renderer.as_mut().expect("it is not destroyed yet");
         let command_buffer = self.frames[self.frame].command_buffer;
-        let target = &self.images[self.image as usize];
         unsafe {
             let begin = vk::CommandBufferBeginInfo::default()
                 .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
             device.begin_command_buffer(command_buffer, &begin)?;
             renderer.begin_frame(command_buffer, requests)?;
+            let Some(data) = data else {
+                return device.end_command_buffer(command_buffer);
+            };
+            let target = &self.images[self.image as usize];
 
             let attachment_stage = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT;
             let attachment_layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
@@ -398,16 +415,31 @@ impl Graphics for Vulkan {
         &mut self,
         background: Color,
         requests: &[TextureRequest],
-        data: &DrawData,
+        data: Option<&DrawData>,
     ) -> Result<bool, Box<dyn Error>> {
-        // SAFETY: as in `new`. The fence of this frame was waited for in `begin`.
+        // SAFETY: as in `new`.
         unsafe {
+            // With an image, that has already happened in `begin`.
+            let done = self.frames[self.frame].done;
+            self.device.wait_for_fences(&[done], true, u64::MAX)?;
+            if let Some(viewports) = &mut self.viewports {
+                viewports.begin_frame()?;
+            }
             let pool = self.frames[self.frame].pool;
             self.device
                 .reset_command_pool(pool, vk::CommandPoolResetFlags::empty())?;
             self.record(background, requests, data)?;
 
             let frame = &self.frames[self.frame];
+            if data.is_none() {
+                let command_buffers = [frame.command_buffer];
+                let submit = vk::SubmitInfo::default().command_buffers(&command_buffers);
+                self.device.reset_fences(&[frame.done])?;
+                self.device
+                    .queue_submit(self.queue, &[submit], frame.done)?;
+                self.frame = (self.frame + 1) % self.frames.len();
+                return Ok(false);
+            }
             let (acquired, drawn) = ([frame.acquired], [self.images[self.image as usize].drawn]);
             let command_buffers = [frame.command_buffer];
             let submit = vk::SubmitInfo::default()
@@ -440,6 +472,28 @@ impl Graphics for Vulkan {
             }
         }
     }
+
+    fn draw_viewports(
+        &mut self,
+        viewports: &[ViewportOutput],
+        window: &dyn Fn(ViewportId) -> Option<Arc<Window>>,
+    ) -> Result<bool, Box<dyn Error>> {
+        let (Some(swapchains), Some(renderer)) = (&mut self.viewports, &mut self.renderer) else {
+            return Ok(false);
+        };
+        let window = |id| window(id).map(|window| (window.clone(), window.inner_size().into()));
+        let create_surface = |window: &Arc<Window>| {
+            let lost = |_| vk::Result::ERROR_SURFACE_LOST_KHR;
+            let display = window.display_handle().map_err(lost)?.as_raw();
+            let window = window.window_handle().map_err(lost)?.as_raw();
+            // SAFETY: the window is kept for as long as the surface.
+            unsafe {
+                ash_window::create_surface(&self.entry, &self.instance, display, window, None)
+            }
+        };
+        // SAFETY: as in `new`. `finish` has submitted what comes first.
+        unsafe { Ok(swapchains.render(renderer, viewports, window, create_surface)?) }
+    }
 }
 
 impl Drop for Vulkan {
@@ -449,6 +503,9 @@ impl Drop for Vulkan {
             if self.destroy_swapchain().is_err() {
                 // The device is lost, and the program about to end.
                 return;
+            }
+            if let Some(viewports) = self.viewports.take() {
+                viewports.destroy();
             }
             if let Some(renderer) = self.renderer.take() {
                 renderer.destroy();

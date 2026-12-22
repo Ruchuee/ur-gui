@@ -2,12 +2,19 @@ use super::Repaint;
 use crate::draw::DrawData;
 use crate::math::{Rect, Vec2};
 use crate::texture::TextureRequest;
+use crate::viewport::{ViewportId, ViewportOutput};
 
 /// The result of a frame: what to draw, and what the backends have to do.
 #[derive(Clone, Debug)]
 pub struct FrameOutput {
-    /// For the renderer, after the texture requests.
+    /// For the renderer, after the texture requests. This is the application's own window.
     pub draw_data: DrawData,
+    /// The windows that there should be in addition to it, for the platform to show and the renderer
+    /// to draw. Always empty unless that is
+    /// [supported](super::Context::set_viewports_supported).
+    pub viewports: Vec<ViewportOutput>,
+    /// This one should come to the front and get the keyboard focus.
+    pub focus_viewport: Option<ViewportId>,
     /// For the renderer, to be applied in order.
     pub texture_requests: Vec<TextureRequest>,
     /// What the mouse should look like.
@@ -38,6 +45,8 @@ impl Default for FrameOutput {
     fn default() -> Self {
         Self {
             draw_data: DrawData::default(),
+            viewports: Vec::new(),
+            focus_viewport: None,
             texture_requests: Vec::new(),
             cursor: MouseCursor::Arrow,
             wants_mouse: false,
@@ -56,6 +65,8 @@ impl Default for FrameOutput {
 pub struct TextInputArea {
     /// The cursor, in logical pixels. The window of an input method goes next to it.
     pub cursor: Rect,
+    /// The window that it is in. The position counts from the main one all the same.
+    pub viewport: ViewportId,
 }
 
 /// The shape of the mouse cursor.

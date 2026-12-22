@@ -8,6 +8,7 @@ use crate::id::{Id, visible_label};
 use crate::input::{Key, Modifiers, Owner};
 use crate::math::{Vec2, vec2};
 use crate::style::StyleVar;
+use crate::viewport::ViewportId;
 use crate::widgets::Selectable;
 use crate::window::{Role, WindowFlags, WindowIdx};
 
@@ -205,6 +206,7 @@ impl Ui {
         if whole != Vec2::ZERO {
             let pos = self.windows[moved].pos + whole;
             self.set_window_pos(moved, pos);
+            self.follow_moved_window(moved);
             self.mark_window_changed(moved);
         }
     }
@@ -214,6 +216,12 @@ impl Ui {
         self.nav.windowing.target = None;
         if self.windows.focused_root() == Some(target) {
             return;
+        }
+        let focused = self.windows.focused;
+        let previous = focused.and_then(|idx| self.windows[idx].viewport);
+        let viewport = self.windows[target].viewport;
+        if viewport != previous.or(Some(ViewportId::MAIN)) {
+            self.viewports.wants_focus = viewport;
         }
         self.clear_active_id();
         self.nav_show_cursor();

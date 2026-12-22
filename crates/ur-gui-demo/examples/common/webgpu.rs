@@ -6,7 +6,8 @@ use std::sync::Arc;
 use ur_gui::draw::{DrawData, RendererCapabilities};
 use ur_gui::math::Color;
 use ur_gui::texture::TextureRequest;
-use ur_gui_wgpu::{Renderer, RendererOptions};
+use ur_gui::{ViewportId, ViewportOutput};
+use ur_gui_wgpu::{Renderer, RendererOptions, ViewportSurfaces};
 use wgpu::CurrentSurfaceTexture;
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
@@ -21,6 +22,7 @@ pub struct WebGpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: Renderer,
+    viewports: ViewportSurfaces,
     /// Between `begin` and `finish`.
     texture: Option<wgpu::SurfaceTexture>,
 }
@@ -65,6 +67,7 @@ impl WebGpu {
         surface.configure(&device, &config);
         Ok(Self {
             renderer: Renderer::new(&device, &queue, RendererOptions::new(config.format)),
+            viewports: ViewportSurfaces::new(&instance, &adapter, &device, &queue, config.format),
             window,
             instance,
             surface,
@@ -110,12 +113,15 @@ impl Graphics for WebGpu {
         &mut self,
         background: Color,
         requests: &[TextureRequest],
-        data: &DrawData,
+        data: Option<&DrawData>,
     ) -> Result<bool, Box<dyn Error>> {
-        let texture = self.texture.take().expect("begin() comes first");
         for request in requests {
             self.renderer.apply(request);
         }
+        let Some(data) = data else {
+            return Ok(false);
+        };
+        let texture = self.texture.take().expect("begin() comes first");
         let view = texture.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -140,5 +146,16 @@ impl Graphics for WebGpu {
         self.queue.submit([encoder.finish()]);
         self.queue.present(texture);
         Ok(false)
+    }
+
+    fn draw_viewports(
+        &mut self,
+        viewports: &[ViewportOutput],
+        window: &dyn Fn(ViewportId) -> Option<Arc<Window>>,
+    ) -> Result<bool, Box<dyn Error>> {
+        let window = |id| window(id).map(|window| (window.clone(), window.inner_size().into()));
+        Ok(self
+            .viewports
+            .render(&mut self.renderer, viewports, window)?)
     }
 }

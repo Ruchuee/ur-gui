@@ -8,11 +8,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ur_gui::id::Id;
 use ur_gui::input::{Key, Modifiers, MouseButton, Route};
-use ur_gui::math::{Color, Dir, vec2};
+use ur_gui::math::{Color, Dir, Rect, vec2};
 use ur_gui::style::{Col, StyleVar};
 use ur_gui::{
-    Button, ChildFlags, Column, HoveredFlags, InputText, MultiSelectFlags, Plot, ProgressBar,
-    Selectable, SelectableFlags, Selection, Ui,
+    Button, ChildFlags, Column, HoveredFlags, InputText, Monitor, MultiSelectFlags, Plot,
+    ProgressBar, Selectable, SelectableFlags, Selection, Ui,
 };
 use ur_gui_test::Harness;
 
@@ -201,6 +201,7 @@ fn a_steady_frame_does_not_allocate() {
     values_do_not_allocate();
     tables_do_not_allocate();
     docking_does_not_allocate();
+    viewports_do_not_allocate();
 }
 
 fn build_docking(ui: &mut Ui) {
@@ -265,6 +266,57 @@ fn docking_does_not_allocate() {
         118 => ui.move_mouse([240.0, 300.0]),
         119 => ui.release(MouseButton::Left),
         _ => ui.move_mouse([240.0 + (i % 40) as f32, 300.0]),
+    });
+}
+
+/// Two windows docked outside of the application's window, and one with a menu that sticks out.
+fn viewports_do_not_allocate() {
+    let build = |ui: &mut Ui| {
+        build_docking(ui);
+        for (i, name) in ["Outside", "Next to it"].into_iter().enumerate() {
+            let window = ui
+                .window(name)
+                .default_pos([1000.0, 40.0 + i as f32 * 300.0]);
+            window.default_size([240.0, 200.0]).show(|ui| {
+                ui.button("Button");
+                ui.combo("List", "Entry").show(|ui| ui.text("Entry"));
+            });
+        }
+    };
+    let mut ui = Harness::new([800.0, 600.0], 1.0);
+    let rect = Rect::from_min_size([-200.0, -200.0], [1920.0, 1080.0]);
+    ui.ctx.set_viewports_supported(true);
+    ui.ctx.set_monitors([Monitor {
+        rect,
+        work_rect: rect,
+        scale: 1.25,
+    }]);
+    ui.settle(build);
+    ui.click([1020.0, 95.0], build);
+    let mut count = |what: &str, act: &mut dyn FnMut(&mut Harness, usize)| {
+        // The buffers get as large as they need to be.
+        for i in 0..200 {
+            act(&mut ui, i);
+            ui.frame(build);
+        }
+        assert!(ui.ctx.output().viewports.len() >= 2);
+        let before = COUNT.load(Ordering::Relaxed);
+        for i in 0..200 {
+            act(&mut ui, i);
+            ui.frame(build);
+        }
+        let count = COUNT.load(Ordering::Relaxed) - before;
+        assert_eq!(count, 0, "{count} allocations with {what}");
+    };
+    count("windows outside", &mut |_, _| {});
+    count("a moving mouse over windows outside", &mut |ui, i| {
+        ui.move_mouse([1010.0 + (i % 100) as f32, 60.0 + (i % 150) as f32]);
+    });
+    count("a window outside being dragged", &mut |ui, i| match i {
+        0 => ui.move_mouse([1100.0, 350.0]),
+        1 => ui.press(MouseButton::Left),
+        199 => ui.release(MouseButton::Left),
+        _ => ui.move_mouse([1100.0 + (i % 50) as f32, 350.0 + (i % 40) as f32]),
     });
 }
 

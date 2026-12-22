@@ -12,6 +12,7 @@ use crate::id::Id;
 use crate::input::{Modifiers, MouseButton};
 use crate::math::{Dir, Rect, Vec2, vec2};
 use crate::style::Col;
+use crate::viewport::ViewportId;
 use crate::window::{Role, WindowFlags, WindowIdx};
 
 /// The window that is being dragged: one by itself, or the one around a floating node.
@@ -219,9 +220,19 @@ impl Ui {
         } else {
             (inner, node)
         };
-        self.draw_drop_preview(window, node, payload, &inner);
-        self.draw_drop_preview(window, node, payload, &outer);
+        // The window that is dragged may have a viewport of its own in front.
+        let below = self.viewports.current;
+        let above = self.windows[payload].viewport.filter(|id| *id != below);
+        let above = above.filter(|_| !self.config.docking_transparent_window);
+        for viewport in [Some(below), above].into_iter().flatten() {
+            self.draw_drop_preview(viewport, window, node, payload, &inner);
+            self.draw_drop_preview(viewport, window, node, payload, &outer);
+        }
 
+        if drop == Drop::Now {
+            // Only once, even if the mouse is over another target now.
+            self.drag_drop.finish();
+        }
         if chosen.is_allowed && drop == Drop::Now {
             self.queue_dock_request(DockRequest::Dock {
                 window,
@@ -402,6 +413,7 @@ impl Ui {
     /// Ported from `DockNodePreviewDockRender`.
     fn draw_drop_preview(
         &mut self,
+        viewport: ViewportId,
         window: WindowIdx,
         node: Option<Id>,
         payload: WindowIdx,
@@ -431,13 +443,13 @@ impl Ui {
             let (outer, rounding) = (self.windows[window].rect(), self.windows[window].rounding);
             let separator = self.style.docking_separator_size;
             let corners = Corners::shared_with(rect, outer, separator);
-            self.foreground_draw_list()
+            self.foreground_of(viewport)
                 .rect(rect)
                 .rounding(rounding)
                 .corners(corners)
                 .fill(area);
             if shows_tabs {
-                self.draw_future_tabs(window, node, payload, preview);
+                self.draw_future_tabs(viewport, window, node, payload, preview);
             }
         }
 
@@ -450,7 +462,7 @@ impl Ui {
             let is_chosen = preview.is_over_box && preview.split == place;
             let inner = rect.expand(Vec2::splat(-inset));
             let center = self.grid.floor(inner.center());
-            let mut p = self.foreground_draw_list();
+            let mut p = self.foreground_of(viewport);
             p.rect(rect)
                 .rounding(rounding)
                 .fill(if is_chosen { active } else { idle });
@@ -470,6 +482,7 @@ impl Ui {
     /// The tabs of the window that is dragged, next to those that are there.
     fn draw_future_tabs(
         &mut self,
+        viewport: ViewportId,
         window: WindowIdx,
         node: Option<Id>,
         payload: WindowIdx,
@@ -512,7 +525,7 @@ impl Ui {
             let colors = self.windows[dragged].dock.colors;
             let name = std::mem::take(&mut self.windows[dragged].name);
             let clip = Rect::new(bar.min, bar.max);
-            self.draw_in_foreground(clip, |ui| {
+            self.draw_in_foreground(viewport, clip, |ui| {
                 ui.with_color(Col::Text, colors[0], |ui| {
                     let color = ui.with_opacity(colors[3]);
                     ui.draw_tab(rect, false, color);
@@ -537,16 +550,23 @@ impl Ui {
         width
     }
 
-    /// Lets functions that draw into the current window draw in front of everything.
-    fn draw_in_foreground(&mut self, clip: Rect, draw: impl FnOnce(&mut Self)) {
+    /// Lets functions that draw into the current window draw in front of everything in a viewport.
+    fn draw_in_foreground(
+        &mut self,
+        viewport: ViewportId,
+        clip: Rect,
+        draw: impl FnOnce(&mut Self),
+    ) {
         let current = self.current_window();
         let previous = self.windows[current].clip_rect;
-        std::mem::swap(&mut self.foreground, &mut self.windows[current].draw_list);
+        let foreground = &mut self.viewports[viewport].foreground;
+        std::mem::swap(foreground, &mut self.windows[current].draw_list);
         self.set_clip_rect(clip);
         draw(self);
-        let screen = self.viewport_rect();
+        let screen = self.viewports[viewport].rect();
         self.set_clip_rect(screen);
-        std::mem::swap(&mut self.foreground, &mut self.windows[current].draw_list);
+        let foreground = &mut self.viewports[viewport].foreground;
+        std::mem::swap(foreground, &mut self.windows[current].draw_list);
         self.windows[current].clip_rect = previous;
     }
 

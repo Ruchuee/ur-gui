@@ -81,11 +81,10 @@ let output: &FrameOutput = ctx.frame(|ui| build_ui(ui));
 
 `FrameOutput` carries:
 
-- draw data, for each viewport once there are several,
+- draw data for the main viewport, and a list of the other viewports, each with its own,
 - texture create, update and destroy requests,
 - platform requests: the cursor shape, where text is being typed, a link to open, and
-  whether it is time to save the settings; later also windows to create or move for
-  multi-viewport,
+  whether it is time to save the settings,
 - whether the UI wants mouse and keyboard input (so a host can route the rest
   to its own code),
 - a repaint hint: now, after a delay, or only on the next input
@@ -140,7 +139,8 @@ Rules that hold throughout the core:
 
 ## Coordinates and DPI
 
-All API coordinates and sizes are in logical pixels. Each viewport has a scale
+All API coordinates and sizes are in logical pixels, and positions count from the upper left
+corner of the main viewport. Each viewport has a scale
 factor. Layout happens in logical pixels; glyphs are rasterized at physical
 size, and glyph quads and antialiasing fringes are aligned to the physical
 pixel grid. A window dragged to a monitor with a different scale is laid out
@@ -188,6 +188,24 @@ nodes have to stay the same while windows are being added.
 A window remembers its node by its ID when it is closed, and nodes stay when there is no window
 in them, so that everything comes back to its place. Only when they are saved are those left out
 that no window remembers. In debug builds, the nodes are checked after each frame.
+
+## Viewports
+
+A viewport is a window of the operating system. A window of ur-gui either is in the main one, or
+in one that is there for it, along with its child windows, what is docked in it, and popups that
+fit into it. Which one is decided when it begins, in two steps: before the layout, going by the last
+frame, and once the size is known, since only then can it turn out not to fit.
+
+Everything keeps counting from the main viewport, so hardly any code has to know about viewports.
+What does depend on the viewport is the scale. A window in one with another scale has the style and
+the font put on the pixels of that when it begins, and gets back the ones from before when it ends.
+The scale of a viewport only changes between frames.
+
+Viewports have IDs of their own. Upstream uses that of the window, and changes it when another
+window takes over. That happens when windows are docked together or all but one are pulled out: the
+window of the system stays, and with it the mouse button that is held in it.
+
+What a platform has to do is in [backends.md](backends.md).
 
 ## Tables
 

@@ -78,7 +78,7 @@ the work is.
 | Logging/capturing | 248 | `debug::capture`. Returns a string instead of writing to a file or the clipboard. | 7 |
 | Settings | 431 | `context::settings`. Discarding old entries is not ported. | 5 |
 | Localization | 11 | `context` | 7 |
-| Viewports, platform windows | 1,117 | `viewport` | 10 |
+| Viewports, platform windows | 1,117 | `viewport`. Function tables became `ViewportOutput` and `ViewportEvent`, desktop coordinates are not ported. The transparency of whole windows (`Platform_SetWindowAlpha`) is not either. | 10 |
 | Docking | 3,982 | `docking`. The menu of a group cannot be replaced by the application (`DockNodeWindowMenuHandler`). | 9 |
 | Platform dependent helpers | 241 | Moves to platform backends. | 2 |
 | Metrics/debugger window | 1,893 | `debug` | 12 |
@@ -172,7 +172,7 @@ Each milestone ends with something that runs.
 | 7 | Widgets | Everything in `imgui_widgets.cpp`, popups, tooltips, menus, keyboard navigation, drag and drop, multi-select, the clipper and text filter. | Done. |
 | 8 | Tables | `tables`. | Done. |
 | 9 | Docking | `docking`. | Done. |
-| 10 | Multi-viewport | `viewport`, and viewport support in winit, wgpu and ash. | Windows can be dragged out of the main window on Windows, X11 and macOS. |
+| 10 | Multi-viewport | `viewport`, and viewport support in winit, wgpu and ash. | Done. Tried on X11; Windows and macOS are only known to compile. |
 | 11 | Looks | Text stages 4 and 5 (LCD, color glyphs), shadows, gradients, animated widgets, the default theme. | The demo in the default theme, with LCD text on an opaque window and greyscale on a transparent one. |
 | 12 | Completion | Text stage 6 (the cursor in right-to-left text), debug tools, the rest of the demo, and optionally dirty-region rendering. | Feature parity with the pinned upstream. |
 
@@ -208,6 +208,10 @@ There is no comparison against C++ output. ur-gui is tested on its own terms.
   validation layer, including its synchronization checks, and fail on every
   message. Without the layer they still run, but say that usage is not checked.
   `VK_ADD_LAYER_PATH` tells the loader where to find one that is not installed.
+- **A desktop.** Tests of viewports pretend that there are monitors, and that windows are where
+  they were asked to be. What a real window system does cannot be tested that way: run the demo on
+  one. A virtual one works, too: `Xvfb` with a window manager, `xdotool` as the user, and the
+  demo with the argument `x11`.
 - **SPIR-V.** A test compiles the shader and compares it with the checked-in
   files. `UPDATE_SPIRV=1 cargo test -p ur-gui spirv` rewrites them, after a change
   to the WGSL or an update of naga.

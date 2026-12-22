@@ -20,3 +20,9 @@ open = "5.4"
 [target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
 # On Wayland, only what has a window gets the clipboard.
 smithay-clipboard = "0.7"
+# Where the mouse is on the desktop, and which part of that is free. The version of winit.
+x11rb = "0.13"
+
+[target.'cfg(windows)'.dependencies]
+# The same for Windows.
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }

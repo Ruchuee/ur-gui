@@ -7,12 +7,12 @@ use std::any::Any;
 
 use crate::Ui;
 use crate::docking::DraggedWindow;
-use crate::draw::Painter;
 use crate::id::Id;
 use crate::input::{Key, MouseButton};
 use crate::item::ItemStatus;
 use crate::math::{Rect, Vec2};
 use crate::style::Col;
+use crate::viewport::ViewportId;
 
 bitflags::bitflags! {
     /// How [`Ui::drag_source_with`] and [`Ui::drop_target_with`] behave.
@@ -100,6 +100,15 @@ impl DragDrop {
 
     pub fn is_active(&self) -> bool {
         self.active.is_some()
+    }
+
+    /// It has been dropped.
+    pub fn finish(&mut self) {
+        let active = self.active.take();
+        // Values of the application are its own business.
+        self.spare_payload = active
+            .and_then(|active| active.payload)
+            .filter(|payload| payload.is::<DraggedWindow>());
     }
 
     fn set_payload<T: Any + Send>(&mut self, value: T) {
@@ -363,11 +372,14 @@ impl Ui {
     pub fn drop_target_background<T: Any + Send>(&mut self, flags: DragDropFlags) -> Option<T> {
         if !self.is_dragging::<T>()
             || self.windows.hovered.is_some()
-            || self.input.mouse_pos().is_none()
+            || self.viewports.under_mouse != ViewportId::MAIN
         {
             return None;
         }
-        let screen = self.viewport_rect();
+        let screen = Rect::from_min_size(Vec2::ZERO, self.display_size);
+        if !self.is_mouse_in(screen) {
+            return None;
+        }
         self.accept_drop(screen, screen, Id::new("#Background"), flags)
     }
 
@@ -493,12 +505,17 @@ impl Ui {
         );
         let fill = self.color(Col::DragDropTargetBg);
         let stroke = self.color(Col::DragDropTarget);
-        let screen = self.viewport_rect();
+        let main = Rect::from_min_size(Vec2::ZERO, self.display_size);
+        let is_background = clip == main;
+        let screen = if is_background {
+            main
+        } else {
+            self.viewport_rect()
+        };
         // Cut off first, so that one can see that there is more of it.
         let rect = rect.intersect(clip).expand(Vec2::splat(padding));
-        let is_background = clip == screen;
         let mut p = if is_background {
-            Painter::new(&mut self.foreground, &mut self.shared)
+            self.foreground_of(ViewportId::MAIN)
         } else {
             self.draw_list()
         };
@@ -545,11 +562,7 @@ impl Ui {
             .is_none_or(|button| !self.input.is_mouse_down(button));
         let expires = active.flags.contains(DragDropFlags::AUTO_EXPIRE) || is_released;
         if is_source_gone && expires {
-            let active = self.drag_drop.active.take();
-            // Values of the application are its own business.
-            self.drag_drop.spare_payload = active
-                .and_then(|active| active.payload)
-                .filter(|payload| payload.is::<DraggedWindow>());
+            self.drag_drop.finish();
             self.repaint.now();
             return;
         }

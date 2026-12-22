@@ -114,7 +114,7 @@ impl Ui {
         let outer = self.border_hover_padding();
 
         // Edges that are moved out of sight could not be moved back.
-        let mut limits = self.window_visibility_rect();
+        let mut limits = self.window_visibility_rect(idx);
         if self.moves_by_title_bar(idx) {
             limits.min.y -= self.windows[idx].title_bar_height;
         }

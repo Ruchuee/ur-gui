@@ -48,12 +48,20 @@
 //!
 //! The renderer allocates from the device directly: once per texture, of which there are
 //! normally one or two, and once or twice per frame in flight.
+//!
+//! # Windows outside of the application's window
+//!
+//! If the platform lets windows of ur-gui have windows of their own, [`ViewportSwapchains`] draws
+//! into those. It is the only part that submits and presents, and it needs the extension
+//! `VK_KHR_swapchain`.
 
 mod callback;
 mod gpu;
 mod pipeline;
 mod renderer;
+mod viewports;
 
 pub use callback::{CallbackInfo, RenderCallback};
 pub use pipeline::RenderTarget;
 pub use renderer::{Renderer, RendererOptions};
+pub use viewports::{ViewportContext, ViewportSwapchains};

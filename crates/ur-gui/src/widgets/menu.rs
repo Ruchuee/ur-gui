@@ -8,6 +8,7 @@ use crate::math::{Dir, Rect, Vec2, vec2};
 use crate::nav::{MoveFlags, NavLayer};
 use crate::popup::PopupFlags;
 use crate::style::{Col, StyleVar};
+use crate::viewport::ViewportId;
 use crate::widgets::selectable::SelectableFlags;
 use crate::widgets::{ButtonFlags, Selectable};
 use crate::window::{Cond, Role, WindowFlags, WindowIdx, WindowRequest};
@@ -368,6 +369,7 @@ impl Ui {
             self.repaint.now();
         }
         let request = WindowRequest {
+            viewport: Some(ViewportId::MAIN),
             pos: Some((Vec2::ZERO, Cond::Always, Vec2::ZERO)),
             size: Some((vec2(self.display_size.x, self.frame_height()), Cond::Always)),
             menu_bar_offset: vec2(safe.x, (safe.y - padding.y).max(0.0)),

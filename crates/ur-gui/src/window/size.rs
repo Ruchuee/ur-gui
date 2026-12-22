@@ -126,7 +126,7 @@ impl Ui {
         let max = if window.is_child {
             Vec2::splat(f32::INFINITY)
         } else {
-            self.display_size - self.style.display_safe_area_padding * 2.0
+            self.available_for_window(idx) - self.style.display_safe_area_padding * 2.0
         };
         if window.role == Role::Tooltip {
             return desired.min(max);
@@ -167,7 +167,7 @@ impl Ui {
 
     /// Keeps a part of the window visible that the user can move it by.
     pub(super) fn clamp_window_pos(&mut self, idx: WindowIdx) {
-        let visible = self.window_visibility_rect();
+        let visible = self.window_visibility_rect(idx);
         let by_title_bar = self.moves_by_title_bar(idx);
         let frame_height = self.frame_height();
         let window = &mut self.windows[idx];
@@ -191,11 +191,11 @@ impl Ui {
     }
 
     /// A window has to reach into this.
-    pub(super) fn window_visibility_rect(&self) -> crate::math::Rect {
+    pub(super) fn window_visibility_rect(&self, idx: WindowIdx) -> crate::math::Rect {
         let style = &self.style;
         let margin = style
             .display_window_padding
             .max(style.display_safe_area_padding);
-        self.work_rect().expand(-margin)
+        self.window_limits(idx).expand(-margin)
     }
 }

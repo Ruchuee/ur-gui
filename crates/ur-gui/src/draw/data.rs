@@ -65,6 +65,19 @@ pub struct ScissorRect {
     pub height: u32,
 }
 
+impl ScissorRect {
+    /// The part of it that is in a target of this size, if there is any.
+    pub fn within(self, [width, height]: [u32; 2]) -> Option<Self> {
+        let width = self.width.min(width.saturating_sub(self.x));
+        let height = self.height.min(height.saturating_sub(self.y));
+        (width > 0 && height > 0).then_some(Self {
+            width,
+            height,
+            ..self
+        })
+    }
+}
+
 /// Everything a renderer needs to draw one viewport.
 ///
 /// Ported from `ImDrawData`. Upstream points at the draw lists; this owns the geometry, so
@@ -175,5 +188,20 @@ mod tests {
         );
         assert_eq!(data.scissor(Rect::new([0.0, 0.0], [100.0, 40.0])), None);
         assert_eq!(data.scissor(Rect::NOTHING), None);
+    }
+
+    #[test]
+    fn scissor_is_cut_to_a_smaller_target() {
+        let rect = ScissorRect {
+            x: 10,
+            y: 20,
+            width: 30,
+            height: 40,
+        };
+        assert_eq!(rect.within([100, 100]), Some(rect));
+        let cut = ScissorRect { width: 15, ..rect };
+        assert_eq!(rect.within([25, 100]), Some(cut));
+        assert_eq!(rect.within([10, 100]), None);
+        assert_eq!(rect.within([100, 5]), None);
     }
 }

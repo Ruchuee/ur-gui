@@ -3,22 +3,22 @@
 //! A [`Platform`] goes with one window of the application, which owns the window and the
 //! event loop. It translates [`WindowEvent`]s into [`Event`]s, tells the [`Context`] the size and
 //! the scale factor, sets the mouse cursor, and lets the event loop sleep for as long as nothing
-//! changes. [`SystemClipboard`] connects the clipboard. Additional windows follow once the core
-//! asks for them.
+//! changes. [`SystemClipboard`] connects the clipboard.
 //!
 //! ```no_run
 //! # use std::sync::Arc;
 //! # use ur_gui::Context;
 //! # use ur_gui_winit::Platform;
-//! # use winit::{event::WindowEvent, event_loop::ActiveEventLoop, window::Window};
+//! # use winit::{event::WindowEvent, event_loop::ActiveEventLoop};
+//! # use winit::window::{Window, WindowId};
 //! # struct App { window: Arc<Window>, platform: Platform, ctx: Context }
 //! # impl App {
-//! fn window_event(&mut self, event: WindowEvent) {
-//!     if self.platform.window_event(&event, &mut self.ctx) {
-//!         self.window.request_redraw();
+//! fn window_event(&mut self, id: WindowId, event: WindowEvent) {
+//!     if self.platform.window_event(id, &event, &mut self.ctx) {
+//!         self.platform.request_redraw(&self.window);
 //!     }
 //!     if event == WindowEvent::RedrawRequested {
-//!         self.platform.begin_frame(&mut self.ctx);
+//!         self.platform.begin_frame(&self.window, &mut self.ctx);
 //!         let output = self.ctx.frame(|ui| ui.text("Hello"));
 //!         self.platform.end_frame(output, &self.window);
 //!         // Draw `output` with the renderer.
@@ -33,29 +33,69 @@
 //!
 //! For [`RepaintHandle`](ur_gui::RepaintHandle)s to work, let them wake the event loop with
 //! `ctx.set_waker(move || window.request_redraw())`.
+//!
+//! # Windows outside of the application's window
+//!
+//! After [`Platform::enable_viewports`], windows of ur-gui can be dragged out of the application's
+//! window, and get one of their own. That takes two more steps in each frame, after
+//! [`Platform::end_frame`]:
+//!
+//! ```no_run
+//! # use std::sync::Arc;
+//! # use ur_gui::FrameOutput;
+//! # use ur_gui_winit::Platform;
+//! # use winit::{event_loop::ActiveEventLoop, window::Window};
+//! # fn draw(window: &Window, output: &ur_gui::ViewportOutput) {}
+//! # fn frame(platform: &mut Platform, output: &FrameOutput, window: &Window,
+//! #     event_loop: &ActiveEventLoop) -> Result<(), winit::error::OsError> {
+//! platform.show_viewports(output, window, event_loop)?;
+//! for viewport in &output.viewports {
+//!     if let Some(window) = platform.viewport_window(viewport.id) {
+//!         // `ur-gui-wgpu` and `ur-gui-ash` have something for this.
+//!         draw(window, viewport);
+//!     }
+//! }
+//! # Ok(()) }
+//! ```
+//!
+//! This works on Windows, macOS and X11. Wayland does not let programs decide where their windows
+//! are, so everything stays in the application's window there.
 
-// Only the clipboard needs it, to share the connection of the window with Wayland.
+// The clipboard needs it, to share the connection of the window with Wayland, and so do questions
+// that only Windows can answer.
 #![deny(unsafe_code)]
 
 mod clipboard;
+mod desktop;
 mod keys;
+mod system;
+mod viewports;
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub use clipboard::SystemClipboard;
 use ur_gui::input::{Event, Key, Modifiers, MouseButton, WheelDelta};
 use ur_gui::math::{Vec2, vec2};
-use ur_gui::{Context, FrameOutput, MouseCursor, Repaint, TextInputArea};
-use winit::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
+use ur_gui::{
+    Context, FrameOutput, MouseCursor, Repaint, TextInputArea, ViewportEvent, ViewportId,
+};
+use viewports::Viewports;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::error::OsError;
 use winit::event::{ElementState, Ime, KeyEvent, MouseScrollDelta, WindowEvent};
-use winit::event_loop::ControlFlow;
+use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{ModifiersState, PhysicalKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
-use winit::window::{CursorIcon, Window};
+use winit::window::{CursorIcon, Window, WindowId};
 
-/// Connects a winit window to ur-gui.
-#[derive(Clone, Debug)]
+/// How long to wait for the next frame while the window is minimized. Nothing else slows down then.
+const MINIMIZED_INTERVAL: Duration = Duration::from_millis(16);
+
+/// Connects a winit window to ur-gui, and the windows that ur-gui needs in addition to it.
+#[derive(Debug)]
 pub struct Platform {
+    window: WindowId,
     size: PhysicalSize<u32>,
     scale: f32,
     /// What each held key was reported as. Its release has to be reported as the same, even
@@ -70,15 +110,18 @@ pub struct Platform {
     text_input: Option<TextInputArea>,
     /// When the next frame is needed without anything happening.
     wake_at: Option<Instant>,
+    /// If there can be any.
+    viewports: Option<Viewports>,
 }
 
 impl Platform {
     pub fn new(window: &Window) -> Self {
-        Self::with_size(window.inner_size(), window.scale_factor())
+        Self::with_size(window.id(), window.inner_size(), window.scale_factor())
     }
 
-    fn with_size(size: PhysicalSize<u32>, scale: f64) -> Self {
+    fn with_size(window: WindowId, size: PhysicalSize<u32>, scale: f64) -> Self {
         Self {
+            window,
             size,
             scale: scale as f32,
             held_keys: Vec::new(),
@@ -88,7 +131,20 @@ impl Platform {
             cursor: MouseCursor::Arrow,
             text_input: None,
             wake_at: None,
+            viewports: None,
         }
+    }
+
+    /// Lets windows of ur-gui leave the application's window, if the system allows that. Returns
+    /// whether it does. The application then has to call
+    /// [`show_viewports`](Self::show_viewports) in each frame.
+    pub fn enable_viewports(&mut self, event_loop: &ActiveEventLoop, ctx: &mut Context) -> bool {
+        if self.viewports.is_none() {
+            self.viewports = Viewports::new(event_loop);
+        }
+        let is_supported = self.viewports.is_some();
+        ctx.set_viewports_supported(is_supported);
+        is_supported
     }
 
     /// The size of the window's content in logical pixels, for
@@ -108,44 +164,142 @@ impl Platform {
         self.scale
     }
 
-    /// Prepares for a frame in the window.
-    pub fn begin_frame(&self, ctx: &mut Context) {
-        ctx.set_display(self.size(), self.scale);
+    /// Prepares for a frame.
+    pub fn begin_frame(&mut self, window: &Window, ctx: &mut Context) {
+        let (size, scale) = (self.size(), self.scale);
+        let Some(viewports) = &mut self.viewports else {
+            ctx.set_display(size, scale);
+            return;
+        };
+        if viewports.begin_frame(window, size, scale, ctx) {
+            // Their releases go to somebody else.
+            self.held_keys.clear();
+            self.held_buttons = 0;
+        }
+        if self.left_window && viewports.captured.is_none() {
+            self.left_window = false;
+            viewports.mouse_left(ctx);
+        }
+        // A minimized window may have no size, but it will come back.
+        if !viewports.is_main_minimized() || size.x > 0.0 && size.y > 0.0 {
+            ctx.set_display(size, scale);
+        }
+    }
+
+    /// Creates, moves and closes the windows in addition to the main one, so that they are as ur-gui
+    /// wants them to be. Call it after [`end_frame`](Self::end_frame), and draw into them after
+    /// that.
+    pub fn show_viewports(
+        &mut self,
+        output: &FrameOutput,
+        window: &Window,
+        event_loop: &ActiveEventLoop,
+    ) -> Result<(), OsError> {
+        let Some(viewports) = &mut self.viewports else {
+            return Ok(());
+        };
+        viewports.show(event_loop, &output.viewports, window)?;
+        for other in &mut viewports.windows {
+            set_cursor(&other.window, &mut other.cursor, output.cursor);
+        }
+        if let Some(id) = output.focus_viewport {
+            let other = viewports.get(id).map(|other| &*other.window);
+            other.unwrap_or(window).focus_window();
+        }
+        Ok(())
+    }
+
+    /// The window of a viewport. The main viewport is not here, since its window belongs to the
+    /// application.
+    pub fn viewport_window(&self, id: ViewportId) -> Option<&Arc<Window>> {
+        let other = self.viewports.as_ref()?.get(id)?;
+        Some(&other.window)
+    }
+
+    /// Asks for a frame, by an event that may go to any of the windows.
+    pub fn request_redraw(&self, window: &Window) {
+        self.window_for_redraw(window).request_redraw();
+    }
+
+    fn window_for_redraw<'a>(&'a self, window: &'a Window) -> &'a Window {
+        match &self.viewports {
+            Some(viewports) => viewports.window_for_redraw(window),
+            None => window,
+        }
     }
 
     /// Does what a frame asks for: sets the mouse cursor, tells input methods where text is
     /// typed, opens links, and requests another frame if there has to be one right away.
     pub fn end_frame(&mut self, output: &FrameOutput, window: &Window) {
-        if output.cursor != self.cursor {
-            self.cursor = output.cursor;
-            window.set_cursor_visible(output.cursor != MouseCursor::Hidden);
-            window.set_cursor(translate_cursor(output.cursor));
-        }
+        set_cursor(window, &mut self.cursor, output.cursor);
         if output.text_input != self.text_input {
-            if output.text_input.is_some() != self.text_input.is_some() {
-                window.set_ime_allowed(output.text_input.is_some());
-            }
-            if let Some(TextInputArea { cursor }) = output.text_input {
-                let (pos, size) = (cursor.min, cursor.size());
-                window.set_ime_cursor_area(
-                    LogicalPosition::new(pos.x, pos.y),
-                    LogicalSize::new(size.x, size.y),
-                );
-            }
-            self.text_input = output.text_input;
+            self.update_text_input(output.text_input, window);
         }
         if let Some(pos) = output.set_mouse_pos {
+            let mut others = self
+                .viewports
+                .iter()
+                .flat_map(|viewports| &viewports.windows);
             // Not all platforms allow it, Wayland for example. Then it stays where it is.
-            let _ = window.set_cursor_position(LogicalPosition::new(pos.x, pos.y));
+            let _ = match others.find(|other| other.contains(pos)) {
+                Some(other) => (other.window)
+                    .set_cursor_position(physical_position(other.to_inside(pos), other.scale)),
+                None => window.set_cursor_position(physical_position(pos, self.scale)),
+            };
         }
         if let Some(url) = &output.open_url {
             // If there is no browser, nothing happens.
             let _ = open::that_detached(url);
         }
-        self.wake_at = wake_time(output.repaint, Instant::now());
-        if output.repaint == Repaint::Now {
-            window.request_redraw();
+        let now = Instant::now();
+        self.wake_at = wake_time(output.repaint, now);
+        let viewports = self.viewports.as_ref();
+        let follows_mouse = viewports.is_some_and(Viewports::follows_mouse);
+        if output.repaint == Repaint::Now || follows_mouse {
+            if viewports.is_some_and(Viewports::is_main_minimized) {
+                self.wake_at = Some(now + MINIMIZED_INTERVAL);
+            } else {
+                window.request_redraw();
+            }
         }
+    }
+
+    /// Tells the input method which window it is needed in, and where.
+    fn update_text_input(&mut self, area: Option<TextInputArea>, window: &Window) {
+        let window_of = |id: ViewportId| {
+            let other = self
+                .viewports
+                .as_ref()
+                .and_then(|viewports| viewports.get(id));
+            match other {
+                Some(other) => Some((&*other.window, other.scale, other.to_inside(Vec2::ZERO))),
+                None if id == ViewportId::MAIN => Some((window, self.scale, Vec2::ZERO)),
+                // Its window is about to be created.
+                None => None,
+            }
+        };
+        let (before, now) = (
+            self.text_input.map(|area| area.viewport),
+            area.map(|a| a.viewport),
+        );
+        if before != now {
+            if let Some((window, ..)) = before.and_then(window_of) {
+                window.set_ime_allowed(false);
+            }
+            if let Some((window, ..)) = now.and_then(window_of) {
+                window.set_ime_allowed(true);
+            }
+        }
+        if let Some(TextInputArea { cursor, viewport }) = area
+            && let Some((window, scale, offset)) = window_of(viewport)
+        {
+            let size = cursor.size() * scale;
+            window.set_ime_cursor_area(
+                physical_position(cursor.min + offset, scale),
+                PhysicalSize::new(size.x, size.y),
+            );
+        }
+        self.text_input = area;
     }
 
     /// Requests a frame if the time has come for one, and returns how long the event loop may
@@ -154,26 +308,98 @@ impl Platform {
     pub fn control_flow(&mut self, window: &Window) -> ControlFlow {
         if self.wake_at.is_some_and(|time| time <= Instant::now()) {
             self.wake_at = None;
-            window.request_redraw();
+            self.request_redraw(window);
         }
         self.wake_at
             .map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
     }
 
-    /// Takes note of a window event and tells ur-gui what it needs to know. Call it with every
-    /// event of the window. Returns whether a frame is needed.
-    pub fn window_event(&mut self, event: &WindowEvent, ctx: &mut Context) -> bool {
+    /// Takes note of a window event and tells ur-gui what it needs to know. Call it with all window
+    /// events; those of windows that are not related to ur-gui have no effect. Returns whether a
+    /// frame is needed.
+    pub fn window_event(
+        &mut self,
+        window: WindowId,
+        event: &WindowEvent,
+        ctx: &mut Context,
+    ) -> bool {
         let mut needs_frame = matches!(
             event,
             WindowEvent::Resized(_)
                 | WindowEvent::ScaleFactorChanged { .. }
                 | WindowEvent::Occluded(false)
         );
-        self.translate(event, |event| {
-            ctx.push_event(event);
-            needs_frame = true;
-        });
+        let viewports = self.viewports.as_ref();
+        let id = if window == self.window {
+            ViewportId::MAIN
+        } else if let Some(other) = viewports.and_then(|viewports| viewports.find(window)) {
+            other.id
+        } else {
+            return false;
+        };
+        if self.viewports.is_some() {
+            needs_frame |= matches!(event, WindowEvent::Moved(_));
+            if self.viewport_event(id, event, ctx) {
+                return true;
+            }
+        }
+        // The size of others is asked for at the start of a frame.
+        let is_about_size = matches!(
+            event,
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+        );
+        if id == ViewportId::MAIN || !is_about_size {
+            self.translate(event, |event| {
+                ctx.push_event(event);
+                needs_frame = true;
+            });
+        }
         needs_frame
+    }
+
+    /// Deals with events that mean something else if there are several windows. Returns whether that
+    /// was one.
+    fn viewport_event(&mut self, id: ViewportId, event: &WindowEvent, ctx: &mut Context) -> bool {
+        let Some(viewports) = &mut self.viewports else {
+            return false;
+        };
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                self.left_window = false;
+                viewports.mouse_moved(id, *position, self.scale, ctx);
+            }
+            // It may enter another one right away.
+            WindowEvent::CursorEntered { .. } => self.left_window = false,
+            WindowEvent::CursorLeft { .. } => self.left_window = true,
+            WindowEvent::MouseInput { state, button, .. } => {
+                let Some(button) = translate_button(*button) else {
+                    return true;
+                };
+                let pressed = *state == ElementState::Pressed;
+                if pressed {
+                    self.held_buttons += 1;
+                    viewports.captured.get_or_insert(id);
+                } else {
+                    self.held_buttons = self.held_buttons.saturating_sub(1);
+                    if viewports.follows_mouse() {
+                        viewports.ask_for_mouse(ctx);
+                    }
+                    if self.held_buttons == 0 {
+                        viewports.captured = None;
+                    }
+                }
+                ctx.push_event(Event::MouseButton { button, pressed });
+            }
+            WindowEvent::Focused(focused) => {
+                // Keys and buttons that are held stay so from one window to the other.
+                viewports.focus_changed(id, *focused, ctx);
+            }
+            WindowEvent::CloseRequested if id != ViewportId::MAIN => {
+                ctx.push_viewport_event(id, ViewportEvent::CloseRequested);
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Takes note of a window event and passes on what it means for ur-gui, which may be
@@ -317,6 +543,18 @@ fn wake_time(repaint: Repaint, now: Instant) -> Option<Instant> {
     }
 }
 
+fn physical_position(pos: Vec2, scale: f32) -> PhysicalPosition<f32> {
+    let pos = pos * scale;
+    PhysicalPosition::new(pos.x, pos.y)
+}
+
+fn set_cursor(window: &Window, current: &mut MouseCursor, wanted: MouseCursor) {
+    if std::mem::replace(current, wanted) != wanted {
+        window.set_cursor_visible(wanted != MouseCursor::Hidden);
+        window.set_cursor(translate_cursor(wanted));
+    }
+}
+
 fn translate_cursor(cursor: MouseCursor) -> CursorIcon {
     match cursor {
         MouseCursor::TextInput => CursorIcon::Text,
@@ -355,7 +593,7 @@ fn translate_modifiers(state: ModifiersState) -> Modifiers {
 
 #[cfg(test)]
 mod tests {
-    use winit::dpi::PhysicalPosition;
+
     use winit::event::{DeviceId, TouchPhase};
     use winit::keyboard::KeyCode;
 
@@ -363,8 +601,10 @@ mod tests {
 
     const DEVICE: DeviceId = DeviceId::dummy();
 
+    const WINDOW: WindowId = WindowId::dummy();
+
     fn platform() -> Platform {
-        Platform::with_size(PhysicalSize::new(300, 150), 1.5)
+        Platform::with_size(WINDOW, PhysicalSize::new(300, 150), 1.5)
     }
 
     fn events(platform: &mut Platform, event: WindowEvent) -> Vec<Event> {
@@ -460,13 +700,13 @@ mod tests {
     fn events_reach_the_context_and_call_for_a_frame() {
         let mut platform = platform();
         let mut ctx = Context::new();
-        platform.begin_frame(&mut ctx);
+        ctx.set_display(platform.size(), platform.scale());
         ctx.frame(|ui| assert_eq!(ui.display_size(), vec2(200.0, 100.0)));
-        assert!(platform.window_event(&button(ElementState::Pressed), &mut ctx));
-        assert!(!platform.window_event(&WindowEvent::CloseRequested, &mut ctx));
+        assert!(platform.window_event(WINDOW, &button(ElementState::Pressed), &mut ctx));
+        assert!(!platform.window_event(WINDOW, &WindowEvent::CloseRequested, &mut ctx));
         let resized = WindowEvent::Resized(PhysicalSize::new(600, 300));
-        assert!(platform.window_event(&resized, &mut ctx));
-        platform.begin_frame(&mut ctx);
+        assert!(platform.window_event(WINDOW, &resized, &mut ctx));
+        ctx.set_display(platform.size(), platform.scale());
         ctx.frame(|ui| {
             assert!(ui.input().is_mouse_clicked(MouseButton::Left));
             assert_eq!(ui.display_size(), vec2(400.0, 200.0));

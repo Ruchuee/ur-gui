@@ -281,6 +281,21 @@ ui.window("Files").show(|ui| ...);   // shown as always, wherever it is docked
 - `DockFlags` limit what the user can do.
 - `ui.dock_tab_bar(id, ...)` adds buttons to the tabs.
 
+## Windows outside of the application's window
+
+Where the platform and the application support it, a window that is dragged out of the
+application's window gets one of the system. No code for the windows has to change, and
+`Config::viewports` turns it off. With `ur-gui-winit`, the application calls
+`Platform::enable_viewports` once and `Platform::show_viewports` in each frame, and draws
+`FrameOutput::viewports` with what its renderer has for that.
+
+- Positions always count from the upper left corner of the application's window. Outside of it, they
+  are negative or larger than `ui.display_size()`.
+- `.viewport(ViewportId::MAIN)` keeps a window inside.
+- `WindowClass::own_viewport()` gives a window one of the system even if it is inside.
+- `ui.viewport()` describes the one that the current window is in, `ui.main_viewport()` the
+  application's, and `ui.viewports()` all of them.
+
 ## Querying the last item
 
 `ui.item()` returns the state of the most recently submitted item: hovered,
@@ -370,6 +385,10 @@ after the thing they open.
 | `DockBuilderSplitNode`, `DockBuilderDockWindow` | `.default_layout(...)` with `split` and `add` |
 | `DockBuilderCopyDockSpace` | `ui.copy_dock_space(from, to, windows)` |
 | `SetNextWindowDockID`, `GetWindowDockID` | `.default_dock(id)`, `.dock(id)`, `ui.window_dock_id()` |
+| `GetMainViewport`, `GetWindowViewport` | `ui.main_viewport()`, `ui.viewport()` |
+| `SetNextWindowViewport` | `.viewport(id)` |
+| `ConfigViewportsNoAutoMerge`, `ImGuiViewportFlags_NoAutoMerge` | `Config::viewports_merge`, `WindowClass::own_viewport()` |
+| `UpdatePlatformWindows`, `RenderPlatformWindowsDefault` | `FrameOutput::viewports`, applied by the backends |
 | `SetNextWindowClass` | `.class(WindowClass::new(name))` |
 | `ImGuiDockNodeFlags_KeepAliveOnly` | `ui.dock_space(name).keep()` |
 | `SetKeyboardFocusHere`, `SetItemDefaultFocus` | `ui.focus_next_item()`, `ui.set_default_focus()` |
@@ -417,4 +436,4 @@ moves when a window opens.
 
 `ui.draw_list()` gives a `Painter` for the current window's draw list.
 `ui.background_draw_list()` and `ui.foreground_draw_list()` draw behind and in
-front of all windows. The drawing API is in [rendering.md](rendering.md).
+front of all windows in the same viewport. The drawing API is in [rendering.md](rendering.md).

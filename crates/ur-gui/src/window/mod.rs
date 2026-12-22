@@ -28,6 +28,7 @@ use crate::id::{Id, Storage};
 use crate::item::{ItemStatus, LastItem};
 use crate::layout::LayoutState;
 use crate::math::{PixelGrid, Rect, Vec2};
+use crate::viewport::{EnteredViewport, ViewportId};
 
 bitflags::bitflags! {
     /// What a window looks like and can do. Methods of [`Window`] set the common ones.
@@ -215,8 +216,8 @@ pub(crate) fn saved_name(name: &str) -> &str {
     name.rfind("###").map_or(name, |at| &name[at..])
 }
 
-/// Everything that is remembered of a window. All rectangles and positions are in the
-/// coordinates of the viewport.
+/// Everything that is remembered of a window. All rectangles and positions count from the main
+/// viewport, whichever one the window is in.
 ///
 /// ```text
 /// outer rect:     pos and size
@@ -315,6 +316,15 @@ pub(crate) struct WindowState {
     /// The mouse goes through it here.
     pub hole: Option<Rect>,
     pub dock: WindowDock,
+
+    /// `None` if that has to be decided when it begins.
+    pub viewport: Option<ViewportId>,
+    /// The viewport is there for this window.
+    pub owns_viewport: bool,
+    /// It may reach beyond the viewport, on this monitor.
+    pub monitor: Option<usize>,
+    /// That of the viewport.
+    grid: PixelGrid,
 
     pos_allowed: Allowed,
     size_allowed: Allowed,
@@ -420,6 +430,10 @@ impl WindowState {
             begin_order: 0,
             hole: None,
             dock: WindowDock::default(),
+            viewport: None,
+            owns_viewport: false,
+            monitor: None,
+            grid: PixelGrid::new(1.0),
             border_hovered: None,
             border_held: None,
             pos_allowed: Allowed(Cond::ALL),
@@ -455,6 +469,23 @@ impl WindowState {
 
     pub fn rect(&self) -> Rect {
         Rect::from_min_size(self.pos, self.size)
+    }
+
+    /// Moves it along with everything that is known about it from the last frame.
+    pub fn translate(&mut self, offset: Vec2) {
+        self.pos += offset;
+        self.layout.translate(offset);
+        for rect in [
+            &mut self.outer_clipped,
+            &mut self.inner_rect,
+            &mut self.inner_clip,
+            &mut self.work_rect,
+            &mut self.content_region,
+            &mut self.clip_rect,
+        ] {
+            *rect = rect.translate(offset);
+        }
+        self.hole = self.hole.map(|hole| hole.translate(offset));
     }
 
     pub fn title_bar_rect(&self) -> Rect {
@@ -560,6 +591,7 @@ struct StackEntry {
     /// Restored when the window ends.
     parent_last_item: LastItem,
     clip_rect: Rect,
+    entered: EnteredViewport,
 }
 
 #[derive(Debug, Default)]
@@ -773,12 +805,13 @@ impl Windows {
         }
     }
 
-    /// Hands over the draw lists of all windows, from back to front. `dim` is drawn right behind
-    /// the window that goes with it.
+    /// Hands over the draw lists of all windows in a viewport, from back to front. `dim` is drawn
+    /// right behind the window that goes with it.
     ///
     /// `front` are drawn after the others, whatever their order is.
     pub fn draw(
         &mut self,
+        viewport: ViewportId,
         data: &mut DrawData,
         mut dim: Option<(WindowIdx, &mut DrawList)>,
         front: [Option<WindowIdx>; 2],
@@ -798,18 +831,21 @@ impl Windows {
                 if let Some((_, list)) = dim.take_if(|(behind, _)| *behind == idx) {
                     data.add_list(list);
                 }
-                self.draw_with_children(idx, data);
+                self.draw_with_children(idx, viewport, data);
             }
         }
     }
 
-    fn draw_with_children(&mut self, idx: WindowIdx, data: &mut DrawData) {
+    fn draw_with_children(&mut self, idx: WindowIdx, viewport: ViewportId, data: &mut DrawData) {
         if !self[idx].is_visible() {
             return;
         }
-        data.add_list(&mut self[idx].draw_list);
+        if self[idx].viewport == Some(viewport) {
+            data.add_list(&mut self[idx].draw_list);
+        }
+        // Menus may be somewhere else than the one that opens them.
         for i in 0..self[idx].layout.children.len() {
-            self.draw_with_children(self[idx].layout.children[i], data);
+            self.draw_with_children(self[idx].layout.children[i], viewport, data);
         }
     }
 
@@ -835,8 +871,9 @@ impl Windows {
 
     /// Whether a window has not come to rest: it has only appeared or gone, or the next frame
     /// will find its content larger or smaller than this one did.
-    pub fn needs_another_frame(&self, grid: PixelGrid) -> bool {
+    pub fn needs_another_frame(&self) -> bool {
         self.arena.iter().any(|window| {
+            let grid = window.grid;
             if !window.active {
                 return window.was_active;
             }

@@ -5,7 +5,7 @@ use std::f32::consts::TAU;
 use ur_gui::input::MouseButton;
 use ur_gui::math::{Color, Rect, Vec2, vec2};
 use ur_gui::style::Col;
-use ur_gui::{ButtonFlags, Cond, Ui, WindowFlags};
+use ur_gui::{ButtonFlags, Cond, Ui, ViewportId, WindowFlags};
 
 #[derive(Debug)]
 pub struct Windows {
@@ -204,6 +204,7 @@ fn overlay(ui: &mut Ui) {
     ui.window("Overlay")
         .pos_when(Cond::Always, corner)
         .pivot([1.0, 1.0])
+        .viewport(ViewportId::MAIN)
         .background_alpha(0.5)
         .flags(
             WindowFlags::NO_DECORATION

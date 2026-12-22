@@ -9,7 +9,9 @@ use std::sync::Arc;
 use ur_gui::draw::{DrawData, RendererCapabilities};
 use ur_gui::math::Color;
 use ur_gui::texture::TextureRequest;
-use winit::event_loop::ActiveEventLoop;
+use ur_gui::{ViewportId, ViewportOutput};
+use winit::error::EventLoopError;
+use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::Window;
 
 #[derive(Clone, Copy)]
@@ -19,20 +21,45 @@ pub enum Api {
 }
 
 impl Api {
-    /// Chosen by the first argument of the program.
-    pub fn from_args() -> Result<Self, Box<dyn Error>> {
-        match std::env::args().nth(1).as_deref() {
-            None | Some("wgpu") => Ok(Self::Wgpu),
-            Some("vulkan") => Ok(Self::Vulkan),
-            Some(other) => Err(format!("{other} is neither wgpu nor vulkan").into()),
-        }
-    }
-
     pub fn name(self) -> &'static str {
         match self {
             Self::Wgpu => "wgpu",
             Self::Vulkan => "Vulkan",
         }
+    }
+}
+
+/// What the arguments of the program ask for.
+pub struct Options {
+    pub api: Api,
+    /// Use X11 even if there is Wayland, through XWayland.
+    x11: bool,
+}
+
+impl Options {
+    pub fn from_args() -> Result<Self, Box<dyn Error>> {
+        let mut options = Self {
+            api: Api::Wgpu,
+            x11: false,
+        };
+        for argument in std::env::args().skip(1) {
+            match argument.as_str() {
+                "wgpu" => options.api = Api::Wgpu,
+                "vulkan" => options.api = Api::Vulkan,
+                "x11" => options.x11 = true,
+                other => return Err(format!("{other} is not wgpu, vulkan or x11").into()),
+            }
+        }
+        Ok(options)
+    }
+
+    pub fn event_loop(&self) -> Result<EventLoop<()>, EventLoopError> {
+        let mut builder = EventLoop::builder();
+        #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+        if self.x11 {
+            winit::platform::x11::EventLoopBuilderExtX11::with_x11(&mut builder);
+        }
+        builder.build()
     }
 }
 
@@ -43,12 +70,21 @@ pub trait Graphics {
     /// Gets hold of the next image of the window, which has the given size and is not empty.
     fn begin(&mut self, size: [u32; 2]) -> Result<Next, Box<dyn Error>>;
 
-    /// Draws into the image and shows it. Returns whether that has to be done again.
+    /// Draws into the image and shows it. Returns whether that has to be done again. Without
+    /// `data`, there is no image, and only the textures are updated.
     fn finish(
         &mut self,
         background: Color,
         requests: &[TextureRequest],
-        data: &DrawData,
+        data: Option<&DrawData>,
+    ) -> Result<bool, Box<dyn Error>>;
+
+    /// Draws into the windows outside of the application's own, after [`finish`](Self::finish).
+    /// `window` is where they are. Returns whether that has to be done again.
+    fn draw_viewports(
+        &mut self,
+        viewports: &[ViewportOutput],
+        window: &dyn Fn(ViewportId) -> Option<Arc<Window>>,
     ) -> Result<bool, Box<dyn Error>>;
 }
 

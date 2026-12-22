@@ -134,7 +134,7 @@ Constraints that are already reflected in the design:
   `taskset -c 2`. Names of scenes as arguments run only those.
 - **Allocation test**: a counting allocator asserts zero allocations across
   steady frames, without input and while a window is dragged or scrolled, a slider is
-  dragged, a text is edited, a table is scrolled or sorted, windows are docked, a menu is
+  dragged, a text is edited, a table is scrolled or sorted, windows are docked or outside of the main window, a menu is
   open or the keyboard moves around. The first time a glyph is drawn is not a steady frame.
 - **Counters**: draw calls, vertices, indices, atlas uploads and cache hit
   rates are shown in the metrics window.

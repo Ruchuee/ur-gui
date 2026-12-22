@@ -242,13 +242,23 @@ impl Renderer {
     }
 
     unsafe fn create_pipeline(&self) -> VkResult<vk::Pipeline> {
+        unsafe { self.create_pipeline_for(self.options.target, self.options.samples) }
+    }
+
+    /// For drawing into something else with [`render_with`](Self::render_with). It belongs to the
+    /// caller.
+    pub(crate) unsafe fn create_pipeline_for(
+        &self,
+        target: RenderTarget,
+        samples: vk::SampleCountFlags,
+    ) -> VkResult<vk::Pipeline> {
         unsafe {
             create_pipeline(
                 &self.gpu.device,
                 self.options.pipeline_cache,
                 self.pipeline_layout,
-                self.options.target,
-                self.options.samples,
+                target,
+                samples,
                 self.options.dual_source_blending,
             )
         }
@@ -651,6 +661,33 @@ impl Renderer {
         command_buffer: vk::CommandBuffer,
         data: &DrawData,
     ) -> VkResult<()> {
+        // SAFETY: passed on to the caller.
+        unsafe { self.render_cut(command_buffer, data, data.target_size()) }
+    }
+
+    /// The same for a target that may have another size, as that of a window that is being resized.
+    /// What does not fit is cut off, and what is left of a larger one is not drawn to.
+    ///
+    /// # Safety
+    ///
+    /// As for [`render`](Self::render), except for the size.
+    pub unsafe fn render_cut(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        data: &DrawData,
+        target_size: [u32; 2],
+    ) -> VkResult<()> {
+        // SAFETY: passed on to the caller.
+        unsafe { self.render_with(self.pipeline, command_buffer, data, target_size) }
+    }
+
+    pub(crate) unsafe fn render_with(
+        &mut self,
+        pipeline: vk::Pipeline,
+        command_buffer: vk::CommandBuffer,
+        data: &DrawData,
+        target_size: [u32; 2],
+    ) -> VkResult<()> {
         let [width, height] = data.target_size();
         if width == 0 || height == 0 {
             // Minimized.
@@ -693,7 +730,7 @@ impl Renderer {
             };
             device.cmd_set_viewport(command_buffer, 0, &[viewport]);
             let bind_point = vk::PipelineBindPoint::GRAPHICS;
-            device.cmd_bind_pipeline(command_buffer, bind_point, self.pipeline);
+            device.cmd_bind_pipeline(command_buffer, bind_point, pipeline);
             push_constants(0, bytemuck::bytes_of(&viewport_info));
             device.cmd_bind_vertex_buffers(
                 command_buffer,
@@ -728,7 +765,9 @@ impl Renderer {
                     }
                     continue;
                 }
-                let Some(cmd_scissor) = data.scissor(cmd.clip_rect) else {
+                let scissor_rect = data.scissor(cmd.clip_rect);
+                let Some(cmd_scissor) = scissor_rect.and_then(|rect| rect.within(target_size))
+                else {
                     continue;
                 };
                 if scissor != Some(cmd_scissor) {

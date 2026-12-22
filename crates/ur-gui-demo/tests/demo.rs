@@ -2,9 +2,9 @@
 
 use std::path::Path;
 
-use ur_gui::Repaint;
 use ur_gui::input::{Key, Modifiers, MouseButton};
-use ur_gui::math::vec2;
+use ur_gui::math::{Rect, vec2};
+use ur_gui::{Monitor, Repaint};
 use ur_gui_demo::Demo;
 use ur_gui_test::{Harness, Tolerance, assert_golden};
 
@@ -57,6 +57,9 @@ const KEYS: [Key; 18] = [
 
 const TEXTS: [&str; 6] = ["1", "2.5", "-", "word ", "é", "日本"];
 
+/// With seeds from here on, the mouse goes far beyond the application's window.
+const OUTSIDE: u64 = 1000;
+
 /// Clicks, drags, scrolls and types all over the place. Debug assertions would notice
 /// inconsistencies.
 fn use_at_random(section: Option<&'static str>, seed: u64) {
@@ -68,8 +71,19 @@ fn use_at_random(section: Option<&'static str>, seed: u64) {
 }
 
 fn use_at_random_with(seed: u64, steps: usize, open: impl Fn(&mut Demo)) {
+    use_at_random_in(seed, steps, || Harness::new(SIZE, 1.25), open);
+}
+
+fn use_at_random_in(
+    seed: u64,
+    steps: usize,
+    harness: impl Fn() -> Harness,
+    open: impl Fn(&mut Demo),
+) {
     let mut demo = Demo::new();
-    let mut ui = Harness::new(SIZE, 1.25);
+    let mut ui = harness();
+    // How far the mouse may go beyond the window.
+    let margin = if seed >= OUTSIDE { 400 } else { 20 };
     // A simple generator, so that every run is the same.
     let mut state = 0x2545_f491_4f6c_dd1d_u64 ^ seed;
     let mut random = move |below: u32| {
@@ -83,7 +97,10 @@ fn use_at_random_with(seed: u64, steps: usize, open: impl Fn(&mut Demo)) {
             open(&mut demo);
         }
         match random(20) {
-            0..=6 => ui.move_mouse(vec2(random(950) as f32 - 20.0, random(720) as f32 - 20.0)),
+            0..=6 => ui.move_mouse(vec2(
+                random(910 + margin * 2) as f32 - margin as f32,
+                random(680 + margin * 2) as f32 - margin as f32,
+            )),
             7..=8 => ui.press(MouseButton::Left),
             9..=10 => ui.release(MouseButton::Left),
             11 => ui.wheel([0.0, random(5) as f32 - 2.0]),
@@ -108,11 +125,47 @@ fn use_at_random_with(seed: u64, steps: usize, open: impl Fn(&mut Demo)) {
     }
     // It still comes to rest, unless the animation was turned on.
     let settings = ui.ctx.save_settings();
-    let mut other = Harness::new(SIZE, 1.25);
+    let mut other = harness();
     other.ctx.load_settings(&settings);
     let mut demo = Demo::new();
     other.settle(|ui| demo.show(ui));
     assert_eq!(other.ctx.save_settings(), settings);
+}
+
+/// The same with windows that can leave the application's window, to monitors with different scales.
+fn use_outside_at_random(seed: u64, open: impl Fn(&mut Demo)) {
+    let harness = || {
+        let mut ui = Harness::new(SIZE, 1.25);
+        ui.ctx.set_viewports_supported(true);
+        let place = |x: f32, scale| {
+            let rect = Rect::from_min_size([x, -500.0], [1100.0, 1700.0]);
+            Monitor {
+                rect,
+                work_rect: rect,
+                scale,
+            }
+        };
+        ui.ctx
+            .set_monitors([place(-500.0, 1.25), place(600.0, 2.0)]);
+        ui
+    };
+    use_at_random_in(OUTSIDE + seed, 3000, harness, open);
+}
+
+#[test]
+fn survives_random_use_outside() {
+    use_outside_at_random(0, |demo| demo.open_section("Popups and tooltips"));
+}
+
+#[test]
+fn survives_random_use_of_values_outside() {
+    use_outside_at_random(1, |demo| demo.open_section("Numbers, text and colors"));
+}
+
+#[test]
+fn survives_random_docking_outside() {
+    use_outside_at_random(2, |demo| demo.open_dock_space(false));
+    use_outside_at_random(3, |demo| demo.open_documents());
 }
 
 #[test]

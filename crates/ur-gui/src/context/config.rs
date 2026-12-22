@@ -140,8 +140,29 @@ pub struct Config {
     pub docking_with_shift: bool,
     /// Every window has a tab, even if it is not docked with others.
     pub docking_always_tab_bar: bool,
-    /// Make a window transparent while it is over a place where it can be docked.
+    /// Make a window transparent while it is over a place where it can be docked. Not outside of
+    /// the application's window.
     pub docking_transparent_window: bool,
+
+    /// Windows can leave the application's window, and get one of their own from the system. This
+    /// only has an effect if the platform and the application support it, see
+    /// [`Context::set_viewports_supported`](super::Context::set_viewports_supported).
+    pub viewports: bool,
+    /// A window that is inside of the application's window becomes a part of that. Otherwise all
+    /// have a window of the system of their own. See also
+    /// [`WindowClass::own_viewport`](crate::WindowClass::own_viewport).
+    pub viewports_merge: bool,
+    /// Windows outside of the application's window are listed in the task bar.
+    pub viewports_task_bar_icon: bool,
+    /// Windows outside of the application's window have the title bar and the border of the system
+    /// in addition to their own.
+    pub viewports_decoration: bool,
+    /// Windows outside of the application's window stay in front of it. Not possible on all
+    /// platforms.
+    pub viewports_default_parent: bool,
+    /// When the system gives the focus to a window, as with Alt+Tab, what is in it gets the focus,
+    /// too.
+    pub viewports_focus_windows: bool,
 
     /// How many seconds after a change the [`FrameOutput`](super::FrameOutput) asks to save the
     /// settings.
@@ -185,6 +206,12 @@ impl Default for Config {
             docking_with_shift: false,
             docking_always_tab_bar: false,
             docking_transparent_window: false,
+            viewports: true,
+            viewports_merge: true,
+            viewports_task_bar_icon: true,
+            viewports_decoration: false,
+            viewports_default_parent: false,
+            viewports_focus_windows: true,
             settings_save_delay: 5.0,
             memory_compact_delay: 60.0,
             highlight_id_conflicts: cfg!(debug_assertions),

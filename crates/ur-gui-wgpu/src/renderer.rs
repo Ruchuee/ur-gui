@@ -407,6 +407,17 @@ impl Renderer {
     ///
     /// If a command uses a texture that does not exist.
     pub fn render(&mut self, data: &DrawData, pass: &mut wgpu::RenderPass<'_>) {
+        self.render_cut(data, data.target_size(), pass);
+    }
+
+    /// The same for a target that may have another size, as that of a window that is being resized.
+    /// What does not fit is cut off, and what is left of a larger one is not drawn to.
+    pub fn render_cut(
+        &mut self,
+        data: &DrawData,
+        target_size: [u32; 2],
+        pass: &mut wgpu::RenderPass<'_>,
+    ) {
         let [width, height] = data.target_size();
         if width == 0 || height == 0 {
             // Minimized.
@@ -453,7 +464,9 @@ impl Renderer {
                     }
                     continue;
                 }
-                let Some(cmd_scissor) = data.scissor(cmd.clip_rect) else {
+                let scissor_rect = data.scissor(cmd.clip_rect);
+                let Some(cmd_scissor) = scissor_rect.and_then(|rect| rect.within(target_size))
+                else {
                     continue;
                 };
                 if scissor != Some(cmd_scissor) {

@@ -109,6 +109,7 @@ impl Ui {
         let state = &mut self.windows[window];
         state.root = window;
         state.dock_root = window;
+        self.leave_viewport_of(window, self.dock[node].host);
 
         let state = &mut self.dock[node];
         state.windows.retain(|other| *other != window);
@@ -561,6 +562,17 @@ impl Ui {
         }
         self.remove_dock_tab_bar(node);
         self.dock[node].host_state = state;
+    }
+
+    /// A window that is not docked in another one any more leaves that one its viewport.
+    pub(super) fn leave_viewport_of(&mut self, window: WindowIdx, host: Option<WindowIdx>) {
+        if host.is_some_and(|host| self.windows[host].owns_viewport) {
+            let window = &mut self.windows[window];
+            window.viewport = None;
+            window.owns_viewport = false;
+            // Until it begins, there is no place to show it.
+            window.hidden = true;
+        }
     }
 
     /// Windows that are pulled out should not be so large that their edges cannot be reached.

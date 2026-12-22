@@ -8,6 +8,7 @@ use crate::id::Id;
 use crate::input::{MouseButton, Owner};
 use crate::item::{ItemStatus, LastItem};
 use crate::math::{Rect, Vec2, vec2};
+use crate::viewport::ViewportId;
 
 impl Ui {
     /// Starts adding to a window, which exists from now on if it did not before. Returns whether
@@ -110,10 +111,17 @@ impl Ui {
             }
         }
 
+        let viewport = if is_first {
+            self.viewports.current
+        } else {
+            self.windows[idx].viewport.unwrap_or(ViewportId::MAIN)
+        };
+        let entered = self.enter_viewport(viewport);
         self.windows.stack.push(StackEntry {
             window: idx,
             parent_last_item: self.items.last,
             clip_rect: self.windows[idx].clip_rect,
+            entered,
         });
         if role.is_popup() {
             let layer = opener.map(|opener| self.windows[opener].layout.nav_layer);
@@ -158,11 +166,28 @@ impl Ui {
     /// Adds to a window that was begun in this frame, before the content of others. Has to be
     /// followed by `end_window`.
     pub(crate) fn reenter_window(&mut self, idx: WindowIdx) {
+        let entered = self.enter_viewport(self.windows[idx].viewport.unwrap_or(ViewportId::MAIN));
         self.windows.stack.push(StackEntry {
             window: idx,
             parent_last_item: self.items.last,
             clip_rect: self.windows[idx].clip_rect,
+            entered,
         });
+    }
+
+    /// Goes on in the viewport that the window is in now.
+    fn follow_to_viewport(&mut self, idx: WindowIdx) {
+        let id = self.windows[idx].viewport.unwrap_or(ViewportId::MAIN);
+        if id == self.viewports.current && self.viewports[id].grid == self.grid {
+            return;
+        }
+        if let Some(entry) = self.windows.stack.last() {
+            let mut entered = entry.entered;
+            self.switch_viewport(id, &mut entered);
+            if let Some(entry) = self.windows.stack.last_mut() {
+                entry.entered = entered;
+            }
+        }
     }
 
     /// Everything about docking that has to be known before the window is laid out. Returns the
@@ -290,7 +315,7 @@ impl Ui {
 
     /// Ported from `SetWindowPos`.
     pub(crate) fn set_window_pos(&mut self, idx: WindowIdx, pos: Vec2) {
-        let pos = self.grid.round(pos);
+        let pos = self.grid_of(idx).round(pos);
         let window = &mut self.windows[idx];
         window.pivot_pos = None;
         let offset = pos - window.pos;
@@ -298,16 +323,12 @@ impl Ui {
             return;
         }
         window.pos = pos;
-        // The size of the content follows from these.
-        window.layout.cursor += offset;
-        window.layout.cursor_start += offset;
-        window.layout.cursor_max += offset;
-        window.layout.ideal_max += offset;
+        window.layout.translate(offset);
     }
 
     /// Ported from `SetWindowSize`.
     fn set_window_size(&mut self, idx: WindowIdx, size: Vec2) {
-        let size = self.grid.round(size);
+        let size = self.grid_of(idx).round(size);
         let window = &mut self.windows[idx];
         if !window.is_child
             || window.appearing
@@ -342,15 +363,18 @@ impl Ui {
         &mut self,
         idx: WindowIdx,
         name: &str,
-        open: Option<&mut bool>,
+        mut open: Option<&mut bool>,
         is_new: bool,
         size_given: [bool; 2],
         request: &WindowRequest<'_>,
     ) {
+        self.select_viewport(idx, request);
+        self.follow_to_viewport(idx);
         let grid = self.grid;
 
         let window = &mut self.windows[idx];
         window.active = true;
+        window.grid = grid;
         window.clip_rect = Rect::EVERYTHING;
         window.ids.truncate(1);
         window.draw_list.reset(&self.shared, grid.density());
@@ -446,7 +470,18 @@ impl Ui {
         let last_scrollbar_sizes = std::mem::take(&mut self.windows[idx].scrollbar_sizes);
         self.update_window_size(idx, size_given, &mut use_current_size, request);
         self.update_window_pos(idx, request, was_measuring);
+        // What the window looks like, except for its corners, was decided with the scale from
+        // before. If that is another now, it is for one frame.
+        let grid = self.grid;
+        if self.windows[self.windows[idx].dock_root].owns_viewport && !self.windows[idx].is_child {
+            // There is nothing behind them.
+            self.windows[idx].rounding = 0.0;
+        }
         let grips = self.update_window_resize(idx, &mut use_current_size, request);
+        if self.follow_window(idx) {
+            // It may be on another monitor now.
+            self.repaint.now();
+        }
         self.update_scrollbars(idx, is_new, use_current_size, last_scrollbar_sizes);
         self.update_window_rects(idx);
         let window = &mut self.windows[idx];
@@ -480,10 +515,28 @@ impl Ui {
             }
         }
 
+        if let Some(open) = &mut open
+            && self.is_closed_by_system(idx)
+        {
+            **open = false;
+        }
+
         // The tabs of a docked window are drawn along with its node.
         if self.windows[idx].has_title_bar() && !self.windows[idx].dock.is_active {
             self.draw_title_bar(idx, name, open);
         }
+    }
+
+    /// Whether the close button of the window of the system around it was pressed. What is docked in
+    /// a dock space there is not meant by that.
+    fn is_closed_by_system(&self, idx: WindowIdx) -> bool {
+        let window = &self.windows[idx];
+        let viewport = window.viewport.and_then(|id| self.viewports.get(id));
+        viewport.is_some_and(|viewport| viewport.wants_close)
+            && !window
+                .dock
+                .node
+                .is_some_and(|node| self.is_in_dock_space(node))
     }
 
     /// What a window is cut off at.
@@ -603,11 +656,14 @@ impl Ui {
                 self.set_window_pos(idx, pos);
             }
         }
+        self.place_in_viewport(idx, request);
+        self.follow_to_viewport(idx);
         // While the application's window is minimized, its size may be zero. That is no reason
         // to forget where everything was.
         let is_forced = matches!(request.pos, Some((_, Cond::Always, _)))
             || self.windows[idx].role == Role::Tooltip;
-        if !is_forced && self.display_size.x > 0.0 && self.display_size.y > 0.0 {
+        let limits = self.viewport_rect();
+        if !is_forced && limits.width() > 0.0 && limits.height() > 0.0 {
             self.clamp_window_pos(idx);
         }
         let window = &mut self.windows[idx];
@@ -925,5 +981,6 @@ impl Ui {
         window.clip_rect = entry.clip_rect;
         window.draw_list.set_clip_rect(entry.clip_rect);
         self.items.last = entry.parent_last_item;
+        self.leave_viewport(entry.entered);
     }
 }

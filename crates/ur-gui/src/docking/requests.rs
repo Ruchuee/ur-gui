@@ -120,6 +120,7 @@ impl Ui {
         let node = self.dock.add(None);
         let state = &self.windows[window];
         let (pos, size) = (state.pos, state.full_size);
+        self.dock[node].viewport = state.viewport;
         self.dock[node].pos = pos;
         self.dock[node].size = size;
         self.add_window_to_node(node, window, true);
@@ -259,6 +260,7 @@ impl Ui {
         if self.dock[node].is_split() || self.dock[node].windows.is_empty() {
             return;
         }
+        let host = self.dock[node].host;
         let state = &self.dock[node];
         if state.is_root() || state.is_center {
             // The node itself has to stay where it is.
@@ -278,10 +280,12 @@ impl Ui {
             state.parent = None;
             state.root = window;
             state.dock_root = window;
+            self.leave_viewport_of(window, host);
         }
         let size = self.limit_undocked_size(self.dock[node].size);
         let state = &mut self.dock[node];
         state.host = None;
+        state.viewport = None;
         state.pos_authority = super::Authority::Node;
         state.size_authority = super::Authority::Node;
         state.size = size;

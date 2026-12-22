@@ -1,4 +1,5 @@
 use super::{Event, Key, KeyChord, Modifiers, MouseButton, Owner, WheelDelta};
+use crate::ViewportId;
 use crate::context::Config;
 use crate::id::Id;
 use crate::math::{PixelGrid, Rect, Vec2};
@@ -74,6 +75,7 @@ pub struct Input {
     queue: Vec<Event>,
 
     mouse_pos: Option<Vec2>,
+    mouse_viewport: Option<ViewportId>,
     last_mouse_pos: Vec2,
     previous_mouse_pos: Option<Vec2>,
     mouse_delta: Vec2,
@@ -103,6 +105,7 @@ impl Input {
         Self {
             queue: Vec::new(),
             mouse_pos: None,
+            mouse_viewport: None,
             last_mouse_pos: Vec2::ZERO,
             previous_mouse_pos: None,
             mouse_delta: Vec2::ZERO,
@@ -189,6 +192,7 @@ impl Input {
                     };
                     moved = true;
                 }
+                Event::MouseViewport(viewport) => self.mouse_viewport = *viewport,
                 &Event::MouseButton { button, pressed } => {
                     let bit = 1 << button as u32;
                     if buttons_changed & bit != 0 || wheeled {
@@ -321,9 +325,14 @@ impl Input {
         }
     }
 
-    /// Where the mouse is, in logical pixels. `None` when it is outside of the window.
+    /// Where the mouse is, in logical pixels. `None` when it is outside of all windows.
     pub fn mouse_pos(&self) -> Option<Vec2> {
         self.mouse_pos
+    }
+
+    /// The viewport under the mouse, if the platform knows it.
+    pub(crate) fn mouse_viewport(&self) -> Option<ViewportId> {
+        self.mouse_viewport
     }
 
     /// How far the mouse has moved since the last frame.

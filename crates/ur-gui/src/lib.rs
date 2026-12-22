@@ -30,6 +30,7 @@ pub mod style;
 mod tables;
 pub mod text;
 pub mod texture;
+mod viewport;
 mod widgets;
 mod window;
 
@@ -46,6 +47,7 @@ pub use tables::{
     Column, ColumnFlags, ColumnStatus, Columns, SortColumn, SortDirection, Table, TableFlags,
     TableSizing, TableSort,
 };
+pub use viewport::{Monitor, Viewport, ViewportEvent, ViewportFlags, ViewportId, ViewportOutput};
 pub use widgets::{
     Button, ButtonFlags, ButtonResponse, Clipper, ColorButton, ColorEdit, ColorEditFlags,
     ColorPicker, ColorValue, Combo, ComboHeight, Drag, Image, ImageButton, InputNumber, InputText,

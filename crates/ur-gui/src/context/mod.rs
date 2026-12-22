@@ -25,17 +25,18 @@ use crate::anim::Animations;
 use crate::debug::Capture;
 use crate::docking::Docking;
 use crate::dragdrop::DragDrop;
-use crate::draw::{DrawList, DrawShared, RendererCapabilities, TextGamma};
+use crate::draw::{DrawShared, RendererCapabilities, TextGamma};
 use crate::id::{Id, Storage};
 use crate::input::{Event, Input, Router};
 use crate::item::Items;
-use crate::math::{PixelGrid, Rect, Vec2, vec2};
+use crate::math::{PixelGrid, Vec2};
 use crate::multiselect::MultiSelectState;
 use crate::nav::Nav;
 use crate::popup::Popups;
 use crate::style::Style;
 use crate::tables::Tables;
 use crate::text::{Atlas, FontId, Fonts, TextStyle};
+use crate::viewport::{Monitor, ViewportEvent, ViewportId, Viewports};
 use crate::widgets::{ColorEditState, Lines, NumberEdit, TabBarState, TextEdit};
 use crate::window::{WindowIdx, Windows};
 
@@ -91,9 +92,7 @@ impl Context {
         let shared = DrawShared::new();
         Self {
             ui: Ui {
-                background: DrawList::new(&shared, 1.0),
-                foreground: DrawList::new(&shared, 1.0),
-                dim: DrawList::new(&shared, 1.0),
+                viewports: Viewports::new(&shared),
                 dim_ratio: 0.0,
                 shared,
                 style: Style::default(),
@@ -216,6 +215,43 @@ impl Context {
         self.ui.grid = PixelGrid::new(scale);
     }
 
+    /// Lets windows leave the application's window. Platform backends call this if they can show
+    /// more than one, and if the application lets them.
+    ///
+    /// From then on, everything in [`FrameOutput::viewports`] has to be shown, and
+    /// [`set_monitors`](Self::set_monitors) has to be called at least once. Without that, no window
+    /// can leave, because nobody knows whether there is any place for it.
+    pub fn set_viewports_supported(&mut self, supported: bool) {
+        self.ui.viewports.is_supported = supported;
+    }
+
+    /// Tells where the monitors are. Since that is counted from the application's window, call it
+    /// before each frame if that may have moved.
+    ///
+    /// # Panics
+    ///
+    /// Unless all scales are positive.
+    pub fn set_monitors(&mut self, monitors: impl IntoIterator<Item = Monitor>) {
+        let known = &mut self.ui.viewports.monitors;
+        known.clear();
+        known.extend(monitors);
+        assert!(
+            known.iter().all(|monitor| monitor.scale > 0.0),
+            "the scale must be positive"
+        );
+    }
+
+    /// Tells how far the application's window was moved on the desktop since the last frame. Windows
+    /// outside of it have not moved along, so they are somewhere else now as seen from there.
+    pub fn move_main_viewport(&mut self, by: impl Into<Vec2>) {
+        self.ui.viewports.main_moved_by += by.into();
+    }
+
+    /// Reports what has happened to a window. It has an effect in the next frame.
+    pub fn push_viewport_event(&mut self, id: ViewportId, event: ViewportEvent) {
+        self.ui.viewports.events.push((id, event));
+    }
+
     /// Reports an event. It has an effect in the next frame, or in a later one if there are
     /// many.
     pub fn push_event(&mut self, event: Event) {
@@ -323,18 +359,15 @@ impl Context {
 #[derive(Debug)]
 pub struct Ui {
     pub(crate) shared: DrawShared,
-    /// Behind all windows.
-    pub(crate) background: DrawList,
-    /// In front of all windows.
-    pub(crate) foreground: DrawList,
-    /// Darkens what is behind a modal window.
-    pub(crate) dim: DrawList,
-    /// How far that has been faded in.
+    pub(crate) viewports: Viewports,
+    /// How far what is behind a modal window has been darkened.
     pub(crate) dim_ratio: f32,
     /// As changed by the scopes we are in, with everything on the pixel grid.
     pub(crate) style: Style,
     pub(crate) config: Config,
+    /// Of the viewport that is being added to.
     pub(crate) grid: PixelGrid,
+    /// Of the main viewport.
     pub(crate) display_size: Vec2,
     pub(crate) font: CurrentFont,
     pub(crate) input: Input,
@@ -410,26 +443,25 @@ pub(crate) struct CurrentFont {
 }
 
 impl Ui {
-    pub(crate) fn viewport_rect(&self) -> Rect {
-        Rect::from_min_size(vec2(0.0, 0.0), self.display_size)
-    }
-
     pub(crate) fn set_font(&mut self, id: FontId, base_size: f32) {
         let size = base_size * self.style.font_scale;
         let density = self.grid.density();
         let metrics = self.shared.fonts_mut().metrics(id, size, density);
-        let style = self.font.style;
-        self.font = CurrentFont {
+        self.set_current_font(CurrentFont {
             id,
-            style,
+            style: self.font.style,
             base_size,
             size,
             ascent: metrics.ascent,
             descent: metrics.descent,
             line_height: metrics.line_height,
-        };
-        self.shared.set_default_text(id, size);
-        self.shared.set_default_style(style);
+        });
+    }
+
+    pub(crate) fn set_current_font(&mut self, font: CurrentFont) {
+        self.font = font;
+        self.shared.set_default_text(font.id, font.size);
+        self.shared.set_default_style(font.style);
     }
 
     pub(crate) fn set_font_style(&mut self, style: TextStyle) {

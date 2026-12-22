@@ -343,6 +343,7 @@ impl Ui {
         let grid = self.grid;
         let has_active = self.items.active.is_some();
         let table = &mut self.tables[idx];
+        table.grid = grid;
         let mut has_changed = table.apply_queued_requests(has_active);
         has_changed |= table
             .columns

@@ -22,7 +22,7 @@ mod widgets;
 mod windows;
 
 use ur_gui::style::Style;
-use ur_gui::{Config, Context, Slider, Ui, WindowFlags};
+use ur_gui::{Config, Context, Slider, Ui, ViewportId, WindowFlags};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Theme {
@@ -264,6 +264,36 @@ impl Demo {
                 &mut config.docking_transparent_window,
             );
         });
+
+        ui.separator_text("Windows outside of the main window");
+        ui.checkbox("Let windows leave", &mut config.viewports);
+        ui.disabled(!config.viewports, |ui| {
+            ui.checkbox("Merge into the main window", &mut config.viewports_merge);
+            ui.checkbox("Show in the task bar", &mut config.viewports_task_bar_icon);
+            ui.checkbox(
+                "With a frame of the system",
+                &mut config.viewports_decoration,
+            );
+            ui.checkbox(
+                "In front of the main window",
+                &mut config.viewports_default_parent,
+            );
+            ui.item_tooltip("Only on Windows.");
+            ui.checkbox(
+                "Take over the focus from the system",
+                &mut config.viewports_focus_windows,
+            );
+        });
+        let current = ui.viewport();
+        ui.text_fmt(format_args!(
+            "This one is in {}, at a scale of {}.",
+            if current.id == ViewportId::MAIN {
+                "the main window"
+            } else {
+                "a window of its own"
+            },
+            current.scale
+        ));
 
         ui.separator_text("This window");
         for (label, flag) in [

@@ -22,7 +22,7 @@ bitflags::bitflags! {
 }
 
 impl Ui {
-    /// The size of what is drawn to, in logical pixels.
+    /// The size of the application's window, in logical pixels.
     pub fn display_size(&self) -> Vec2 {
         self.display_size
     }

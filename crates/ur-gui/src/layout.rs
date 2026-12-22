@@ -64,6 +64,17 @@ pub(crate) struct LayoutState {
     pub children: Vec<WindowIdx>,
 }
 
+impl LayoutState {
+    /// The window was moved.
+    pub fn translate(&mut self, offset: Vec2) {
+        self.cursor += offset;
+        self.cursor_start += offset;
+        // The size of the content follows from these.
+        self.cursor_max += offset;
+        self.ideal_max += offset;
+    }
+}
+
 /// What a group has to restore.
 #[derive(Clone, Copy, Debug)]
 struct GroupBackup {

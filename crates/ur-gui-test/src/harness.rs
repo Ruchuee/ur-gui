@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use ur_gui::draw::TextGamma;
 use ur_gui::input::{Event, Key, KeyChord, Modifiers, MouseButton, WheelDelta};
-use ur_gui::math::Vec2;
+use ur_gui::math::{Rect, Vec2};
 use ur_gui::{Context, FrameOutput, Repaint, Ui};
 
 use crate::{Image, SoftwareRenderer, fonts};
@@ -73,6 +73,34 @@ impl Harness {
         let [width, height] = data.target_size();
         let mut image = Image::new(width, height, background);
         self.renderer.render(data, &mut image);
+        image
+    }
+
+    /// What the last frame looks like on a desktop, of which `area` is shown, at a scale of 1. The
+    /// main viewport is drawn first.
+    pub fn desktop_image(&self, area: Rect, background: [u8; 4]) -> Image {
+        let output = self.ctx.output();
+        let size = area.size();
+        let mut image = Image::new(size.x as u32, size.y as u32, [90, 90, 110, 255]);
+        let others = output.viewports.iter().map(|viewport| &viewport.draw_data);
+        for data in std::iter::once(&output.draw_data).chain(others) {
+            let [width, height] = data.target_size();
+            let mut window = Image::new(width, height, background);
+            self.renderer.render(data, &mut window);
+            let at = data.pos - area.min;
+            for y in 0..image.height {
+                for x in 0..image.width {
+                    let from = (Vec2::new(x as f32, y as f32) - at) * data.scale;
+                    if from.x >= 0.0
+                        && from.y >= 0.0
+                        && from.x < width as f32
+                        && from.y < height as f32
+                    {
+                        image.set(x, y, window.get(from.x as u32, from.y as u32));
+                    }
+                }
+            }
+        }
         image
     }
 

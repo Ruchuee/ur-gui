@@ -32,11 +32,18 @@
 //! it is written to: use `Bgra8Unorm`, not `Bgra8UnormSrgb`. A target that has to be sRGB for
 //! the rest of the application can be drawn to through a view with the other format, which
 //! has to be listed in the texture's `view_formats`.
+//!
+//! # Windows outside of the application's window
+//!
+//! If the platform lets windows of ur-gui have windows of their own,
+//! [`ViewportSurfaces`] draws into those.
 
 #![forbid(unsafe_code)]
 
 mod callback;
 mod renderer;
+mod viewports;
 
 pub use callback::{CallbackInfo, RenderCallback};
 pub use renderer::{Renderer, RendererOptions};
+pub use viewports::{ViewportError, ViewportSurfaces};

@@ -9,14 +9,16 @@ use crate::id::Id;
 use crate::input::{MouseButton, Owner};
 use crate::math::Vec2;
 use crate::nav::MoveFlags;
+use crate::viewport::ViewportId;
 
 impl Ui {
     pub(crate) fn update_hovered_window(&mut self) {
+        let (mouse, below) = (self.viewports.mouse, self.viewports.under_mouse);
         // The one being moved, even if it could not keep up with the mouse.
         let moving = self.windows.moving;
-        let mut hovered = moving.or_else(|| self.find_hovered_window(None));
+        let mut hovered = moving.or_else(|| self.find_hovered_window(None, mouse));
         let mut under = match moving {
-            Some(moving) => self.find_hovered_window(Some(self.windows[moving].dock_root)),
+            Some(moving) => self.find_hovered_window(Some(self.windows[moving].dock_root), below),
             None => hovered,
         };
         self.mouse_available = self.input.update_click_ownership(hovered.is_some());
@@ -35,8 +37,12 @@ impl Ui {
         }
     }
 
-    /// The frontmost window under the mouse that is not part of `except`.
-    fn find_hovered_window(&self, except: Option<WindowIdx>) -> Option<WindowIdx> {
+    /// The frontmost window under the mouse in `viewport` that is not part of `except`.
+    fn find_hovered_window(
+        &self,
+        except: Option<WindowIdx>,
+        viewport: ViewportId,
+    ) -> Option<WindowIdx> {
         let mouse = self.input.mouse_pos()?;
         let regular = self.style.touch_extra_padding;
         let resizable = Vec2::splat(self.border_hover_padding());
@@ -55,6 +61,7 @@ impl Ui {
                 };
                 window.was_active
                     && !window.hidden
+                    && window.viewport == Some(viewport)
                     && !window.flags.contains(WindowFlags::NO_MOUSE_INPUTS)
                     && !window.outer_clipped.is_inverted()
                     && window.outer_clipped.expand(padding).contains(mouse)
@@ -97,12 +104,16 @@ impl Ui {
                     self.set_window_pos(root, mouse - self.items.active_click_offset);
                     if self.windows[root].pos != before {
                         self.mark_window_changed(root);
+                        self.follow_moved_window(root);
                     }
                 }
                 self.focus_window(Some(moving));
             } else {
                 self.windows.moving = None;
                 self.clear_active_id();
+                if self.viewports.is_on && self.windows[root].was_active {
+                    self.merge_into_main_viewport(root);
+                }
             }
         } else if let Some(window) = self.items.active_window
             && self.items.active == Some(self.windows[window].move_id)

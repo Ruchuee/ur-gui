@@ -5,6 +5,9 @@
 //! cargo run -p ur-gui-demo --example demo -- vulkan
 //! ```
 //!
+//! Windows can be dragged out of the main window on Windows, macOS and X11. Wayland does not allow
+//! that. There, the argument `x11` starts it through XWayland.
+//!
 //! Where the windows are is saved in `ur-gui-demo.ini`, in the current directory.
 //!
 //! With wgpu its environment variables work, for example `WGPU_BACKEND=vulkan` and
@@ -17,7 +20,7 @@ use std::error::Error;
 use std::path::Path;
 use std::sync::Arc;
 
-use common::{Api, Graphics, Next};
+use common::{Api, Graphics, Next, Options};
 use ur_gui::Context;
 use ur_gui::math::Color;
 use ur_gui_demo::Demo;
@@ -25,19 +28,20 @@ use ur_gui_winit::{Platform, SystemClipboard};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowId};
 
 const SETTINGS: &str = "ur-gui-demo.ini";
 const BACKGROUND: Color = Color::rgb(0.27, 0.31, 0.36);
 
 fn main() -> Result<(), Box<dyn Error>> {
+    let options = Options::from_args()?;
     let mut app = App {
-        api: Api::from_args()?,
+        api: options.api,
         state: None,
         error: None,
     };
-    EventLoop::new()?.run_app(&mut app)?;
+    options.event_loop()?.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
 }
 
@@ -62,15 +66,15 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(state) = &mut self.state else {
             return;
         };
-        if state.platform.window_event(&event, &mut state.ctx) {
-            state.window.request_redraw();
+        if state.platform.window_event(id, &event, &mut state.ctx) {
+            state.platform.request_redraw(&state.window);
         }
         let result = match event {
-            WindowEvent::CloseRequested => {
+            WindowEvent::CloseRequested if id == state.window.id() => {
                 event_loop.exit();
                 state.save_settings()
             }
@@ -78,7 +82,7 @@ impl ApplicationHandler for App {
                 event_loop.exit();
                 state.save_settings()
             }
-            WindowEvent::RedrawRequested => state.draw(),
+            WindowEvent::RedrawRequested => state.draw(event_loop),
             _ => Ok(()),
         };
         if let Err(error) = result {
@@ -119,9 +123,11 @@ impl State {
         if Path::new(SETTINGS).exists() {
             ctx.load_settings(&std::fs::read_to_string(SETTINGS)?);
         }
+        let mut platform = Platform::new(&window);
+        platform.enable_viewports(event_loop, &mut ctx);
         window.request_redraw();
         Ok(Self {
-            platform: Platform::new(&window),
+            platform,
             window,
             graphics,
             ctx,
@@ -129,32 +135,42 @@ impl State {
         })
     }
 
-    fn draw(&mut self) -> Result<(), Box<dyn Error>> {
+    fn draw(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Box<dyn Error>> {
         let size = self.platform.physical_size();
-        if size.contains(&0) {
-            return Ok(());
-        }
-        match self.graphics.begin(size)? {
-            Next::Draw => {}
+        let next = if size.contains(&0) {
+            Next::Wait
+        } else {
+            self.graphics.begin(size)?
+        };
+        // The main window may be minimized while others are still there.
+        let is_visible = match next {
+            Next::Draw => true,
+            Next::Wait if !self.ctx.output().viewports.is_empty() => false,
             Next::TryAgain => {
                 self.window.request_redraw();
                 return Ok(());
             }
             Next::Wait => return Ok(()),
-        }
+        };
 
         self.demo.configure(&mut self.ctx);
-        self.platform.begin_frame(&mut self.ctx);
+        self.platform.begin_frame(&self.window, &mut self.ctx);
         let output = self.ctx.frame(|ui| self.demo.show(ui));
         self.platform.end_frame(output, &self.window);
+        self.platform
+            .show_viewports(output, &self.window, event_loop)?;
 
-        self.window.pre_present_notify();
-        let requests = &output.texture_requests;
-        if self
+        if is_visible {
+            self.window.pre_present_notify();
+        }
+        let data = is_visible.then_some(&output.draw_data);
+        let window = |id| self.platform.viewport_window(id).cloned();
+        let mut again = self
             .graphics
-            .finish(BACKGROUND, requests, &output.draw_data)?
-        {
-            self.window.request_redraw();
+            .finish(BACKGROUND, &output.texture_requests, data)?;
+        again |= self.graphics.draw_viewports(&output.viewports, &window)?;
+        if again {
+            self.platform.request_redraw(&self.window);
         }
         if output.save_settings {
             self.save_settings()?;

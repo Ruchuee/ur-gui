@@ -691,7 +691,8 @@ impl TableState {
 
     /// Whether the next frame will look different without anything happening. To be asked when all
     /// of the tables with this ID have been shown.
-    pub(super) fn needs_another_frame(&self, grid: PixelGrid) -> bool {
+    pub(super) fn needs_another_frame(&self) -> bool {
+        let grid = self.grid;
         let is_unsettled = |column: &ColumnState| {
             if column.is_user_enabled != column.is_user_enabled_next {
                 return true;

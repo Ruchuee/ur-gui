@@ -32,6 +32,7 @@ use crate::id::{Id, Storage};
 use crate::item::ItemStatus;
 use crate::math::{Color, Dir, Rect, Vec2};
 use crate::style::Col;
+use crate::viewport::ViewportId;
 use crate::window::{Allowed, WindowIdx};
 
 bitflags::bitflags! {
@@ -173,6 +174,8 @@ pub(crate) struct DockNode {
     pos_authority: Authority,
     size_authority: Authority,
 
+    /// That of the window whose place it has taken, until there is one around it.
+    viewport: Option<ViewportId>,
     /// The window that it is drawn in.
     host: Option<WindowIdx>,
     host_state: HostState,
@@ -418,9 +421,9 @@ fn tab_bar_id(node: Id) -> Id {
 }
 
 impl Ui {
-    /// The part of the screen that a [`main_menu_bar`](Self::main_menu_bar) leaves.
+    /// The part of the application's window that a [`main_menu_bar`](Self::main_menu_bar) leaves.
     pub fn work_rect(&self) -> Rect {
-        let mut rect = self.viewport_rect();
+        let mut rect = Rect::from_min_size(Vec2::ZERO, self.display_size);
         let (frame, height) = self.main_menu_bar;
         // It may only come later in this frame, so that of the last one counts as well.
         if frame > 0 && frame + 1 >= self.frame_count {

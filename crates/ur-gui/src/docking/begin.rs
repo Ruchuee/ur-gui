@@ -180,6 +180,11 @@ impl Ui {
         false
     }
 
+    /// Whether a node is a part of a dock space, and not of a floating group.
+    pub(crate) fn is_in_dock_space(&self, node: Id) -> bool {
+        self.dock[self.dock.root(node)].is_space
+    }
+
     /// Ported from `DockContextBindNodeToWindow`.
     fn bind_window_to_node(&mut self, window: WindowIdx) -> Option<Id> {
         let id = self.windows[window].dock.id?;

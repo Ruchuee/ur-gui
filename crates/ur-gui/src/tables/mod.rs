@@ -371,6 +371,8 @@ pub(crate) struct TableState {
     /// The names of all columns after another.
     names: String,
     last_frame_active: u64,
+    /// That of the viewport it is in.
+    grid: PixelGrid,
     last_time_active: f64,
     is_compacted: bool,
 
@@ -507,6 +509,7 @@ impl TableState {
             order: Vec::new(),
             names: String::new(),
             last_frame_active: 0,
+            grid: PixelGrid::new(1.0),
             last_time_active: 0.0,
             is_compacted: false,
             instances: Vec::new(),
@@ -705,11 +708,11 @@ impl Tables {
     }
 
     /// Whether the next frame will look different without anything happening.
-    pub fn needs_another_frame(&self, frame: u64, grid: PixelGrid) -> bool {
+    pub fn needs_another_frame(&self, frame: u64) -> bool {
         self.arena
             .iter()
             .filter(|table| table.last_frame_active == frame)
-            .any(|table| table.needs_another_frame(grid))
+            .any(|table| table.needs_another_frame())
     }
 }
 

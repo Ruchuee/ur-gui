@@ -49,6 +49,8 @@ this table and the document it points to.
 | Docked layouts | A closure that takes areas away from the sides, and names the windows in them. It only applies until the user has changed something. |
 | Closing a docked group | The button at the right closes the window in front, not all of them. |
 | Dragging a docked group | By the empty space next to its tabs, also out of a dock space. |
+| Windows outside of the main window | On as soon as the application connects it. An option turns it off. They have the title bar of ur-gui, and an option adds that of the system. |
+| Coordinates | Count from the main window, also for windows outside of it. |
 | Drawing API | `DrawList` is data; a `Painter` borrows it to draw. Shapes are builders finished by `stroke` or `fill`. |
 | Colors | One `Color` type of four `f32`, packed to 8 bits per channel in vertices. |
 | Font rasterizer | Pure Rust: skrifa (outlines, hinting) and zeno (coverage). No FreeType, no stb_truetype. One built-in implementation, not a plug-in interface. |
@@ -111,6 +113,10 @@ What the user of an application notices, apart from the decisions above:
 - Over the tabs of a small window, a window is always dropped as a tab, although the boxes for
   its sides reach up to there.
 - Windows stay in a dock space whose own window is collapsed.
+- A window on its way between monitors with different scales has that of the one with the mouse,
+  so it does not jump back and forth.
+- A popup stays on the monitor of the window that it belongs to.
+- A window that is dropped to be docked is only docked once.
 - Shortcuts of the window with the dock space also work in the windows that are docked in it.
 - Passwords are left out when the interface is captured as text.
 

@@ -8,10 +8,11 @@ use crate::id::Id;
 use crate::item::ItemStatus;
 use crate::math::{Rect, Vec2, vec2};
 use crate::style::StyleVar;
+use crate::viewport::{ViewportFlags, ViewportId};
 use crate::widgets::TabFlags;
 use crate::window::{ChildFlags, Cond, WindowFlags, WindowRequest};
 
-/// What kind of window it is, for docking. See [`Window::class`](crate::Window::class).
+/// What kind of window it is, for docking and for viewports. See [`Window::class`](crate::Window::class).
 ///
 /// ```
 /// # use ur_gui::{Ui, WindowClass};
@@ -29,6 +30,10 @@ pub struct WindowClass {
     pub(super) always_tab_bar: bool,
     pub(super) dock_flags: DockFlags,
     pub(super) tab_flags: TabFlags,
+    pub(crate) wants_own_viewport: bool,
+    pub(crate) parent_viewport: Option<ViewportId>,
+    pub(crate) viewport_flags: ViewportFlags,
+    pub(crate) viewport_flags_removed: ViewportFlags,
 }
 
 impl WindowClass {
@@ -62,6 +67,27 @@ impl WindowClass {
     /// Flags for the tabs of these windows, for example [`TabFlags::LEADING`].
     pub fn tab_flags(mut self, flags: TabFlags) -> Self {
         self.tab_flags = flags;
+        self
+    }
+
+    /// Always give them a window of the system of their own, even if they are inside of the
+    /// application's window. See also
+    /// [`Config::viewports_merge`](crate::Config::viewports_merge).
+    pub fn own_viewport(mut self) -> Self {
+        self.wants_own_viewport = true;
+        self
+    }
+
+    /// The viewport that they belong to, and stay in front of. Not possible on all platforms.
+    pub fn parent_viewport(mut self, parent: ViewportId) -> Self {
+        self.parent_viewport = Some(parent);
+        self
+    }
+
+    /// Changes what their viewports are like, by flags to add and flags to remove.
+    pub fn viewport_flags(mut self, add: ViewportFlags, remove: ViewportFlags) -> Self {
+        self.viewport_flags = add;
+        self.viewport_flags_removed = remove;
         self
     }
 
@@ -257,6 +283,7 @@ impl<'u, L: FnOnce(&mut DockLayout<'_>)> DockSpace<'u, L> {
         let window = WindowRequest {
             pos: Some((area.min, Cond::Always, Vec2::ZERO)),
             size: Some((area.size().max(vec2(1.0, 1.0)), Cond::Always)),
+            viewport: Some(ViewportId::MAIN),
             ..WindowRequest::default()
         };
         let vars = [

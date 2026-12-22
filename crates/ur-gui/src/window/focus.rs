@@ -1,8 +1,9 @@
 //! Ported from `imgui.cpp`, "WINDOW FOCUS".
 
-use super::{Role, WindowFlags, WindowIdx, Windows};
+use super::{Role, WindowFlags, WindowIdx, WindowState, Windows};
 use crate::Ui;
 use crate::nav::NavLayer;
+use crate::viewport::ViewportId;
 
 impl Windows {
     /// The outermost window around the focused one.
@@ -196,13 +197,26 @@ impl Ui {
     ///
     /// Ported from `FocusTopMostWindowUnderOne`.
     pub(crate) fn focus_topmost_window_under(&mut self, under: Option<WindowIdx>) {
+        self.focus_topmost_window_with(under, |_| true);
+    }
+
+    /// The same, but only for windows in a viewport.
+    pub(crate) fn focus_topmost_window_in(&mut self, viewport: ViewportId) {
+        self.focus_topmost_window_with(None, |window| window.viewport == Some(viewport));
+    }
+
+    fn focus_topmost_window_with(
+        &mut self,
+        under: Option<WindowIdx>,
+        is_meant: impl Fn(&WindowState) -> bool,
+    ) {
         let windows = &self.windows;
         let under = under.map(|idx| windows[idx].root);
         let end = under.and_then(|idx| windows.focus_order.iter().position(|other| *other == idx));
         let candidates = &windows.focus_order[..end.unwrap_or(windows.focus_order.len())];
         let next = candidates.iter().rev().copied().find(|&idx| {
             let window = &windows[idx];
-            window.was_active && !window.flags.contains(WindowFlags::NO_INPUTS)
+            window.was_active && !window.flags.contains(WindowFlags::NO_INPUTS) && is_meant(window)
         });
         match next {
             Some(idx) => self.focus_window_or_last_child(idx),

@@ -277,7 +277,7 @@ impl Ui {
             // The size that it is about to have.
             let size = self.next_auto_fit_size(window, &request);
             let mut side = Some(if align_left { Dir::Left } else { Dir::Down });
-            let outer = self.popup_limits();
+            let outer = self.popup_limits(window);
             let placement = PopupPlacement::Combo;
             pos = find_popup_pos(pos, size, &mut side, outer, rect, placement);
             self.windows[window].auto_pos_side = side;

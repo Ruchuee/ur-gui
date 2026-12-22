@@ -1348,6 +1348,7 @@ impl<'a> InputText<'a> {
         if !self.is_read_only() {
             ui.text_input_area = Some(TextInputArea {
                 cursor: Rect::from_min_size(pos, [1.0, line_height]),
+                viewport: ui.viewports.current,
             });
         }
     }

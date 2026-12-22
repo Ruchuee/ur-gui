@@ -9,7 +9,7 @@ use crate::Ui;
 use crate::draw::{Corners, Painter};
 use crate::input::{Modifiers, MouseButton};
 use crate::item::ItemFlags;
-use crate::math::{Dir, Rect, Vec2, vec2};
+use crate::math::{Color, Dir, Rect, Vec2, vec2};
 use crate::nav::NavLayer;
 use crate::style::Col;
 use crate::widgets::ButtonFlags;
@@ -75,13 +75,19 @@ impl Ui {
         let is_child = window.is_child;
         let is_highlighted = gets_focus || self.is_window_highlighted(idx);
         let border_color = self.color(Col::Border);
+        // Outside of the application's window, there is nothing that could shine through.
+        let is_outside = !is_child && self.windows[window.dock_root].owns_viewport;
+        let opaque = |color: Color| {
+            let alpha = if is_outside { 1.0 } else { color.a };
+            Color { a: alpha, ..color }
+        };
 
         if window.collapsed {
-            let color = self.color(if is_highlighted {
+            let color = opaque(self.color(if is_highlighted {
                 Col::TitleBgActive
             } else {
                 Col::TitleBgCollapsed
-            });
+            }));
             let mut p = self.painter_of(list);
             p.rect(title_bar).rounding(rounding).fill(color);
             if border > 0.0 {
@@ -107,6 +113,7 @@ impl Ui {
                 // One can see where it will go.
                 color.a *= 0.5;
             }
+            let color = opaque(color);
             let below = Rect::new([rect.min.x, title_bar.max.y], rect.max);
             let corners = if window_has_title(flags) {
                 Corners::BOTTOM
@@ -127,11 +134,11 @@ impl Ui {
             self.note_docked_background(idx, crate::math::Color::TRANSPARENT);
         }
         if window_has_title(flags) && docked_in.is_none() {
-            let color = self.color(if is_highlighted {
+            let color = opaque(self.color(if is_highlighted {
                 Col::TitleBgActive
             } else {
                 Col::TitleBg
-            });
+            }));
             self.painter_of(list)
                 .rect(title_bar)
                 .rounding(rounding)
