@@ -485,7 +485,7 @@ impl Ui {
     }
 
     fn show_dock_splitter(&mut self, node: Id, children: [Id; 2], axis: Axis, rect: Rect) {
-        let id = node.child("##Splitter");
+        let id = node.part("##Splitter");
         let min_size = axis.of(self.style.window_min_size);
         let places = children.map(|child| self.dock[child].rect());
         let mut limits = [

@@ -118,11 +118,24 @@ pub(crate) struct Paragraph {
     /// Four for each of `quads`, in logical pixels. Copying them is all that is left to do for text
     /// that can be seen as a whole.
     pub vertices: Vec<Vertex>,
+    /// If all of it is a single line with glyphs from one texture, as nearly all text is.
+    pub simple: Option<SimpleLine>,
     /// The position within a pixel that `quads` are for, how they are smoothed, and the state of
     /// the atlas.
     quads_for: Option<(F26Dot6, Smoothing, u64)>,
     /// What `quads` are from.
     strikes: Vec<usize>,
+}
+
+/// More of them need several draw calls, which is not simple.
+const MAX_SIMPLE_GLYPHS: usize = 1 << 12;
+
+/// A line that can be drawn without looking at each of its glyphs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SimpleLine {
+    /// In logical pixels, as the vertices are.
+    pub bounds: Rect,
+    pub texture: TextureId,
 }
 
 impl Paragraph {
@@ -150,6 +163,17 @@ impl Paragraph {
                     uv: uvs[i],
                     color: [0; 4],
                 }));
+        }
+        self.simple = None;
+        if let ([line], [first, ..]) = (&self.lines[..], &self.quads[..])
+            && !self.quads.iter().any(|quad| quad.is_color)
+            && self.quads.iter().all(|quad| quad.texture == first.texture)
+            && self.quads.len() <= MAX_SIMPLE_GLYPHS
+        {
+            self.simple = Some(SimpleLine {
+                bounds: Rect::new(line.bounds.min * pixel, line.bounds.max * pixel),
+                texture: first.texture,
+            });
         }
     }
 
@@ -401,6 +425,44 @@ impl Fonts {
         (paragraph.lines.len() > 1 && !paragraph.is_plain()).then_some(paragraph.is_rtl)
     }
 
+    /// A line that has been drawn in the same way before, and its vertices. `None` does not mean that
+    /// there is anything special about it, only that it takes [`drawable_paragraph`] to find out.
+    ///
+    /// [`drawable_paragraph`]: Self::drawable_paragraph
+    #[inline]
+    pub(crate) fn simple_line(
+        &mut self,
+        request: &TextRequest<'_>,
+        x: F26Dot6,
+        smoothing: Smoothing,
+    ) -> Option<(SimpleLine, &[Vertex])> {
+        self.last_smoothing = smoothing;
+        let wanted = (x, smoothing, self.epoch);
+        let paragraph = self.cache.whole(request, self.frame)?;
+        if paragraph.wrap_width != Some(None) || paragraph.quads_for != Some(wanted) {
+            return None;
+        }
+        Some((paragraph.simple?, &paragraph.vertices))
+    }
+
+    /// Notes that everything is in use that text is drawn with. That is not done each time that it is
+    /// drawn, as it only matters when the atlas is full.
+    pub(super) fn mark_strikes(&mut self) {
+        for (last_used, paragraph) in self.cache.iter() {
+            // Those of an earlier epoch may be gone.
+            if paragraph
+                .quads_for
+                .is_none_or(|(.., epoch)| epoch != self.epoch)
+            {
+                continue;
+            }
+            for &strike in &paragraph.strikes {
+                let strike = &mut self.strikes[strike];
+                strike.last_used = strike.last_used.max(last_used);
+            }
+        }
+    }
+
     /// A paragraph ready to be drawn, with the pen at a position within a pixel.
     pub(crate) fn drawable_paragraph(
         &mut self,
@@ -413,12 +475,7 @@ impl Fonts {
         self.last_smoothing = smoothing;
         let index = self.find_paragraph(request, text);
         let wanted = (x, smoothing, self.epoch);
-        if self.cache[index].quads_for == Some(wanted) {
-            // Keeps them in the atlas.
-            for &strike in &self.cache[index].strikes {
-                self.strikes[strike].last_used = self.frame;
-            }
-        } else {
+        if self.cache[index].quads_for != Some(wanted) {
             let mut paragraph = std::mem::take(&mut self.cache[index]);
             self.place(request.font, &mut paragraph, x, smoothing, atlas);
             paragraph.fill_vertices(1.0 / request.density);

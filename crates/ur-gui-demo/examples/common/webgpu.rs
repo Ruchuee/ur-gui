@@ -94,8 +94,13 @@ impl Graphics for WebGpu {
 
     fn begin(&mut self, size: [u32; 2]) -> Result<Next, Box<dyn Error>> {
         if size != [self.config.width, self.config.height] {
+            // It has to be gone before others are made.
+            self.texture = None;
             [self.config.width, self.config.height] = size;
             self.surface.configure(&self.device, &self.config);
+        }
+        if self.texture.is_some() {
+            return Ok(Next::Draw);
         }
         match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(texture)

@@ -426,8 +426,22 @@ impl<'a> Harness<'a> {
 
     /// Draws a frame and does not wait for it.
     pub fn submit(&mut self, data: &[&DrawData], background: [u8; 4]) {
+        self.submit_with(data[0].target_size(), background, |renderer, cb| {
+            for data in data {
+                // SAFETY: the target has the right size.
+                unsafe { renderer.render(cb, data) }.unwrap();
+            }
+        });
+    }
+
+    /// The same for whatever `draw` records.
+    pub fn submit_with(
+        &mut self,
+        size: [u32; 2],
+        background: [u8; 4],
+        draw: impl FnOnce(&mut Renderer, vk::CommandBuffer),
+    ) {
         let device = &self.gpu.device;
-        let size = data[0].target_size();
         unsafe {
             if self.target.as_ref().is_none_or(|t| t.size != size) {
                 self.wait();
@@ -456,10 +470,7 @@ impl<'a> Harness<'a> {
 
             self.barriers(target, cb, true);
             begin_rendering(self, target, cb, background);
-            let renderer = self.renderer.as_mut().unwrap();
-            for data in data {
-                renderer.render(cb, data).unwrap();
-            }
+            draw(self.renderer.as_mut().unwrap(), cb);
             if self.kind == Kind::RenderPass {
                 device.cmd_end_render_pass(cb);
             } else {

@@ -1,5 +1,5 @@
 use super::list::untinted;
-use super::{Fill, Painter};
+use super::{Fill, Gradient, Painter};
 use crate::id::has_byte;
 use crate::math::round::{ceil, floor, round};
 use crate::math::{Color, F26Dot6, Rect, Vec2, vec2};
@@ -108,12 +108,51 @@ impl<'p, 'a, 't> Text<'p, 'a, 't> {
     }
 
     pub fn fill<'s>(self, fill: impl Into<Fill<'s>>) {
-        let (color, gradient) = match fill.into() {
-            Fill::Solid(color) => (color, None),
-            Fill::Gradient(gradient) if gradient.is_invisible() => return,
-            Fill::Gradient(gradient) => (Color::WHITE, Some(gradient)),
-        };
-        if color.is_invisible() || self.text.is_empty() || self.size <= 0.0 {
+        match fill.into() {
+            Fill::Solid(color) => self.fill_solid(color),
+            Fill::Gradient(gradient) if gradient.is_invisible() => {}
+            Fill::Gradient(gradient) => self.fill_any(Color::WHITE, Some(gradient)),
+        }
+    }
+
+    /// Nearly all text ends here: it is a single line that can be seen as a whole, and was there in the
+    /// last frame, too. Moving it to where it goes is all there is to do.
+    fn fill_solid(self, color: Color) {
+        if color.is_invisible() {
+            return;
+        }
+        let request = self.request();
+        let Painter { list, shared } = &mut *self.painter;
+        if self.wrap_width.is_none() && !list.in_transform {
+            // The same as in `fill_any`.
+            let (density, pixel) = (list.density, list.fringe);
+            let origin = self.pos * density;
+            let (left, top) = (F26Dot6::from_f32(origin.x), round(origin.y));
+            let fonts = &mut shared.fonts;
+            let ascent = fonts.line_metrics(self.font, self.size, density).ascent;
+            let has_stripes = list.has_stripes && !list.transformed;
+            let smoothing = fonts.smoothing(self.font, self.antialiasing, has_stripes);
+            if let Some((line, vertices)) = fonts.simple_line(&request, left.fract(), smoothing) {
+                let offset = vec2(left.floor() as f32, top + ascent as f32) * pixel;
+                let bounds = line.bounds.translate(offset);
+                let clip = list.header.clip_rect;
+                if !bounds.overlaps(clip) {
+                    return;
+                }
+                let is_whole = clip.contains_rect(bounds)
+                    && self.clip_rect.is_none_or(|clip| clip.contains_rect(bounds));
+                if is_whole && line.texture == list.header.texture {
+                    list.prim_simple_text(vertices, offset, color.to_rgba8());
+                    return;
+                }
+            }
+        }
+        self.fill_any(color, None);
+    }
+
+    #[inline(never)]
+    fn fill_any(self, color: Color, gradient: Option<Gradient<'_>>) {
+        if self.text.is_empty() || self.size <= 0.0 {
             return;
         }
         let color = color.to_rgba8();

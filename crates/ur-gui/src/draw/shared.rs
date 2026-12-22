@@ -1,8 +1,8 @@
 use super::arc::{ARC_SAMPLES, auto_segment_count, radius_for_segment_count};
 use super::baked::{self, BakedUvs};
-use super::circle_cache::CircleCache;
 use super::cut::Triangles;
 use super::shadow::LastShadow;
+use super::shape_cache::ShapeCache;
 use super::triangulate::Triangulator;
 use super::{DrawFlags, RendererCapabilities, Subpixels};
 use crate::math::round::ceil;
@@ -44,7 +44,7 @@ pub struct DrawShared {
     /// Segment count of a full circle by radius in physical pixels.
     segment_counts: [u16; CACHED_RADII],
 
-    pub(super) circles: CircleCache,
+    pub(super) shapes: ShapeCache,
     pub(super) last_shadow: LastShadow,
 
     // Scratch buffers, kept so that drawing does not allocate.
@@ -89,7 +89,7 @@ impl DrawShared {
             merged_points: Vec::new(),
             normals: Vec::new(),
             lengths_sq: Vec::new(),
-            circles: CircleCache::new(),
+            shapes: ShapeCache::new(),
             last_shadow: LastShadow::default(),
             triangulator: Triangulator::default(),
             pieces: Triangles::default(),
@@ -222,7 +222,7 @@ impl DrawShared {
         if self.circle_max_error == max_error {
             return;
         }
-        self.circles.clear();
+        self.shapes.clear();
         self.circle_max_error = max_error;
         for (radius, count) in self.segment_counts.iter_mut().enumerate() {
             *count = auto_segment_count(radius as f32, max_error) as u16;

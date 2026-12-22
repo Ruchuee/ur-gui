@@ -600,7 +600,7 @@ impl Ui {
             self.items.last.id.is_some(),
             "the last item has no ID; use `ui.popup(name).open_on_item_click(button)`"
         );
-        let id = self.items.last.id?.child("##context");
+        let id = self.items.last.id?.part("##context");
         let popup = Popup {
             ui: self,
             id,

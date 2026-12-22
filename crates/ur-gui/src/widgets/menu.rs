@@ -147,8 +147,7 @@ impl<'a> MenuItem<'a> {
         if ui.is_skipping() {
             return false;
         }
-        let id = ui.id(self.label);
-        let label = visible_label(self.label);
+        let (id, label) = ui.id_and_visible(self.label);
         let mut buffer = std::mem::take(&mut ui.shortcut_text);
         buffer.clear();
         if let Some(chord) = self.shortcut {

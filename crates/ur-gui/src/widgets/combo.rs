@@ -1,6 +1,6 @@
 use crate::Ui;
 use crate::draw::Corners;
-use crate::id::{Id, visible_label};
+use crate::id::Id;
 use crate::item::ItemOptions;
 use crate::math::{Dir, Rect, Vec2, vec2};
 use crate::popup::{PopupFlags, PopupPlacement, find_popup_pos};
@@ -149,8 +149,7 @@ impl Combo<'_, '_> {
         if ui.is_skipping() {
             return None;
         }
-        let id = ui.id(self.label);
-        let label = visible_label(self.label);
+        let (id, label) = ui.id_and_visible(self.label);
         let label_size = ui.text_size(label);
         let padding = ui.style.frame_padding;
         let height = ui.frame_height();
@@ -174,7 +173,7 @@ impl Combo<'_, '_> {
             return None;
         }
         let button = ui.button_behavior(rect, id, ButtonFlags::empty());
-        let popup = id.child("##ComboPopup");
+        let popup = id.part("##ComboPopup");
         if button.pressed && !ui.popups.is_open_here(popup) {
             ui.open_popup_id(popup, PopupFlags::empty());
         }
@@ -204,7 +203,7 @@ impl Combo<'_, '_> {
             let colors = [Col::ComboArrowBg, Col::ButtonHovered, Col::ButtonHovered];
             let colors = colors.map(|col| ui.color(col));
             let is_used = is_open || button.hovered;
-            let color = ui.level_color(id.child("##Arrow"), is_used.into(), colors);
+            let color = ui.level_color(id.part("##Arrow"), is_used.into(), colors);
             let corners = if width <= arrow {
                 Corners::ALL
             } else {

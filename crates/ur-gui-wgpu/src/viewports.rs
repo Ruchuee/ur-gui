@@ -43,6 +43,8 @@ impl std::error::Error for ViewportError {
 struct ViewportSurface {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    /// The window shows what was asked for last, so that it can stay as it is if that is the same.
+    is_up_to_date: bool,
 }
 
 /// Draws the [`viewports`](ur_gui::FrameOutput::viewports) of a frame, each into a window of its
@@ -99,7 +101,8 @@ impl ViewportSurfaces {
         }
     }
 
-    /// Draws into all windows and shows the result. Surfaces of windows that are gone are destroyed.
+    /// Draws into all windows and shows the result. Those with a picture in which
+    /// [nothing has changed](ur_gui::draw::DrawData::changes) are left as they are. Surfaces of windows that are gone are destroyed.
     /// Returns whether another frame is needed because one of them could not be drawn to right now.
     ///
     /// `window` is asked for the window of a viewport and the size of its content in physical
@@ -120,7 +123,21 @@ impl ViewportSurfaces {
             if size.contains(&0) || viewport.draw_data.target_size().contains(&0) {
                 continue;
             }
-            match self.acquire(viewport.id, window, size)? {
+            if viewport.draw_data.changes().is_nothing()
+                && let Some(ViewportSurface {
+                    config,
+                    is_up_to_date: true,
+                    ..
+                }) = self.surfaces.get(&viewport.id)
+                && [config.width, config.height] == size
+            {
+                continue;
+            }
+            let acquired = self.acquire(viewport.id, window, size)?;
+            if let Some(surface) = self.surfaces.get_mut(&viewport.id) {
+                surface.is_up_to_date = matches!(acquired, Acquired::Texture(_));
+            }
+            match acquired {
                 Acquired::Texture(texture) => self.draw(renderer, viewport, size, texture),
                 Acquired::NotNow => needs_frame = true,
                 Acquired::Invisible => {}
@@ -140,7 +157,10 @@ impl ViewportSurfaces {
             let created = self.create(window, size)?;
             self.surfaces.insert(id, created);
         }
-        let Some(ViewportSurface { surface, config }) = self.surfaces.get_mut(&id) else {
+        let Some(ViewportSurface {
+            surface, config, ..
+        }) = self.surfaces.get_mut(&id)
+        else {
             return Ok(Acquired::NotNow);
         };
         if is_new || size != [config.width, config.height] {
@@ -185,7 +205,11 @@ impl ViewportSurfaces {
         // The application's window already waits for the screen. Waiting for each one would add up.
         config.present_mode = wgpu::PresentMode::AutoNoVsync;
         config.desired_maximum_frame_latency = 1;
-        Ok(ViewportSurface { surface, config })
+        Ok(ViewportSurface {
+            surface,
+            config,
+            is_up_to_date: false,
+        })
     }
 
     fn draw(

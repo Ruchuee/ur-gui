@@ -158,6 +158,8 @@ fn build_values(ui: &mut Ui, v: &mut Values) {
 #[test]
 fn a_steady_frame_does_not_allocate() {
     let mut ui = Harness::new([800.0, 600.0], 1.0);
+    // Comparing one frame with the next does not need memory, either.
+    ui.ctx.config_mut().track_changes = true;
     // Scrolls through everything and back, because a glyph that is new does need memory.
     for i in 0..200 {
         ui.move_mouse([100.0, 280.0]);

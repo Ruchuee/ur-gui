@@ -1,6 +1,6 @@
 use crate::Ui;
-use crate::draw::ArrowShape;
-use crate::id::{Id, visible_label};
+use crate::draw::{ArrowShape, ShapeKind};
+use crate::id::Id;
 use crate::input::{Key, KeyChord, Modifiers, MouseButton, Owner};
 use crate::item::{HoveredFlags, ItemFlags, ItemOptions};
 use crate::math::{Color, Dir, Rect, Vec2, vec2};
@@ -542,9 +542,12 @@ impl Ui {
         p.rect(rect).rounding(rounding).fill(background);
         self.draw_nav_cursor_with(rect, id, rounding, true);
         let mut p = self.draw_list();
-        for arm in [vec2(arm, arm), vec2(arm, -arm)] {
-            p.line(center - arm, center + arm).stroke(color, thickness);
-        }
+        let sizes = [arm, thickness];
+        p.repeated(ShapeKind::Cross, sizes, center, color, |p| {
+            for arm in [vec2(arm, arm), vec2(arm, -arm)] {
+                p.line(center - arm, center + arm).stroke(color, thickness);
+            }
+        });
         button.pressed
     }
 
@@ -652,8 +655,7 @@ impl<'a> Button<'a> {
         if ui.is_skipping() {
             return false;
         }
-        let id = ui.id(self.label);
-        let label = visible_label(self.label);
+        let (id, label) = ui.id_and_visible(self.label);
         let text_size = ui.text_size(label);
         let mut padding = ui.style.frame_padding;
         let mut pos = ui.cursor_pos();

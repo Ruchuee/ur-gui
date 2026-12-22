@@ -32,6 +32,7 @@ impl Id {
 
     /// The ID of any hashable key inside the scope this ID stands for.
     #[must_use]
+    #[inline]
     pub fn key(self, key: impl Hash) -> Self {
         // The extra bit keeps a key apart from the label that consists of the same bytes.
         let mut hasher = IdHasher(u64::from(self.raw()) | 1 << 32);
@@ -54,8 +55,32 @@ impl Id {
         }
     }
 
+    /// The [`child`](Self::child) for a name that is in the code of ur-gui. It never has the `###` that
+    /// the user of a label may put there, so nobody has to look for it.
+    #[inline]
+    pub(crate) fn part(self, name: &'static str) -> Self {
+        debug_assert!(!name.contains("###"));
+        Self::from_hash(hash_bytes(self.raw().into(), name.as_bytes()))
+    }
+
+    /// The same as [`child`](Self::child), along with the [`visible_label`]. Nearly every widget
+    /// needs both, and this looks at the label only once.
+    #[inline]
+    pub(crate) fn child_and_visible(self, label: &str) -> (Self, &str) {
+        let (hash, has_marker) = hash_and_find::<b'#'>(self.raw().into(), label.as_bytes());
+        if has_marker {
+            return (self.child(label), visible_label(label));
+        }
+        (Self::from_hash(hash), label)
+    }
+
     fn hash_label(seed: u32, label: &str) -> Self {
-        Self::from_hash(hash_bytes(u64::from(seed), hashed_part(label).as_bytes()))
+        let (hash, has_marker) = hash_and_find::<b'#'>(seed.into(), label.as_bytes());
+        if has_marker {
+            let hash = hash_bytes(seed.into(), hashed_part(label).as_bytes());
+            return Self::from_hash(hash);
+        }
+        Self::from_hash(hash)
     }
 
     #[inline]
@@ -102,18 +127,21 @@ fn find_marker(bytes: &[u8], count: usize) -> Option<usize> {
     })
 }
 
+/// Not zero if this is one of the eight bytes.
+#[inline]
+fn find_in_word(word: u64, byte: u8) -> u64 {
+    const LOW: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = LOW << 7;
+    // Has a bit for a byte that is zero.
+    let rest = word ^ (LOW * u64::from(byte));
+    rest.wrapping_sub(LOW) & !rest & HIGH
+}
+
 /// Whether a byte is part of a text, eight at a time. The search of the standard library is made for
 /// long texts, and labels are short.
 #[inline]
 pub(crate) fn has_byte(bytes: &[u8], byte: u8) -> bool {
-    const LOW: u64 = 0x0101_0101_0101_0101;
-    const HIGH: u64 = LOW << 7;
-    let wanted = LOW * u64::from(byte);
-    // Has a bit for a byte that is zero.
-    let find = |word: u64| {
-        let rest = word ^ wanted;
-        rest.wrapping_sub(LOW) & !rest & HIGH
-    };
+    let find = |word: u64| find_in_word(word, byte);
     let (chunks, tail) = bytes.as_chunks::<8>();
     if let Some(last) = bytes.last_chunk::<8>() {
         // The last ones overlap those before.
@@ -151,18 +179,50 @@ pub(crate) fn short_to_u64(bytes: &[u8]) -> u64 {
     }
 }
 
+/// Whether two short texts are the same. Longer ones are left to the standard library, which calls a
+/// function for it that takes longer to get going than this takes.
+#[inline]
+pub(crate) fn is_same_text(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let ends = |bytes: &[u8]| {
+        let (first, last) = (bytes.first_chunk::<8>()?, bytes.last_chunk::<8>()?);
+        Some([first, last].map(|part| u64::from_le_bytes(*part)))
+    };
+    match (ends(a), ends(b)) {
+        // The two parts overlap or touch.
+        (Some(a), Some(b)) if a[0] != b[0] || a[1] != b[1] => false,
+        (Some(_), Some(_)) => a.len() <= 16 || a == b,
+        _ => short_to_u64(a) == short_to_u64(b),
+    }
+}
+
 #[inline]
 fn hash_bytes(seed: u64, bytes: &[u8]) -> u64 {
+    hash_and_find::<0>(seed, bytes).0
+}
+
+/// The hash of a text, and whether a byte is part of it.
+#[inline]
+fn hash_and_find<const BYTE: u8>(seed: u64, bytes: &[u8]) -> (u64, bool) {
     // The length keeps inputs apart that only differ in trailing zeros.
     let mut hash = mix(seed ^ MIX, (bytes.len() as u64) ^ 0xD6E8_FEB8_6659_FD93);
+    let mut found = 0;
+    let mut add = |word: u64| {
+        hash = mix(hash ^ word, MIX);
+        found |= find_in_word(word, BYTE);
+    };
     let (chunks, tail) = bytes.as_chunks::<8>();
     for chunk in chunks {
-        hash = mix(hash ^ u64::from_le_bytes(*chunk), MIX);
+        add(u64::from_le_bytes(*chunk));
     }
     if !tail.is_empty() {
-        hash = mix(hash ^ short_to_u64(tail), MIX);
+        // Zeros are added to it, and nobody looks for these.
+        add(short_to_u64(tail));
     }
-    mix(hash, 0xA076_1D64_78BD_642F)
+    (mix(hash, 0xA076_1D64_78BD_642F), found != 0)
 }
 
 /// For finding out whether a text has changed.
@@ -173,6 +233,8 @@ pub(crate) fn hash_text(text: &str) -> u64 {
 struct IdHasher(u64);
 
 impl Hasher for IdHasher {
+    // Most keys are numbers, for which little of it is left when it is put right there.
+    #[inline]
     fn write(&mut self, bytes: &[u8]) {
         self.0 = hash_bytes(self.0, bytes);
     }
@@ -194,7 +256,7 @@ pub struct Storage<T> {
     guesses: [AtomicU32; GUESSES],
 }
 
-const GUESSES: usize = 16;
+const GUESSES: usize = 64;
 
 impl<T: std::fmt::Debug> std::fmt::Debug for Storage<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -206,7 +268,7 @@ impl<T: Clone> Clone for Storage<T> {
     fn clone(&self) -> Self {
         Self {
             entries: self.entries.clone(),
-            guesses: Default::default(),
+            guesses: [const { AtomicU32::new(0) }; GUESSES],
         }
     }
 }
@@ -215,7 +277,7 @@ impl<T> Default for Storage<T> {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
-            guesses: Default::default(),
+            guesses: [const { AtomicU32::new(0) }; GUESSES],
         }
     }
 }
@@ -344,6 +406,46 @@ mod tests {
                 assert!(has_byte(&bytes, b'#'), "{at} of {len}");
                 bytes[at] = 0xff;
             }
+        }
+    }
+
+    #[test]
+    fn texts_are_compared_whole() {
+        for len in 0..40 {
+            let text = "x".repeat(len);
+            assert!(is_same_text(&text, &text.clone()), "{len}");
+            assert!(!is_same_text(&text, &"x".repeat(len + 1)), "{len}");
+            for at in 0..len {
+                let other: String = (0..len).map(|i| if i == at { 'y' } else { 'x' }).collect();
+                assert!(!is_same_text(&text, &other), "{at} of {len}");
+            }
+        }
+    }
+
+    #[test]
+    fn id_and_visible_label_agree_with_asking_for_them_one_by_one() {
+        let scope = Id::new("scope");
+        let labels = [
+            "",
+            "Save",
+            "Save##2",
+            "Frame 1###main",
+            "a###b###c",
+            "C# code",
+            "#",
+            "##",
+            "###",
+            "A label that is longer than others",
+            "A label that is longer than others##1",
+        ];
+        for label in labels {
+            let expected = (scope.child(label), visible_label(label));
+            assert_eq!(scope.child_and_visible(label), expected, "{label}");
+            let hash = hash_bytes(scope.raw().into(), hashed_part(label).as_bytes());
+            assert_eq!(expected.0, Id::from_hash(hash), "{label}");
+        }
+        for name in ["#CLOSE", "##ComboPopup", "a name of a part"] {
+            assert_eq!(scope.part(name), scope.child(name), "{name}");
         }
     }
 

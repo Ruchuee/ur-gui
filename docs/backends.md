@@ -79,6 +79,20 @@ WGSL, from push constants in SPIR-V. Per-viewport values (projection, gamma
 settings, LCD channel order) arrive in `DrawData`, and `ViewportInfo` converts
 them to what the shader expects, for clip spaces with either direction of Y.
 
+### Changes
+
+With `Config::track_changes`, `DrawData::changes` says what is different from the last picture
+([performance.md](performance.md#dirty-region-rendering)). A renderer may ignore it. If it does not:
+
+- When `FrameOutput::is_unchanged`, there is nothing to do, and the application can leave out the
+  frame: no image is acquired or shown. An image that it already has is for the next one.
+  `ViewportSurfaces` and `ViewportSwapchains` do the same for each window by themselves.
+- Changes only lead from one picture to the next. If one is not drawn after all, or a window has lost
+  what it showed, `Context::draw_everything` lets everything count as changed in the next one.
+- A renderer that draws into an image with an older picture has to add up the changes since then.
+  `ur-gui-ash` has `Renderer::render_changes` for that, and the demo shows how to use it with a
+  swapchain. The images must be created without `clipped`, or they need not keep what is in them.
+
 ### Target alpha
 
 Whether a render target is opaque decides whether LCD text is allowed. That is always so for the
@@ -144,6 +158,11 @@ factor and subpixel layout with `Context::set_monitors`. The layout feeds the LC
 The backend maps the frame's repaint hint onto its event loop: redraw now, wake
 at a deadline, or wait for input. It also provides the waker behind
 `RepaintHandle` so other threads can request a frame.
+
+What usually keeps an animation from running as fast as it can is that images are only shown as often as
+the screen can take them. Without an image to show, that is up to the platform backend: if the second
+frame in a row is unchanged, `ur-gui-winit` waits for as long as the screen shows one. It also calls
+`Context::draw_everything` when the system asks for a redraw that ur-gui did not.
 
 ## Multi-viewport
 

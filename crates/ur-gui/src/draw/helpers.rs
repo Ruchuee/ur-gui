@@ -4,7 +4,7 @@
 
 use std::f32::consts::PI;
 
-use super::{Corners, Painter};
+use super::{Corners, Painter, ShapeKind};
 use crate::math::round::round;
 use crate::math::{Color, Dir, Rect, Vec2, vec2};
 
@@ -30,7 +30,21 @@ impl Painter<'_> {
         shape: ArrowShape,
         color: impl Into<Color>,
     ) {
-        let color = color.into();
+        let (pos, color) = (pos.into(), color.into());
+        if color.is_invisible() {
+            return;
+        }
+        if !self.is_on_pixels(pos) {
+            self.arrow_uncached(pos, size, dir, shape, color);
+            return;
+        }
+        let sizes = [size, shape.size.x, shape.size.y, shape.thickness];
+        self.repeated(ShapeKind::Arrow(dir), sizes, pos, color, |p| {
+            p.arrow_uncached(pos, size, dir, shape, color);
+        });
+    }
+
+    fn arrow_uncached(&mut self, pos: Vec2, size: f32, dir: Dir, shape: ArrowShape, color: Color) {
         let forward = match dir {
             Dir::Left => vec2(-1.0, 0.0),
             Dir::Right => vec2(1.0, 0.0),
@@ -59,7 +73,7 @@ impl Painter<'_> {
         } else {
             thickness * 0.8 * std::f32::consts::FRAC_1_SQRT_2
         };
-        let center = pos.into() + Vec2::splat(radius) + forward * bias;
+        let center = pos + Vec2::splat(radius) + forward * bias;
         let height = forward * (shape.size.y * radius);
         let width = sideways * (shape.size.x * radius);
         let points = [
@@ -83,6 +97,20 @@ impl Painter<'_> {
     /// Ported from `RenderArrowDockMenu`.
     pub fn menu_arrow(&mut self, pos: impl Into<Vec2>, size: f32, color: impl Into<Color>) {
         let (pos, color) = (pos.into(), color.into());
+        if color.is_invisible() {
+            return;
+        }
+        if !self.is_on_pixels(pos) {
+            self.menu_arrow_uncached(pos, size, color);
+            return;
+        }
+        let sizes = [size];
+        self.repeated(ShapeKind::MenuArrow, sizes, pos, color, |p| {
+            p.menu_arrow_uncached(pos, size, color);
+        });
+    }
+
+    fn menu_arrow_uncached(&mut self, pos: Vec2, size: f32, color: Color) {
         let density = self.pixel_density();
         let at = |x: f32, y: f32| {
             let at = pos + vec2(x, y) * size;
@@ -93,8 +121,10 @@ impl Painter<'_> {
         };
         self.rect(Rect::new(at(0.2, 0.15), at(0.8, 0.3)))
             .fill(color);
-        self.triangle([at(0.2, 0.45), at(0.8, 0.45), at(0.5, 0.85)])
-            .fill(color);
+        let (left, right) = (at(0.2, 0.45), at(0.8, 0.45));
+        // In the middle even if that is not on a pixel, or it would be crooked.
+        let tip = vec2((left.x + right.x) * 0.5, at(0.5, 0.85).y);
+        self.triangle([left, right, tip]).fill(color);
     }
 
     /// A dot, for a line of text that is `line_height` high.
@@ -106,17 +136,24 @@ impl Painter<'_> {
     ///
     /// Ported from `RenderCheckMark`.
     pub fn check_mark(&mut self, pos: impl Into<Vec2>, size: f32, color: impl Into<Color>) {
-        let thickness = (size / 5.0).max(1.0 / self.pixel_density());
-        let size = size - thickness * 0.5;
-        let pos = pos.into() + Vec2::splat(thickness * 0.25);
-        let third = size / 3.0;
-        let bottom = vec2(pos.x + third, pos.y + size - third * 0.5);
-        self.path()
-            .line_to(bottom - vec2(third, third))
-            .line_to(bottom)
-            .line_to(bottom + vec2(third * 2.0, -third * 2.0))
-            .anti_aliased_ends()
-            .stroke(color, thickness);
+        let (origin, color) = (pos.into(), color.into());
+        if color.is_invisible() {
+            return;
+        }
+        let sizes = [size];
+        self.repeated(ShapeKind::CheckMark, sizes, origin, color, |p| {
+            let thickness = (size / 5.0).max(1.0 / p.pixel_density());
+            let size = size - thickness * 0.5;
+            let pos = origin + Vec2::splat(thickness * 0.25);
+            let third = size / 3.0;
+            let bottom = vec2(pos.x + third, pos.y + size - third * 0.5);
+            p.path()
+                .line_to(bottom - vec2(third, third))
+                .line_to(bottom)
+                .line_to(bottom + vec2(third * 2.0, -third * 2.0))
+                .anti_aliased_ends()
+                .stroke(color, thickness);
+        });
     }
 
     /// The part of a rounded rectangle between two horizontal positions, such as the bar in a

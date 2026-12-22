@@ -8,8 +8,8 @@ Three goals, in the order they constrain the design:
 3. **Idle when nothing changes.** The application can sleep until there is
    something to draw.
 
-Dirty-region rendering is a fourth, optional step described at the end. Build
-time and binary size are not goals; dependencies are still expected to earn
+Not drawing what has not [changed](#dirty-region-rendering) is a fourth step, which an application
+can turn on. Build time and binary size are not goals; dependencies are still expected to earn
 their place.
 
 ## CPU per frame
@@ -27,9 +27,12 @@ what matters.
 - **Cache text.** Shaping is the one thing ur-gui does per string that ImGui
   does not. The cache of paragraphs makes a repeated string a hash lookup and a copy
   of its vertices, and measuring and drawing share the entry ([text.md](text.md)).
-- **Do not compute the same shape twice.** Rounded corners are in the atlas. Circles are kept as
-  triangles once they were drawn twice, and so is the shadow around windows. What is left is to move
-  them.
+  Labels are at the same address in every frame, so not even the hash is needed to find them.
+- **Do not compute the same shape twice.** Rounded corners are in the atlas. Circles, arrows, check
+  marks, resize grips and small shadows are kept as triangles once they were drawn twice, and so is
+  the shadow around windows. What is left is to move them.
+- **Skip whole groups.** Several numbers next to each other that are out of sight take their space as
+  one, unless the keyboard is about to go there. That is most of a long list of properties.
 - **Write once.** Vertices go right into the buffer. An array of them on the stack looks as if it was
   faster, but the processor cannot copy it before it is complete, which takes longer than all the rest.
 - **Compact, index-linked state.** Windows and tables sit in arenas
@@ -93,41 +96,57 @@ It is part of the window-core milestone, not a later add-on.
 
 ## Dirty-region rendering
 
-*An optimization for later. Nothing depends on it.*
+Idle mode avoids frames that nobody asked for. Many that were asked for are no different from the
+last one all the same: while the mouse moves over the demo, 96 % of them. Others differ in a button
+or a text cursor. With `Config::track_changes`, `DrawData::changes` says what is different.
 
-Idle mode avoids drawing frames that would be identical. Dirty-region
-rendering goes one step further: when a frame does differ, redraw only the
-part that changed, as retained-mode toolkits such as Freya do. A blinking text
-cursor then costs a few pixels, not a full-window redraw.
+An immediate-mode UI has no retained scene to compare, but it does have draw lists:
 
-An immediate-mode UI has no retained scene to diff, but it does have draw
-lists:
+1. **Compare.** The buffers of a list and those of the same list in the last frame take turns, so the
+   old ones are still there when a list is complete. Vertices are the same at the start and at the end,
+   or have changed in place, as a color does. What is between is looked at triangle by triangle: one is
+   the same if its indices, its vertices and its clip rectangle are.
+2. **Collect areas.** A changed triangle counts in its old and in its new place. Areas are joined if
+   that does not add much, and at most four remain, which never overlap. A window that has come, gone
+   or changed places with another counts as a whole.
+3. **Fall back to everything** when the viewport, the scale or a texture of ur-gui has changed. New
+   glyphs are such a change, but come only once.
 
-1. **Find the damage.** Keep the previous frame's draw lists. For each list,
-   trim the common prefix and suffix of the two frames' geometry; the bounding
-   box of what remains, in both frames, is that list's damage. An unchanged
-   list contributes nothing.
-2. **Report it.** `DrawData` gains an optional list of damage rectangles.
-3. **Use it.** A renderer that keeps the previous image (by drawing into a
-   texture it retains, or through swapchain buffer age where the API exposes
-   it) restricts drawing to those rectangles and presents with damage where
-   the platform supports that.
+What the core cannot know about counts as changed each time: callbacks, and textures of the application
+unless `Context::set_texture_still` was called for them.
 
-Constraints that are already reflected in the design:
+There are two uses for it:
 
-- Damage is advisory. A renderer that ignores it and redraws everything is
-  still correct, so no backend has to implement it.
-- It saves GPU and compositor work only. The UI is still built in full.
-- It does not apply inside a host's render loop, where the host clears and
-  redraws the frame.
-- Keeping the previous frame's draw lists costs no allocation: the two sets of
-  buffers swap each frame.
+- **Not drawing at all.** If `FrameOutput::is_unchanged`, there is nothing to draw and nothing to show.
+  That works with every renderer. It saves the whole way through the driver, the GPU and the
+  compositor, and at least 60 µs of CPU time, which is more than building the frame has taken.
+- **Drawing only the areas.** The renderer for Vulkan can do that with `Renderer::render_changes`, as an
+  image of a swapchain still has what was drawn to it some frames ago. The result is the same to the
+  last bit, which a test checks on every GPU.
+
+It is off by default, because comparing takes time as well, about 5 µs for the 9000 vertices of the
+demo. That is wasted where everything is drawn in each frame anyway, as in a game.
+
+What it is worth, for the demo with its style editor, measured with wgpu in microseconds of GPU time:
+
+| | NVIDIA RTX 4080 | Intel UHD 770 |
+| --- | ---: | ---: |
+| All of it, 1920 × 1080 | 18 | 460 |
+| All of it, 3840 × 2160 | 54 | 1160 |
+| An area of 300 × 40 | 5 | 60 to 100 |
+| Copying a picture, 1920 × 1080 | 12 | 430 |
+| Copying a picture, 3840 × 2160 | 35 | 1320 |
+
+The last two rows are why the renderer for wgpu always draws everything: wgpu clears the images of a
+swapchain, so the picture would have to be kept in a texture and copied, which takes about as long as
+drawing it.
 
 ## Measuring
 
 - **Benchmarks** build frames of representative UIs: many visible widgets, many
   small windows, a long list of which most is out of sight, a window full of
-  text, many widgets with a value, a long table through the clipper, and docked windows. The same UIs are built with C++
+  text, many widgets with a value, a long table through the clipper, docked windows, and a long list
+  of properties. The same UIs are built with C++
   Dear ImGui from `reference/imgui`, which is the baseline for goal 1. All this is
   in `bench`, a package outside of the workspace, because it needs a C++ compiler:
 
@@ -148,23 +167,23 @@ Constraints that are already reflected in the design:
 
 ### Results
 
-After milestone 12, in microseconds per frame on one core of a desktop processor. The first
-two columns are in the style of Dear ImGui, which draws the same with both. The last one is in the
-default style, which has round corners, borders and shadows:
+In microseconds per frame on one core of a desktop processor. The first two columns are in the style of
+Dear ImGui, which draws the same with both. The last one is in the default style, which has round
+corners, borders and shadows:
 
-| Scene | Dear ImGui | ur-gui | Ratio | Before | Default style |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 240 visible widgets | 31 | 31 | 1.0 | 1.6 | 53 |
-| 100 windows | 80 | 85 | 1.1 | 1.4 | 163 |
-| 5000 buttons, most out of sight | 150 | 166 | 1.1 | 1.1 | 170 |
-| 4800 characters of text | 25 | 17 | 0.7 | 0.9 | 17 |
-| 210 sliders, inputs, combo boxes and the like | 55 | 65 | 1.2 | 1.7 | 92 |
-| 450 visible cells of a table with 100,000 rows | 72 | 63 | 0.9 | 1.1 | 58 |
-| 48 docked windows, three to a place | 34 | 42 | 1.2 | 1.8 | 43 |
+| Scene | Dear ImGui | ur-gui | Ratio | Before | Default style | Before |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 240 visible widgets | 31 | 25 | 0.8 | 1.0 | 45 | 53 |
+| 100 windows | 80 | 66 | 0.8 | 1.0 | 122 | 160 |
+| 5000 buttons, most out of sight | 150 | 152 | 1.0 | 1.1 | 155 | 170 |
+| 4800 characters of text | 26 | 15 | 0.6 | 0.7 | 15 | 17 |
+| 210 sliders, inputs, combo boxes and the like | 54 | 52 | 0.9 | 1.2 | 75 | 91 |
+| 450 visible cells of a table with 100,000 rows | 72 | 57 | 0.8 | 0.8 | 53 | 57 |
+| 48 docked windows, three to a place | 34 | 34 | 1.0 | 1.2 | 34 | 42 |
+| 500 times three numbers, most out of sight | 82 | 59 | 0.7 | | 66 | |
 
-"Before" is the ratio after milestone 11. Goal 1 is reached for text, tables and simple widgets, and
-nearly for the rest. What is left is not in one place: docked windows look up their nodes by ID, and
-number widgets have more text to write than others.
+"Before" is after milestone 12. The demo with its style editor takes 57 µs, and took 84 µs then. Goal 1
+is reached.
 
 A shadow takes about 0.15 µs per window.
 

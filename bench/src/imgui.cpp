@@ -180,6 +180,22 @@ static void Docked()
     }
 }
 
+// A long list of properties, of which most are out of sight.
+static void Properties()
+{
+    static float vector[3] = { 0.1f, 0.5f, 0.9f };
+    ImGui::SetNextWindowPos(ImVec2(10, 10));
+    ImGui::SetNextWindowSize(ImVec2(400, 900));
+    ImGui::Begin("Properties");
+    for (int i = 0; i < 500; i++)
+    {
+        ImGui::PushID(i);
+        ImGui::DragFloat3("Position", vector);
+        ImGui::PopID();
+    }
+    ImGui::End();
+}
+
 extern "C" void imgui_frame(int scene, int* vertices, int* commands)
 {
     ImGuiIO& io = ImGui::GetIO();
@@ -196,6 +212,7 @@ extern "C" void imgui_frame(int scene, int* vertices, int* commands)
     case 4: Values(); break;
     case 5: Table(); break;
     case 6: Docked(); break;
+    case 7: Properties(); break;
     }
     ImGui::Render();
     ImDrawData* data = ImGui::GetDrawData();

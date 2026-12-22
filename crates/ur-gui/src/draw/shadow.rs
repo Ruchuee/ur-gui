@@ -13,6 +13,7 @@ use super::arc::ARC_SAMPLES;
 use super::cut::{Piece, Triangles};
 use super::list::Vertex;
 use super::painter::Painter;
+use super::shape_cache::ShapeKind;
 use super::shapes::{Circle, ConvexPolygon, RectShape, Shape};
 use crate::math::{Color, Rect, Vec2, vec2};
 
@@ -484,29 +485,42 @@ impl Shadowed for RectShape {
         if painter.add_shadow_around(shadow, rect, roundings, hole, hole_roundings) {
             return;
         }
-        painter.add_shadow(
-            shadow,
-            half_side,
-            sides,
-            |band, arc_points, [inner, outer]| {
-                const QUARTER: usize = ARC_SAMPLES / 4;
-                for (i, (corner, inward)) in rect.corners().into_iter().zip(INWARD).enumerate() {
-                    // Lines of the same darkness are arcs around this point. A corner that is not round
-                    // gets lighter that way, as if it had been blurred in both directions.
-                    let radius = roundings[i].max(inner);
-                    let center = corner + Vec2::from(inward) * radius;
-                    for segment in 0..=CORNER_SEGMENTS {
-                        // The table starts at the right, and corners at the left.
-                        let sample = (i + 2) * QUARTER + segment * QUARTER / CORNER_SEGMENTS;
-                        let direction = arc_points[sample % ARC_SAMPLES];
-                        band.push(
-                            center + direction * (radius - inner),
-                            center + direction * (radius + outer),
-                        );
+        let draw = |painter: &mut Painter<'_>| {
+            painter.add_shadow(
+                shadow,
+                half_side,
+                sides,
+                |band, arc_points, [inner, outer]| {
+                    const QUARTER: usize = ARC_SAMPLES / 4;
+                    for (i, (corner, inward)) in rect.corners().into_iter().zip(INWARD).enumerate()
+                    {
+                        // Lines of the same darkness are arcs around this point. A corner that is not round
+                        // gets lighter that way, as if it had been blurred in both directions.
+                        let radius = roundings[i].max(inner);
+                        let center = corner + Vec2::from(inward) * radius;
+                        for segment in 0..=CORNER_SEGMENTS {
+                            // The table starts at the right, and corners at the left.
+                            let sample = (i + 2) * QUARTER + segment * QUARTER / CORNER_SEGMENTS;
+                            let direction = arc_points[sample % ARC_SAMPLES];
+                            band.push(
+                                center + direction * (radius - inner),
+                                center + direction * (radius + outer),
+                            );
+                        }
                     }
-                }
-            },
-        );
+                },
+            )
+        };
+        // This takes long, and is the same each time for a tooltip or a menu with a few entries.
+        if !painter.list.is_rect_aligned(hole) {
+            draw(painter);
+            return;
+        }
+        let size = hole.size();
+        let (offset, blur, spread) = (shadow.offset, shadow.blur, shadow.spread);
+        let sizes = [size.x, size.y, rounding, offset.x, offset.y, blur, spread];
+        let kind = ShapeKind::Shadow(corners);
+        painter.repeated(kind, sizes, hole.min, shadow.color, draw);
     }
 }
 

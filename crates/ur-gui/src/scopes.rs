@@ -17,6 +17,7 @@ use crate::style::{Col, Style, StyleVar};
 use crate::text::{Antialiasing, FontId, TextStyle, Weight};
 
 impl Ui {
+    #[inline]
     pub(crate) fn id_scope(&self) -> Id {
         let window = &self.windows[self.current_window()];
         // There is always the window's own.
@@ -31,6 +32,17 @@ impl Ui {
             self.debug.ids.note_label(id, scope, label);
         }
         id
+    }
+
+    /// The [`id`](Self::id) for a label, and the part of the label that is shown.
+    #[inline]
+    pub(crate) fn id_and_visible<'l>(&self, label: &'l str) -> (Id, &'l str) {
+        let scope = self.id_scope();
+        let (id, visible) = scope.child_and_visible(label);
+        if self.debug.ids.is_on {
+            self.debug.ids.note_label(id, scope, label);
+        }
+        (id, visible)
     }
 
     /// Gives everything inside IDs of its own. Without it, widgets with the same label could not

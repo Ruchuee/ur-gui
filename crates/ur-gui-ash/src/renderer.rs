@@ -3,9 +3,10 @@ use std::collections::HashMap;
 use ash::prelude::VkResult;
 use ash::vk;
 use ur_gui::draw::{
-    DrawCallback, DrawData, RendererCapabilities, ScissorRect,
+    Changes, DrawCallback, DrawData, RendererCapabilities, ScissorRect,
     shader::{self, TextureInfo, ViewportInfo},
 };
+use ur_gui::math::Rect;
 use ur_gui::texture::{TextureFormat, TextureId, TextureKind, TextureRect, TextureRequest};
 
 use crate::gpu::{Arena, Buffer, Gpu, Image};
@@ -678,15 +679,75 @@ impl Renderer {
         target_size: [u32; 2],
     ) -> VkResult<()> {
         // SAFETY: passed on to the caller.
-        unsafe { self.render_with(self.pipeline, command_buffer, data, target_size) }
+        unsafe { self.render_with(self.pipeline, command_buffer, data, target_size, None) }
     }
 
+    /// Only draws what has changed, into a target that still has an earlier picture. That takes a
+    /// fraction of the time where a GPU is slow or shares its memory with the processor. `changes` is
+    /// everything that has [changed](DrawData::changes) since the target was drawn to: an image of a
+    /// swapchain is several frames behind, so those of all of them have to be
+    /// [added](Changes::add) up.
+    ///
+    /// `background` is what the target is cleared to in these places first, with premultiplied color.
+    ///
+    /// The images of a swapchain keep what is in them if they were created without `clipped`, and are
+    /// not transitioned from `UNDEFINED`.
+    ///
+    /// # Safety
+    ///
+    /// As for [`render`](Self::render). The color attachment has to be the first one of the render
+    /// pass.
+    pub unsafe fn render_changes(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        data: &DrawData,
+        changes: &Changes,
+        background: [f32; 4],
+    ) -> VkResult<()> {
+        let areas: Vec<_> = if changes.is_everything() {
+            data.scissor(Rect::EVERYTHING).into_iter().collect()
+        } else {
+            let areas = changes.areas().iter();
+            areas.filter_map(|&area| data.scissor(area)).collect()
+        };
+        if areas.is_empty() {
+            return Ok(());
+        }
+        let clear = vk::ClearAttachment {
+            aspect_mask: vk::ImageAspectFlags::COLOR,
+            color_attachment: 0,
+            clear_value: vk::ClearValue {
+                color: vk::ClearColorValue {
+                    float32: background,
+                },
+            },
+        };
+        let rects: Vec<_> = areas
+            .iter()
+            .map(|&area| vk::ClearRect {
+                rect: to_rect(area),
+                base_array_layer: 0,
+                layer_count: 1,
+            })
+            .collect();
+        let size = data.target_size();
+        // SAFETY: passed on to the caller. The areas are inside of the target.
+        unsafe {
+            self.gpu
+                .device
+                .cmd_clear_attachments(command_buffer, &[clear], &rects);
+            self.render_with(self.pipeline, command_buffer, data, size, Some(&areas))
+        }
+    }
+
+    /// `areas` is where to draw, if not everywhere. They do not overlap.
     pub(crate) unsafe fn render_with(
         &mut self,
         pipeline: vk::Pipeline,
         command_buffer: vk::CommandBuffer,
         data: &DrawData,
         target_size: [u32; 2],
+        areas: Option<&[ScissorRect]>,
     ) -> VkResult<()> {
         let [width, height] = data.target_size();
         if width == 0 || height == 0 {
@@ -770,49 +831,48 @@ impl Renderer {
                 else {
                     continue;
                 };
-                if scissor != Some(cmd_scissor) {
-                    scissor = Some(cmd_scissor);
-                    let rect = vk::Rect2D {
-                        offset: vk::Offset2D {
-                            x: cmd_scissor.x as i32,
-                            y: cmd_scissor.y as i32,
-                        },
-                        extent: vk::Extent2D {
-                            width: cmd_scissor.width,
-                            height: cmd_scissor.height,
-                        },
-                    };
-                    unsafe { device.cmd_set_scissor(command_buffer, 0, &[rect]) };
-                }
-                if texture != Some(cmd.texture) {
-                    texture = Some(cmd.texture);
-                    let Some(entry) = self.textures.get(&cmd.texture) else {
-                        panic!(
-                            "a draw command uses {:?}, which does not exist",
-                            cmd.texture
-                        );
-                    };
-                    unsafe {
-                        device.cmd_bind_descriptor_sets(
-                            command_buffer,
-                            vk::PipelineBindPoint::GRAPHICS,
-                            self.pipeline_layout,
-                            0,
-                            &[entry.descriptor.set],
-                            &[],
+                let whole = [cmd_scissor];
+                // Several draw calls, but nothing is drawn twice.
+                let parts = areas.unwrap_or(&whole).iter();
+                let parts = parts.filter_map(|area| area.intersect(cmd_scissor));
+                for part in parts {
+                    if scissor != Some(part) {
+                        scissor = Some(part);
+                        unsafe { device.cmd_set_scissor(command_buffer, 0, &[to_rect(part)]) };
+                    }
+                    if texture != Some(cmd.texture) {
+                        texture = Some(cmd.texture);
+                        let Some(entry) = self.textures.get(&cmd.texture) else {
+                            panic!(
+                                "a draw command uses {:?}, which does not exist",
+                                cmd.texture
+                            );
+                        };
+                        unsafe {
+                            device.cmd_bind_descriptor_sets(
+                                command_buffer,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                self.pipeline_layout,
+                                0,
+                                &[entry.descriptor.set],
+                                &[],
+                            );
+                        }
+                        push_constants(
+                            shader::TEXTURE_INFO_OFFSET,
+                            bytemuck::bytes_of(&entry.info),
                         );
                     }
-                    push_constants(shader::TEXTURE_INFO_OFFSET, bytemuck::bytes_of(&entry.info));
-                }
-                unsafe {
-                    device.cmd_draw_indexed(
-                        command_buffer,
-                        cmd.index_count,
-                        1,
-                        first_index + cmd.first_index,
-                        (first_vertex + cmd.base_vertex) as i32,
-                        0,
-                    );
+                    unsafe {
+                        device.cmd_draw_indexed(
+                            command_buffer,
+                            cmd.index_count,
+                            1,
+                            first_index + cmd.first_index,
+                            (first_vertex + cmd.base_vertex) as i32,
+                            0,
+                        );
+                    }
                 }
             }
             first_vertex += list.vertices.len() as u32;
@@ -946,4 +1006,17 @@ fn on_image(barrier: vk::ImageMemoryBarrier<'_>, image: vk::Image) -> vk::ImageM
 
 fn overlap(a: TextureRect, b: TextureRect) -> bool {
     a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+}
+
+fn to_rect(rect: ScissorRect) -> vk::Rect2D {
+    vk::Rect2D {
+        offset: vk::Offset2D {
+            x: rect.x as i32,
+            y: rect.y as i32,
+        },
+        extent: vk::Extent2D {
+            width: rect.width,
+            height: rect.height,
+        },
+    }
 }

@@ -551,7 +551,7 @@ impl Ui {
     /// Enter on a child window moves the focus into it.
     fn enter_child_by_keyboard(&mut self, child: WindowIdx, id: Id, is_flattened: bool) {
         // Holds the key, so that it does not also press the first item in the window.
-        let holder = id.child("##Child");
+        let holder = id.part("##Child");
         if self.items.active == Some(holder) {
             self.clear_active_id();
         }

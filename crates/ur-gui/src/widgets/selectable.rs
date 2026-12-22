@@ -1,5 +1,4 @@
 use crate::Ui;
-use crate::id::visible_label;
 use crate::item::{ItemFlags, ItemOptions, ItemStatus};
 use crate::math::{Rect, Vec2, vec2};
 use crate::widgets::ButtonFlags;
@@ -99,8 +98,7 @@ impl<'a> Selectable<'a> {
         if ui.is_skipping() {
             return false;
         }
-        let id = ui.id(self.label);
-        let label = visible_label(self.label);
+        let (id, label) = ui.id_and_visible(self.label);
         let label_size = ui.text_size(label);
         let mut size = ui.grid.round(vec2(
             if self.size.x == 0.0 {

@@ -25,8 +25,7 @@ impl Ui {
         if self.is_skipping() {
             return None;
         }
-        let id = self.id(label);
-        let label = visible_label(label);
+        let (id, label) = self.id_and_visible(label);
         let label_size = self.text_size(label);
         let frame_height = self.frame_height();
         let side = self.grid.length(frame_height * self.style.toggle_size);

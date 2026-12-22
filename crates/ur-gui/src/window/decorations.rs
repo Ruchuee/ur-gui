@@ -6,7 +6,7 @@
 use super::resize::{CORNERS, Grips};
 use super::{Role, WindowFlags, WindowIdx, WindowRequest};
 use crate::Ui;
-use crate::draw::{Corners, Painter};
+use crate::draw::{Corners, Painter, ShapeKind};
 use crate::input::{Modifiers, MouseButton};
 use crate::item::ItemFlags;
 use crate::math::{Color, Dir, Rect, Vec2, vec2};
@@ -200,7 +200,7 @@ impl Ui {
         let size = self
             .grid
             .floor1((line_height * 1.1).max(rounding + 1.0 + line_height * 0.2));
-        for (corner, color) in CORNERS.iter().zip(grips.0) {
+        for (i, (corner, color)) in CORNERS.iter().zip(grips.0).enumerate() {
             let Some(color) = color else {
                 continue;
             };
@@ -214,17 +214,20 @@ impl Ui {
                 [ends[1], ends[0]]
             };
             let mut p = self.painter_of(list);
-            let mut path = p.path();
-            for end in ends {
-                path.line_to(pos + corner.inward * end);
-            }
-            path.arc_to_fast(
-                pos + corner.inward * (rounding + border),
-                rounding,
-                corner.arc.0,
-                corner.arc.1,
-            );
-            path.fill(color);
+            let sizes = [size, border, rounding];
+            p.repeated(ShapeKind::ResizeGrip(i as u8), sizes, pos, color, |p| {
+                let mut path = p.path();
+                for end in ends {
+                    path.line_to(pos + corner.inward * end);
+                }
+                path.arc_to_fast(
+                    pos + corner.inward * (rounding + border),
+                    rounding,
+                    corner.arc.0,
+                    corner.arc.1,
+                );
+                path.fill(color);
+            });
         }
 
         if self.windows[idx].dock.is_host {
@@ -450,14 +453,14 @@ impl Ui {
         self.items.flags = ItemFlags::NO_NAV_DEFAULT_FOCUS;
         let layer = std::mem::replace(&mut self.windows[idx].layout.nav_layer, NavLayer::Menu);
         if let Some(pos) = collapse_pos
-            && self.collapse_button(idx, id.child("#COLLAPSE"), pos, None)
+            && self.collapse_button(idx, id.part("#COLLAPSE"), pos, None)
         {
             // Not before the next frame, since most of this one is done.
             self.windows[idx].wants_collapse_toggle = true;
         }
         if let Some(pos) = close_pos {
             self.items.flags = ItemFlags::NO_NAV_DEFAULT_FOCUS | ItemFlags::NO_FOCUS;
-            if self.close_button(id.child("#CLOSE"), pos)
+            if self.close_button(id.part("#CLOSE"), pos)
                 && let Some(open) = open
             {
                 *open = false;

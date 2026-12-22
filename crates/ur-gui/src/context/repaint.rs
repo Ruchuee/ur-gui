@@ -90,7 +90,8 @@ impl RepaintHandle {
         self.0.requested.store(false, Ordering::Release);
     }
 
-    pub(super) fn is_requested(&self) -> bool {
+    /// Whether a frame was requested since the last one has started.
+    pub fn is_requested(&self) -> bool {
         self.0.requested.load(Ordering::Acquire)
     }
 

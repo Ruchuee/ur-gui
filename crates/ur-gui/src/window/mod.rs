@@ -210,7 +210,7 @@ pub(crate) const HOST_CONTENT: usize = 1;
 
 /// The ID of the tab that a window has when it is docked.
 pub(crate) fn tab_id_of(window: Id) -> Id {
-    window.child("#TAB")
+    window.part("#TAB")
 }
 
 /// The part of a window's name that is part of the settings. What comes before the marker may be
@@ -398,7 +398,7 @@ impl WindowState {
         Self {
             name: name.to_owned(),
             id,
-            move_id: id.child("#MOVE"),
+            move_id: id.part("#MOVE"),
             tab_id: tab_id_of(id),
             flags: WindowFlags::empty(),
             child_flags: ChildFlags::empty(),

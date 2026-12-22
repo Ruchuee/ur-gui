@@ -378,6 +378,24 @@ impl DrawList {
         self.buffers.indices[start..].as_chunks_mut().0
     }
 
+    /// Text from the current texture, with four vertices for each glyph. There are no more of them than
+    /// one command can have. `offset` is in logical pixels, as the vertices are.
+    #[inline]
+    pub(super) fn prim_simple_text(&mut self, vertices: &[Vertex], offset: Vec2, color: [u8; 4]) {
+        let count = vertices.len() / 4;
+        let base = self.reserve(count * 6, count * 4);
+        for (i, place) in self.new_quad_indices(count).iter_mut().enumerate() {
+            let base = (base as usize + i * 4) as u16;
+            *place = [base, base + 1, base + 2, base, base + 2, base + 3];
+        }
+        let vertices = vertices.iter().map(|vertex| Vertex {
+            pos: vertex.pos + offset,
+            uv: vertex.uv,
+            color,
+        });
+        self.buffers.vertices.extend(vertices);
+    }
+
     /// Glyphs, with four vertices for each of them. `offset` is in logical pixels, as the vertices are.
     pub(super) fn prim_glyphs(
         &mut self,
@@ -400,18 +418,7 @@ impl DrawList {
             (own, vertices) = vertices.split_at(quads.len() * 4);
             // All at once, because most of what is drawn is text.
             for vertices in own.chunks(MAX_VERTICES_PER_CMD) {
-                let count = vertices.len() / 4;
-                let base = self.reserve(count * 6, count * 4);
-                for (i, place) in self.new_quad_indices(count).iter_mut().enumerate() {
-                    let base = (base as usize + i * 4) as u16;
-                    *place = [base, base + 1, base + 2, base, base + 2, base + 3];
-                }
-                let vertices = vertices.iter().map(|vertex| Vertex {
-                    pos: vertex.pos + offset,
-                    uv: vertex.uv,
-                    color,
-                });
-                self.buffers.vertices.extend(vertices);
+                self.prim_simple_text(vertices, offset, color);
             }
         }
     }
@@ -438,11 +445,12 @@ impl DrawList {
     /// tolerance covers the rounding error of coordinates that were snapped to the grid.
     #[inline]
     pub(super) fn is_aligned<const N: usize>(&self, values: [f32; N]) -> bool {
-        !self.transformed
-            && values.iter().all(|v| {
-                let physical = v * self.density;
-                (physical - round(physical)).abs() < 1.0 / 256.0
-            })
+        // All of them, as nearly always all are. Giving up at the first would take a branch for each.
+        let is_aligned = values.map(|v| {
+            let physical = v * self.density;
+            (physical - round(physical)).abs() < 1.0 / 256.0
+        });
+        !self.transformed && !is_aligned.contains(&false)
     }
 
     /// A rectangle's position in physical pixels is all whole numbers.

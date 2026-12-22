@@ -165,7 +165,7 @@ impl Ui {
         };
         let state = &self.windows[window];
         let (rect, id) = (state.rect(), state.id);
-        let drop = self.offer_drop::<DraggedWindow>(rect, id.child("#DOCK"));
+        let drop = self.offer_drop::<DraggedWindow>(rect, id.part("#DOCK"));
         let Some(mouse) = self.input.mouse_pos() else {
             return;
         };

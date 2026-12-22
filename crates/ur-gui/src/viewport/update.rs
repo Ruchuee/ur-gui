@@ -277,7 +277,11 @@ impl Ui {
     }
 
     /// Lists the windows that the platform has to show, with what to draw into them.
-    pub(crate) fn finish_viewports(&mut self, output: &mut Vec<ViewportOutput>, main: &DrawData) {
+    pub(crate) fn finish_viewports(
+        &mut self,
+        output: &mut Vec<ViewportOutput>,
+        main: &DrawData,
+    ) -> bool {
         let frame = self.frame_count;
         let mut count = 0;
         for i in 1..self.viewports.list.len() {
@@ -333,12 +337,15 @@ impl Ui {
             } else {
                 viewport.size
             };
+            out.draw_data.track_changes(self.config.track_changes);
             out.draw_data.begin(viewport.pos, size, out.scale);
             let id = viewport.id;
             self.draw_viewport(id, &mut out.draw_data);
         }
+        let is_any_gone = output.len() > count;
         output.truncate(count);
         self.viewports.main_mut().wants_close = false;
+        is_any_gone
     }
 
     /// Hands over everything that is in a viewport, from back to front.

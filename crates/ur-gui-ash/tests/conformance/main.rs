@@ -11,6 +11,7 @@ use std::sync::Arc;
 use ash::vk;
 use gpu::{FORMAT, Harness, Kind, on_every_gpu, on_own_gpus, solid_image};
 use ur_gui::draw::{DrawCallback, DrawData, DrawList, DrawShared, Painter};
+use ur_gui::input::MouseButton;
 use ur_gui::math::Color;
 use ur_gui::texture::{TextureFormat, TextureKind, TextureRequest};
 use ur_gui_ash::{RenderCallback, RenderTarget};
@@ -99,6 +100,87 @@ fn frames_in_flight() {
         software.render(&second, &mut expected);
         let name = format!("{} frames", gpu.name);
         check_same(&name, &expected, &harness.read(), TOLERANCE).unwrap();
+    });
+}
+
+/// Goes from one picture to the next by drawing only what has changed.
+#[test]
+fn changes_only() {
+    const SIZE: [f32; 2] = [420.0, 300.0];
+    on_every_gpu(|gpu| {
+        for (kind, dual) in [(Kind::Dynamic, true), (Kind::RenderPass, false)] {
+            let mut harness = Harness::new(gpu, kind, dual);
+            let mut ui = ur_gui_test::Harness::new(SIZE, 1.25);
+            *ui.ctx.style_mut() = ur_gui::style::Style::dark();
+            ui.ctx.config_mut().track_changes = true;
+            ui.ctx.set_renderer(harness.capabilities());
+            let mut text = "Some text".to_owned();
+            let mut partial = 0;
+            let mut last: Option<DrawData> = None;
+            for step in 0..60 {
+                // New glyphs would be a reason to draw everything.
+                ui.frame(|ui| changing(ui, &mut text, step));
+                harness.apply(&ui.ctx.output().texture_requests);
+            }
+            for step in 0..60 {
+                match step {
+                    0..10 => {}
+                    10..30 => ui.move_mouse([20.0 + 9.0 * step as f32, 10.0 + 6.0 * step as f32]),
+                    30 => ui.move_mouse([60.0, 100.0]),
+                    31 => ui.press(MouseButton::Left),
+                    32 => ui.release(MouseButton::Left),
+                    33..40 => ui.type_text("a"),
+                    // Moves a window over the other one.
+                    40 => ui.move_mouse([300.0, 158.0]),
+                    41 => ui.press(MouseButton::Left),
+                    _ => ui.move_mouse([300.0 - 4.0 * (step - 41) as f32, 158.0]),
+                }
+                ui.frame(|ui| changing(ui, &mut text, step));
+                let output = ui.ctx.output();
+                harness.apply(&output.texture_requests);
+                let data = &output.draw_data;
+                let changes = data.changes();
+                let background = Scene::BACKGROUND;
+                if let Some(last) = last.take().filter(|_| !changes.is_everything()) {
+                    partial += 1;
+                    let color = background.map(|c| f32::from(c) / 255.0);
+                    harness.submit_with(data.target_size(), background, |renderer, cb| unsafe {
+                        renderer.render(cb, &last).unwrap();
+                        renderer.render_changes(cb, data, changes, color).unwrap();
+                    });
+                    let image = harness.read();
+                    let expected = harness.render(data, background);
+                    let name = format!("{} changes in {step}", gpu.name);
+                    let same = ur_gui_test::Tolerance {
+                        channel: 0,
+                        pixels: 0,
+                    };
+                    check_same(&name, &expected, &image, same).unwrap();
+                }
+                last = Some(data.clone());
+            }
+            assert!(partial > 30, "{partial}");
+        }
+    });
+}
+
+/// Something in it is different in each step.
+fn changing(ui: &mut ur_gui::Ui, text: &mut String, step: i32) {
+    ui.window("First")
+        .pos([10.0, 10.0])
+        .size([260.0, 200.0])
+        .show(|ui| {
+            ui.text_fmt(format_args!("Step {step}"));
+            ui.button("Button");
+            ui.slider("Slider", &mut 0.4_f32, 0.0..=1.0);
+            ui.input_text("Text", text);
+            ui.text(&"i".repeat(step as usize % 7));
+            ui.button("After it");
+        });
+    let window = ui.window("Second").default_pos([200.0, 150.0]);
+    window.size([180.0, 120.0]).show(|ui| {
+        ui.text("This one is moved");
+        ui.checkbox("On", &mut (step % 2 == 0));
     });
 }
 

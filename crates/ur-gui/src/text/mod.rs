@@ -408,6 +408,7 @@ impl Fonts {
         if !atlas.is_tight() {
             return;
         }
+        self.mark_strikes();
         let oldest = self.frame.saturating_sub(UNUSED_FRAMES);
         let is_unused = |strike: &Strike| strike.last_used <= oldest;
         let unused = self.strikes.iter().filter(|s| is_unused(s));

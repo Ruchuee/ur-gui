@@ -16,3 +16,7 @@ missing_debug_implementations = "warn"
 all = { level = "warn", priority = -1 }
 dbg_macro = "warn"
 todo = "warn"
+
+# It draws pictures on the CPU, which most of the time of the tests is spent on otherwise.
+[profile.dev.package.ur-gui-test]
+opt-level = 3

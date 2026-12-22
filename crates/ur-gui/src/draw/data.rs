@@ -1,7 +1,10 @@
-use super::DrawList;
+use super::changes::{self, Changes};
 use super::list::{DrawCmd, Vertex};
+use super::{DrawCallback, DrawList};
 use crate::id::Id;
-use crate::math::{Rect, Vec2};
+use crate::math::round::{ceil, floor};
+use crate::math::{Rect, Vec2, vec2};
+use crate::texture::TextureId;
 
 /// The finished geometry of one draw list.
 #[derive(Clone, Debug, Default)]
@@ -95,12 +98,25 @@ pub struct ScissorRect {
 impl ScissorRect {
     /// The part of it that is in a target of this size, if there is any.
     pub fn within(self, [width, height]: [u32; 2]) -> Option<Self> {
-        let width = self.width.min(width.saturating_sub(self.x));
-        let height = self.height.min(height.saturating_sub(self.y));
-        (width > 0 && height > 0).then_some(Self {
+        self.intersect(Self {
+            x: 0,
+            y: 0,
             width,
             height,
-            ..self
+        })
+    }
+
+    /// What two of them have in common, if there is anything.
+    pub fn intersect(self, other: Self) -> Option<Self> {
+        let (x, y) = (self.x.max(other.x), self.y.max(other.y));
+        let end = |start: u32, len: u32| start.saturating_add(len);
+        let right = end(self.x, self.width).min(end(other.x, other.width));
+        let bottom = end(self.y, self.height).min(end(other.y, other.height));
+        (x < right && y < bottom).then(|| Self {
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
         })
     }
 }
@@ -128,16 +144,42 @@ pub struct DrawData {
     lists: Vec<DrawBuffers>,
     /// Buffers of earlier frames, the first list's on top.
     spare: Vec<DrawBuffers>,
+    /// How many of `spare` are of the last frame, and have not been taken by the same list of this one.
+    /// They are on top.
+    previous: usize,
+    tracks_changes: bool,
+    changes: Changes,
+    /// What the last picture was made with, if that is known.
+    last_look: Option<(TextGamma, Subpixels)>,
 }
 
 impl DrawData {
+    /// Lets everything count as changed in the next picture.
+    pub fn forget_last(&mut self) {
+        self.last_look = None;
+    }
+
     /// Drops the previous frame's geometry and describes the viewport of the next.
     pub fn begin(&mut self, pos: impl Into<Vec2>, size: impl Into<Vec2>, scale: f32) {
-        self.pos = pos.into();
-        self.size = size.into();
-        self.scale = scale;
+        let (pos, size) = (pos.into(), size.into());
+        let is_same = (self.pos, self.size, self.scale) == (pos, size, scale);
+        (self.pos, self.size, self.scale) = (pos, size, scale);
         // Reversed, so that each list gets back buffers of the size it needed before.
+        self.previous = self.lists.len();
         self.spare.extend(self.lists.drain(..).rev());
+        self.changes = if self.tracks_changes && is_same && self.last_look.is_some() {
+            Changes::NOTHING
+        } else {
+            Changes::EVERYTHING
+        };
+    }
+
+    /// Whether to find out what is different in each picture. See [`changes`](Self::changes).
+    pub fn track_changes(&mut self, track: bool) {
+        if self.tracks_changes != track {
+            self.tracks_changes = track;
+            self.last_look = None;
+        }
     }
 
     /// Takes a list's geometry and leaves the list empty. Lists are drawn in the order they
@@ -145,10 +187,101 @@ impl DrawData {
     pub fn add_list(&mut self, list: &mut DrawList) {
         list.pop_unused_cmd();
         if !list.buffers.commands.is_empty() {
-            let spare = self.spare.pop().unwrap_or_default();
+            let spare = if self.changes.is_everything() {
+                self.previous = self.previous.saturating_sub(1);
+                self.spare.pop().unwrap_or_default()
+            } else {
+                self.compare_with_last(&list.buffers)
+            };
             self.lists.push(std::mem::replace(&mut list.buffers, spare));
         }
         list.clear_buffers();
+    }
+
+    /// Notes how a list is different from what it was in the last frame, and returns its buffers from
+    /// then.
+    fn compare_with_last(&mut self, list: &DrawBuffers) -> DrawBuffers {
+        let previous = self.spare[self.spare.len() - self.previous..].iter();
+        let depth = previous.rev().position(|old| old.owner == list.owner);
+        let place = match depth {
+            Some(depth) => {
+                self.previous -= 1;
+                Some(self.spare.len() - 1 - depth)
+            }
+            // Not one that another list may still have to be compared with.
+            None => (self.spare.len() - self.previous).checked_sub(1),
+        };
+        let spare = place.map_or_else(DrawBuffers::default, |place| self.spare.remove(place));
+
+        let mut found = std::mem::take(&mut self.changes);
+        let mut add = |area| found.add_area(self.whole_pixels(area));
+        match depth {
+            Some(0) => changes::compare(&spare, list, &mut add),
+            // It has been moved in front of others, or they are gone.
+            Some(_) => {
+                changes::add_all(&spare, &mut add);
+                changes::add_all(list, &mut add);
+            }
+            None => changes::add_all(list, &mut add),
+        }
+        self.changes = found;
+        spare
+    }
+
+    /// Has to be called once everything is there, for [`changes`](Self::changes) to be known. That is
+    /// done for what a [`Context`](crate::Context) draws. `is_still` tells for a texture of the
+    /// application whether its content is the same as in the last frame. If `has_new_textures`, there
+    /// are requests to change others, so that nothing is known.
+    pub fn finish(&mut self, has_new_textures: bool, is_still: impl Fn(TextureId) -> bool) {
+        let look = (self.text_gamma, self.subpixels);
+        if self.last_look != Some(look) || has_new_textures {
+            self.changes = Changes::EVERYTHING;
+        }
+        self.last_look = self.tracks_changes.then_some(look);
+        if self.changes.is_everything() {
+            return;
+        }
+        let mut found = std::mem::take(&mut self.changes);
+        let mut add = |area| found.add_area(self.whole_pixels(area));
+        for gone in &self.spare[self.spare.len() - self.previous..] {
+            changes::add_all(gone, &mut add);
+        }
+        let is_unknown = |cmd: &DrawCmd| match (&cmd.callback, cmd.texture) {
+            (Some(DrawCallback::Custom(_)), _) => true,
+            (Some(DrawCallback::ResetRenderState), _) => false,
+            (None, texture @ TextureId::User(_)) => !is_still(texture),
+            (None, TextureId::Managed(_)) => false,
+        };
+        for list in &self.lists {
+            changes::add_unknown(list, is_unknown, &mut add);
+        }
+        self.changes = found;
+    }
+
+    /// Which parts are not the same as in the last picture. If that is [nothing](Changes::is_nothing),
+    /// there is no need to draw it and to show it again, and a renderer that still has the last one
+    /// can draw only what is different.
+    ///
+    /// It is always everything unless [`track_changes`](Self::track_changes) was called, which
+    /// [`Config::track_changes`](crate::Config::track_changes) does. If a picture is not drawn, its
+    /// changes are missing from the next one. [`Context::draw_everything`] takes care of that.
+    ///
+    /// [`Context::draw_everything`]: crate::Context::draw_everything
+    pub fn changes(&self) -> &Changes {
+        &self.changes
+    }
+
+    /// The physical pixels that a rectangle touches, cut off where the viewport ends.
+    fn whole_pixels(&self, area: Rect) -> Rect {
+        // The tolerance keeps rounding errors from adding a row of pixels.
+        const TOLERANCE: f32 = 1.0 / 64.0;
+        let area = area.intersect(Rect::from_min_size(self.pos, self.size));
+        let min = (area.min - self.pos) * self.scale + Vec2::splat(TOLERANCE);
+        let max = (area.max - self.pos) * self.scale - Vec2::splat(TOLERANCE);
+        Rect {
+            min: self.pos + vec2(floor(min.x), floor(min.y)) / self.scale,
+            max: self.pos + vec2(ceil(max.x), ceil(max.y)) / self.scale,
+        }
     }
 
     /// The geometry to draw, back to front.
@@ -233,5 +366,11 @@ mod tests {
         assert_eq!(rect.within([25, 100]), Some(cut));
         assert_eq!(rect.within([10, 100]), None);
         assert_eq!(rect.within([100, 5]), None);
+        let other = ScissorRect { x: 30, ..rect };
+        assert_eq!(
+            rect.intersect(other),
+            Some(ScissorRect { width: 10, ..other })
+        );
+        assert_eq!(rect.intersect(ScissorRect { x: 40, ..rect }), None);
     }
 }

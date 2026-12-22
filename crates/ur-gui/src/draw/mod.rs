@@ -31,7 +31,7 @@
 
 mod arc;
 mod baked;
-mod circle_cache;
+mod changes;
 mod cursor;
 mod cut;
 mod data;
@@ -44,6 +44,7 @@ mod path;
 mod rect;
 pub mod shader;
 mod shadow;
+mod shape_cache;
 mod shapes;
 mod shared;
 mod splitter;
@@ -51,6 +52,7 @@ mod stroke;
 mod text;
 mod triangulate;
 
+pub use changes::Changes;
 pub(crate) use data::ListOwner;
 pub use data::{DrawBuffers, DrawData, RendererCapabilities, ScissorRect, Subpixels, TextGamma};
 pub use gradient::{Fill, Gradient, GradientStops};
@@ -59,6 +61,7 @@ pub use list::{DrawCallback, DrawCmd, DrawList, Vertex};
 pub use painter::{Channels, Painter};
 pub use path::Path;
 pub use shadow::Shadow;
+pub(crate) use shape_cache::ShapeKind;
 pub use shapes::{Image, ImageQuad, Shape};
 pub use shared::DrawShared;
 pub(crate) use splitter::Splitter;

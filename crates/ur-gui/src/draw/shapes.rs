@@ -6,8 +6,8 @@
 use std::f32::consts::TAU;
 
 use super::arc::{ARC_SAMPLES, MAX_SEGMENTS};
-use super::circle_cache::{CircleKey, Lookup};
 use super::painter::Painter;
+use super::shape_cache::ShapeKind;
 use super::stroke::MIN_COVERAGE;
 use super::{Corners, Fill, StrokeOptions, StrokePosition};
 use crate::math::{Color, Rect, Vec2, vec2};
@@ -363,42 +363,16 @@ impl Stroke for Circle {
             return;
         }
         // Thinner ones are drawn with another color.
-        let key = (s.thickness >= s.painter.list.fringe)
-            .then(|| CircleKey::new(s.painter.list, radius, Some((s.thickness, position))));
-        with_cache(s.painter, key, self.center, s.color, |painter| {
+        let draw = |painter: &mut Painter<'_>| {
             self.stroke_uncached(painter, s.color, s.thickness, radius, outer, position);
-        });
-    }
-}
-
-/// Draws a circle, or does it as the last time.
-fn with_cache(
-    painter: &mut Painter<'_>,
-    key: Option<CircleKey>,
-    center: Vec2,
-    color: Color,
-    draw: impl FnOnce(&mut Painter<'_>),
-) {
-    let Some(key) = key else {
-        draw(painter);
-        return;
-    };
-    let color = color.to_rgba8();
-    let circles = &mut painter.shared.circles;
-    match circles.draw(painter.list, key, center, color) {
-        Lookup::Done => {}
-        Lookup::Draw => draw(painter),
-        // Without a color, the inside could not be told from the edge.
-        Lookup::Keep if color[3] == 0 => draw(painter),
-        Lookup::Keep => {
-            let buffers = &painter.list.buffers;
-            let start = (buffers.vertices.len(), buffers.indices.len());
-            draw(painter);
-            painter
-                .shared
-                .circles
-                .keep(painter.list, key, center, start);
+        };
+        if s.thickness < s.painter.list.fringe {
+            draw(s.painter);
+            return;
         }
+        let kind = ShapeKind::CircleStroke(position);
+        let sizes = [radius, s.thickness];
+        s.painter.repeated(kind, sizes, self.center, s.color, draw);
     }
 }
 
@@ -442,8 +416,8 @@ fn fill_circle(painter: &mut Painter<'_>, center: Vec2, radius: f32, color: Colo
     } else {
         (radius, color)
     };
-    let key = CircleKey::new(painter.list, radius, None);
-    with_cache(painter, Some(key), center, color, |painter| {
+    let sizes = [radius];
+    painter.repeated(ShapeKind::Circle, sizes, center, color, |painter| {
         Circle { center, radius }.push_path(painter, radius, radius);
         let points = painter.take_path();
         painter.add_convex_filled(&points, color, true);

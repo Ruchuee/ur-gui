@@ -34,6 +34,10 @@
 //! For [`RepaintHandle`](ur_gui::RepaintHandle)s to work, let them wake the event loop with
 //! `ctx.set_waker(move || window.request_redraw())`.
 //!
+//! With [`Config::track_changes`](ur_gui::Config::track_changes), a frame does not have to be drawn if
+//! [`FrameOutput::is_unchanged`]. [`Platform::end_frame`] then waits as long as showing it would have
+//! taken, so that an animation that cannot be seen does not keep the processor busy.
+//!
 //! # Windows outside of the application's window
 //!
 //! After [`Platform::enable_viewports`], windows of ur-gui can be dragged out of the application's
@@ -72,6 +76,7 @@ mod subpixels;
 mod system;
 mod viewports;
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -114,6 +119,10 @@ pub struct Platform {
     text_input: Option<TextInputArea>,
     /// When the next frame is needed without anything happening.
     wake_at: Option<Instant>,
+    /// It was not the system that wants the window to be drawn.
+    has_requested_redraw: Cell<bool>,
+    /// The last frame looked the same as the one before.
+    was_unchanged: bool,
     /// Known from the first frame on.
     pixels: Option<ScreenPixels>,
     /// If there can be any.
@@ -138,6 +147,8 @@ impl Platform {
             cursor: MouseCursor::Arrow,
             text_input: None,
             wake_at: None,
+            has_requested_redraw: Cell::new(false),
+            was_unchanged: false,
             pixels: None,
             viewports: None,
         }
@@ -230,6 +241,7 @@ impl Platform {
 
     /// Asks for a frame, by an event that may go to any of the windows.
     pub fn request_redraw(&self, window: &Window) {
+        self.has_requested_redraw.set(true);
         self.window_for_redraw(window).request_redraw();
     }
 
@@ -267,11 +279,17 @@ impl Platform {
         self.wake_at = wake_time(output.repaint, now);
         let viewports = self.viewports.as_ref();
         let follows_mouse = viewports.is_some_and(Viewports::follows_mouse);
+        // Showing an image waits for the screen. If the application has none to show, this has to do so
+        // instead. But the first of several changes may well be in the next frame.
+        let is_waiting = output.is_unchanged && self.was_unchanged;
+        self.was_unchanged = output.is_unchanged;
         if output.repaint == Repaint::Now || follows_mouse {
             if viewports.is_some_and(Viewports::is_main_minimized) {
                 self.wake_at = Some(now + MINIMIZED_INTERVAL);
+            } else if is_waiting {
+                self.wake_at = Some(now + refresh_interval(window));
             } else {
-                window.request_redraw();
+                self.request_redraw(window);
             }
         }
     }
@@ -341,6 +359,10 @@ impl Platform {
                 | WindowEvent::ScaleFactorChanged { .. }
                 | WindowEvent::Occluded(false)
         );
+        // Whatever it showed is gone if the system asks for it.
+        let is_exposed = *event == WindowEvent::RedrawRequested
+            && !self.has_requested_redraw.take()
+            && !ctx.repaint_handle().is_requested();
         let viewports = self.viewports.as_ref();
         let id = if window == self.window {
             ViewportId::MAIN
@@ -349,6 +371,11 @@ impl Platform {
         } else {
             return false;
         };
+        if is_exposed {
+            ctx.draw_everything();
+            // That of the application's window is drawn right now.
+            needs_frame |= id != ViewportId::MAIN;
+        }
         if self.viewports.is_some() {
             needs_frame |= matches!(event, WindowEvent::Moved(_));
             if self.viewport_event(id, event, ctx) {
@@ -595,6 +622,13 @@ fn wake_time(repaint: Repaint, now: Instant) -> Option<Instant> {
         Repaint::After(delay) => now.checked_add(delay.max(Duration::from_millis(1))),
         Repaint::Now | Repaint::Idle => None,
     }
+}
+
+/// How long the screen shows an image.
+fn refresh_interval(window: &Window) -> Duration {
+    let monitor = window.current_monitor();
+    let rate = monitor.and_then(|monitor| monitor.refresh_rate_millihertz());
+    Duration::from_secs(1000) / rate.filter(|&rate| rate > 0).unwrap_or(60_000)
 }
 
 fn physical_position(pos: Vec2, scale: f32) -> PhysicalPosition<f32> {

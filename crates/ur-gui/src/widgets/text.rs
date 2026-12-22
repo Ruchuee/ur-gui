@@ -348,8 +348,7 @@ impl Ui {
         if self.is_skipping() {
             return false;
         }
-        let id = self.id(label);
-        let label = visible_label(label);
+        let (id, label) = self.id_and_visible(label);
         let size = self.text_size(label);
         let offset = (self.layout().baseline - self.font.ascent).max(0.0);
         let rect = Rect::from_min_size(self.cursor_pos() + vec2(0.0, offset), size);

@@ -2,12 +2,12 @@
 
 use std::path::Path;
 
-use ur_gui::draw::Subpixels;
+use ur_gui::draw::{ScissorRect, Subpixels};
 use ur_gui::input::{Key, Modifiers, MouseButton};
 use ur_gui::math::{Rect, vec2};
 use ur_gui::{Monitor, Repaint};
 use ur_gui_demo::Demo;
-use ur_gui_test::{Harness, Tolerance, assert_golden};
+use ur_gui_test::{Harness, Image, Tolerance, assert_golden};
 
 const SIZE: [f32; 2] = [900.0, 680.0];
 
@@ -72,7 +72,7 @@ fn use_at_random(section: Option<&'static str>, seed: u64) {
 }
 
 fn use_at_random_with(seed: u64, steps: usize, open: impl Fn(&mut Demo)) {
-    use_at_random_in(seed, steps, || Harness::new(SIZE, 1.25), open);
+    use_at_random_in(seed, steps, || Harness::new(SIZE, 1.25), open, |_| {});
 }
 
 fn use_at_random_in(
@@ -80,6 +80,7 @@ fn use_at_random_in(
     steps: usize,
     harness: impl Fn() -> Harness,
     open: impl Fn(&mut Demo),
+    mut look: impl FnMut(&Harness),
 ) {
     let mut demo = Demo::new();
     let mut ui = harness();
@@ -122,7 +123,9 @@ fn use_at_random_in(
             }
         }
         demo.configure(&mut ui.ctx);
+        ui.ctx.config_mut().track_changes = true;
         ui.frame(|ui| demo.show(ui));
+        look(&ui);
     }
     // It still comes to rest, unless the animation was turned on.
     let settings = ui.ctx.save_settings();
@@ -155,7 +158,7 @@ fn use_outside_at_random(seed: u64, open: impl Fn(&mut Demo)) {
             .set_monitors([place(-500.0, 1.25), place(600.0, 2.0)]);
         ui
     };
-    use_at_random_in(OUTSIDE + seed, 3000, harness, open);
+    use_at_random_in(OUTSIDE + seed, 3000, harness, open, |_| {});
 }
 
 #[test]
@@ -309,4 +312,80 @@ fn everything_can_be_shown_at_once() {
         "nobody wants to read all of that"
     );
     ui.settle(|ui| demo.show(ui));
+}
+
+/// Compares each picture with the last one, to see whether they only differ where that is said.
+fn changes_at_random(section: &'static str, seed: u64) {
+    const BACKGROUND: [u8; 4] = [70, 78, 90, 255];
+    let mut last: Option<Image> = None;
+    let (mut frames, mut still_frames, mut drawn) = (0, 0, 0.0);
+    let look = |ui: &Harness| {
+        let data = &ui.ctx.output().draw_data;
+        let changes = data.changes();
+        let image = ui.image(BACKGROUND);
+        let last = last.replace(image.clone());
+        frames += 1;
+        let Some(last) = last.filter(|_| !changes.is_everything()) else {
+            drawn += 1.0;
+            return;
+        };
+        still_frames += usize::from(changes.is_nothing());
+        let areas = changes.areas().iter().map(|&area| {
+            data.scissor(area)
+                .expect("an area is outside of the picture")
+        });
+        let areas: Vec<_> = areas.collect();
+        for (i, (now, before)) in image.pixels.iter().zip(&last.pixels).enumerate() {
+            let (x, y) = (i as u32 % image.width, i as u32 / image.width);
+            let is_inside = |area: &ScissorRect| {
+                (area.x..area.x + area.width).contains(&x)
+                    && (area.y..area.y + area.height).contains(&y)
+            };
+            assert!(
+                now == before || areas.iter().any(is_inside),
+                "({x}, {y}) has changed in frame {frames}, but not according to {areas:?}"
+            );
+        }
+        let pixels: u32 = areas.iter().map(|area| area.width * area.height).sum();
+        drawn += f64::from(pixels) / image.pixels.len() as f64;
+    };
+    // Fewer than usual, since drawing all of it takes long without a GPU.
+    let harness = || Harness::new([600.0, 450.0], 1.25);
+    use_at_random_in(seed, 150, harness, |demo| demo.open_section(section), look);
+    let drawn = drawn / f64::from(frames);
+    assert!(
+        drawn < 0.6,
+        "{drawn} of the picture had to be drawn on average"
+    );
+    println!("{section}: {drawn:.2} drawn on average, {still_frames} of {frames} frames the same");
+}
+
+#[test]
+fn changes_are_known_for_widgets() {
+    changes_at_random("Basic widgets", 20);
+}
+
+#[test]
+fn changes_are_known_for_values() {
+    changes_at_random("Numbers, text and colors", 21);
+}
+
+#[test]
+fn changes_are_known_for_lists() {
+    changes_at_random("Lists, trees and tabs", 22);
+}
+
+#[test]
+fn changes_are_known_for_popups() {
+    changes_at_random("Popups and tooltips", 23);
+}
+
+#[test]
+fn changes_are_known_for_layout() {
+    changes_at_random("Layout and scrolling", 24);
+}
+
+#[test]
+fn changes_are_known_for_drawing() {
+    changes_at_random("Drawing and animation", 25);
 }

@@ -174,7 +174,7 @@ Each milestone ends with something that runs.
 | 9 | Docking | `docking`. | Done. |
 | 10 | Multi-viewport | `viewport`, and viewport support in winit, wgpu and ash. | Done. Tried on X11; Windows and macOS are only known to compile. |
 | 11 | Looks | Text stages 4 and 5 (LCD, color glyphs), shadows, gradients, animated widgets, the default theme. | Done. The demo in the default theme has LCD text on an opaque window and greyscale on a transparent one. The question to Windows about the screen is only known to compile. |
-| 12 | Completion | Text stage 6 (the cursor in right-to-left text), debug tools, the rest of the demo, what was still missing of the API, and speed. | Done. Dirty-region rendering was optional, and is left for later. |
+| 12 | Completion | Text stage 6 (the cursor in right-to-left text), debug tools, the rest of the demo, what was still missing of the API, and speed. | Done. Dirty-region rendering was optional, and followed after it. |
 
 The text API is built around shaped runs and clusters from stage 1, so widgets written
 in milestone 5 did not change when real shaping arrived.

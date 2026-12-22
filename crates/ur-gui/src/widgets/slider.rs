@@ -287,7 +287,8 @@ impl<'a, V: ScalarValue> Slider<'a, V> {
         let format = NumberFormat::parse(format);
         let limits = [*range.start(), *range.end()].map(to_number);
         let has_markers = flags.contains(SliderFlags::COLOR_MARKERS);
-        ui.components(label, value.components(), |ui, label, v, i| {
+        let is_line = vertical.is_none();
+        ui.components(label, value.components(), is_line, |ui, label, v, i| {
             let mut number = to_number(*v);
             let marker = has_markers.then(|| COMPONENT_COLORS[i % 4]);
             let changed =
@@ -350,6 +351,7 @@ impl Ui {
         &mut self,
         label: &str,
         values: &mut [T],
+        is_line: bool,
         mut show: impl FnMut(&mut Self, &str, &mut T, usize) -> bool,
     ) -> bool {
         if let [value] = values {
@@ -367,6 +369,12 @@ impl Ui {
                 let total = ui.item_width() - spacing * count.saturating_sub(1) as f32;
                 // Each edge is on a whole pixel, and all together are exactly as wide.
                 let edge = |i: usize| (total * i as f32 / count as f32).max(0.0);
+                let gaps = spacing * count.saturating_sub(1) as f32;
+                let size = vec2(ui.grid.floor1(edge(count)) + gaps, ui.frame_height());
+                if is_line && edge(1) >= 1.0 && ui.are_components_out_of_reach(size, count) {
+                    ui.item_size(size, Some(ui.frame_baseline()));
+                    return;
+                }
                 for (i, value) in values.iter_mut().enumerate() {
                     if i > 0 {
                         ui.same_line_with_spacing(spacing);
@@ -386,6 +394,32 @@ impl Ui {
         })
     }
 
+    /// Whether several numbers next to each other cannot be seen and nothing happens to them, so that
+    /// they only take their space. In a long list of properties that is so for nearly all of them.
+    fn are_components_out_of_reach(&mut self, size: Vec2, count: usize) -> bool {
+        let current = self.current_window();
+        let window = &mut self.windows[current];
+        let rect = Rect::from_min_size(window.layout.cursor, size);
+        let (items, nav) = (&self.items, &self.nav);
+        let is_idle = items.active.is_none()
+            && items.active_previous.is_none()
+            && items.deactivated.id.is_none()
+            && items.next_shortcut.is_none()
+            && nav.activate.is_none()
+            && !nav.any_request;
+        let is_observed = self.capture.is_some() || self.debug.is_watching || self.debug.ids.is_on;
+        if rect.overlaps(window.clip_rect) || !is_idle || is_observed {
+            return false;
+        }
+        // The keyboard could go there.
+        if !items.flags.contains(ItemFlags::NO_NAV) {
+            window.nav.next_layers |= 1 << window.layout.nav_layer as u8;
+        }
+        let scope = self.id_scope();
+        let has_focus = |focused: Id| (0..count).any(|i| scope.key(i).child("") == focused);
+        !self.items.focused.is_some_and(has_focus)
+    }
+
     /// Submits the item of a slider or a drag and finds out whether it is about to be used.
     pub(crate) fn number_frame(
         &mut self,
@@ -398,9 +432,13 @@ impl Ui {
         if self.is_skipping() {
             return None;
         }
-        let id = self.id(label);
-        let shown = visible_label(label);
-        let label_size = self.text_size(shown);
+        let (id, shown) = self.id_and_visible(label);
+        // There is one only for the last of several numbers.
+        let label_size = if shown.is_empty() {
+            Vec2::ZERO
+        } else {
+            self.text_size(shown)
+        };
         let default = vec2(self.item_width(), self.frame_height());
         let size = size.map_or(default, |size| self.resolve_size(size, default));
         let frame = Rect::from_min_size(self.cursor_pos(), size);

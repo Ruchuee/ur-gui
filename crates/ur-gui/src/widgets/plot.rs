@@ -2,7 +2,6 @@ use std::fmt::Write;
 use std::ops::RangeInclusive;
 
 use crate::Ui;
-use crate::id::visible_label;
 use crate::item::{ItemFlags, ItemOptions};
 use crate::math::{Rect, Vec2, vec2};
 use crate::style::Col;
@@ -104,8 +103,7 @@ impl<'a> Plot<'a> {
         if ui.is_skipping() {
             return None;
         }
-        let id = ui.id(self.label);
-        let label = visible_label(self.label);
+        let (id, label) = ui.id_and_visible(self.label);
         let label_size = ui.text_size(label);
         let default = vec2(ui.item_width(), ui.frame_height());
         let size = ui.resolve_size(self.size, default);

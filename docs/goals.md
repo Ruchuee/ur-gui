@@ -69,7 +69,7 @@ this table and the document it points to.
 | Looks | ImGui's style system and presets, a new default theme, plus shadows, gradients and animation. |
 | Default theme | Neutral gray with one accent color, and dark unless the application chooses the light one. |
 | Animation | Colors, check marks and tabs change gradually, tree nodes unfold, popups grow from where they were opened. All within 0.2 seconds, and each kind can be turned off. |
-| Performance | Low CPU per frame, lean GPU output, idle when nothing changes. Dirty-region rendering is a later optimization, not a requirement: the time went into the CPU instead. |
+| Performance | Low CPU per frame, lean GPU output, idle when nothing changes. An application can find out what has changed in a frame, to draw only that or nothing at all. |
 | First backends | `ur-gui-wgpu`, `ur-gui-ash`, `ur-gui-winit`. |
 | Targets | Windows, Linux, macOS, including use inside a host's render loop. |
 | License | MIT, keeping Dear ImGui's copyright notice. |

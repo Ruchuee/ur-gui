@@ -8,6 +8,7 @@ use super::font::TextStyle;
 use super::hash::{FastHasher, FastMap};
 use super::layout::Paragraph;
 use super::{FontId, Fonts, TextRequest};
+use crate::id::is_same_text;
 use crate::math::{F26Dot6, Vec2};
 
 /// What was not used for this many frames is dropped. That is also how often it is looked for.
@@ -73,6 +74,27 @@ struct Entry {
     paragraph: Paragraph,
 }
 
+/// Where the entry of a text was, by the address of the text. Labels are at the same one in every frame.
+/// So this finds them without looking at all of their letters to find out where they might be.
+#[derive(Debug)]
+struct Recent([u32; RECENT]);
+
+const RECENT: usize = 256;
+
+impl Default for Recent {
+    fn default() -> Self {
+        Self([0; RECENT])
+    }
+}
+
+impl Recent {
+    #[inline]
+    fn slot(text: &str) -> usize {
+        let address = text.as_ptr() as u64 ^ (text.len() as u64) << 48;
+        (address.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (u64::BITS - RECENT.ilog2())) as usize
+    }
+}
+
 /// Paragraphs by their text. Two of them with the same hash take turns, which is slow but does not
 /// happen.
 #[derive(Debug, Default)]
@@ -82,9 +104,10 @@ pub(super) struct ParagraphCache {
     last_key: usize,
     entries: Vec<Entry>,
     index: FastMap<u64, usize>,
+    recent: Recent,
     /// Entries to use again, along with their memory.
     free: Vec<usize>,
-    /// The one asked for last. Text is often measured right before it is drawn.
+    /// The one asked for last.
     last: usize,
     /// How many had to be shaped, in this frame and in the last one.
     shaped: usize,
@@ -94,7 +117,7 @@ pub(super) struct ParagraphCache {
 impl Entry {
     #[inline]
     fn is(&self, key: KeyId, text: &str) -> bool {
-        self.last_used.is_some() && self.key == key && self.text == text
+        self.last_used.is_some() && self.key == key && is_same_text(&self.text, text)
     }
 }
 
@@ -137,12 +160,16 @@ impl ParagraphCache {
 
     #[inline]
     fn find(&mut self, key: KeyId, text: &str, frame: u64) -> Option<usize> {
-        let last = self.entries.get(self.last);
-        if !last.is_some_and(|entry| entry.is(key, text)) {
+        let slot = Recent::slot(text);
+        let guess = self.recent.0[slot] as usize;
+        if self.entries.get(guess).is_some_and(|e| e.is(key, text)) {
+            self.last = guess;
+        } else {
             self.last = *self.index.get(&key.hash(text))?;
             if !self.entries[self.last].is(key, text) {
                 return None;
             }
+            self.recent.0[slot] = self.last as u32;
         }
         self.entries[self.last].last_used = Some(frame);
         Some(self.last)
@@ -172,6 +199,12 @@ impl ParagraphCache {
         self.last = index;
         self.shaped += 1;
         index
+    }
+
+    /// All that are kept, with the frame in which they were used last.
+    pub fn iter(&self) -> impl Iterator<Item = (u64, &Paragraph)> {
+        let entries = self.entries.iter();
+        entries.filter_map(|entry| Some((entry.last_used?, &entry.paragraph)))
     }
 
     /// How many were used in the last frame, and how many there are.

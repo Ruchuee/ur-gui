@@ -17,6 +17,10 @@ pub struct FrameOutput {
     pub focus_viewport: Option<ViewportId>,
     /// For the renderer, to be applied in order.
     pub texture_requests: Vec<TextureRequest>,
+    /// The renderer has nothing to do: all windows look the same as in the last frame. Only known with
+    /// [`Config::track_changes`](super::Config::track_changes). An application that does not draw a frame
+    /// for another reason has to call [`Context::draw_everything`](super::Context::draw_everything).
+    pub is_unchanged: bool,
     /// What the mouse should look like.
     pub cursor: MouseCursor,
     /// The mouse is over a window or used by a widget. An application with content of its own
@@ -48,6 +52,7 @@ impl Default for FrameOutput {
             viewports: Vec::new(),
             focus_viewport: None,
             texture_requests: Vec::new(),
+            is_unchanged: false,
             cursor: MouseCursor::Arrow,
             wants_mouse: false,
             wants_keyboard: false,

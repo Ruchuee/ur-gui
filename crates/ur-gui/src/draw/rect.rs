@@ -22,6 +22,18 @@ const CORNERS: [(Corners, Vec2); 4] = [
     (Corners::BOTTOM_LEFT, vec2(1.0, -1.0)),
 ];
 
+/// How many pixels of a prerendered filled corner fit twice next to each other on a side. All of it has
+/// one more than the radius, which the space between two of them needs. Where they touch there is none,
+/// as at the ends of a scrollbar.
+fn baked_size(side: usize, radius: usize) -> Option<usize> {
+    let whole = corner_size(radius, 0);
+    if whole * 2 < side {
+        Some(whole)
+    } else {
+        (radius * 2 == side).then_some(radius)
+    }
+}
+
 impl Painter<'_> {
     /// Limits a corner radius to what the rectangle has room for: half a side where both of
     /// its corners are rounded, else all of it. 0 when no corner is rounded.
@@ -86,9 +98,12 @@ impl Painter<'_> {
             let baked = DrawFlags::ANTI_ALIASED_FILL | DrawFlags::BAKED_CORNERS;
             if self.list.is_aligned([rounding]) && self.list.flags.contains(baked) {
                 let radius = round(rounding * self.list.density) as usize;
-                let size = corner_size(radius, 0) as f32 * fringe;
-                if (1..=MAX_CORNER_RADIUS).contains(&radius) && size * 2.0 < min_side {
-                    self.add_rect_filled_baked(rect, color, size, radius, corners);
+                let sides = rect.size() * self.list.density;
+                let sizes = [sides.x, sides.y].map(|side| baked_size(round(side) as usize, radius));
+                if (1..=MAX_CORNER_RADIUS).contains(&radius)
+                    && let [Some(x), Some(y)] = sizes
+                {
+                    self.add_rect_filled_baked(rect, color, [x, y], radius, corners);
                     return;
                 }
             }
@@ -104,19 +119,26 @@ impl Painter<'_> {
         }
     }
 
-    /// A 9-slice with the same corner mirrored into all four places.
+    /// A 9-slice with the same corner mirrored into all four places. `size` is how much of it is used
+    /// along both axes, in physical pixels.
     fn add_rect_filled_baked(
         &mut self,
         rect: Rect,
         color: Color,
-        size: f32,
+        size: [usize; 2],
         radius: usize,
         corners: Corners,
     ) {
-        let uv = self.shared.uvs.corner(radius, 0);
+        let mut uv = self.shared.uvs.corner(radius, 0);
+        let whole = corner_size(radius, 0);
+        // One texel for each pixel, whichever way it is.
+        let [cut_x, cut_y] = size.map(|size| (whole - size) as f32 / whole as f32);
+        uv.max -= uv.size() * vec2(cut_x, cut_y);
         let color = color.to_rgba8();
-        let [tl, tr, br, bl] =
-            CORNERS.map(|(corner, _)| if corners.contains(corner) { size } else { 0.0 });
+        let [size_x, size_y] = size.map(|size| size as f32 * self.list.fringe);
+        let has = CORNERS.map(|(corner, _)| if corners.contains(corner) { 1.0 } else { 0.0 });
+        let [tl, tr, br, bl] = has.map(|has| has * size_x);
+        let [down_tl, down_tr, down_br, down_bl] = has.map(|has| has * size_y);
         let Rect { min, max } = rect;
 
         let list = &mut *self.list;
@@ -124,8 +146,8 @@ impl Painter<'_> {
         // Texture coordinates grow from the outside in, on every side.
         let rows = [
             (min.y, min.y, uv.min.y, tl, tr),
-            (min.y + tl, min.y + tr, uv.max.y, tl, tr),
-            (max.y - bl, max.y - br, uv.max.y, bl, br),
+            (min.y + down_tl, min.y + down_tr, uv.max.y, tl, tr),
+            (max.y - down_bl, max.y - down_br, uv.max.y, bl, br),
             (max.y, max.y, uv.min.y, bl, br),
         ];
         let places = list.new_vertices(16).as_chunks_mut::<4>().0;
@@ -243,6 +265,10 @@ impl Painter<'_> {
         let size = corner_size(radius, pixels) as f32 * fringe;
         let thickness = pixels as f32 * fringe;
 
+        if corners == Corners::ALL {
+            self.add_round_rect_baked(rect, uv, color, size, thickness);
+            return;
+        }
         for (outer, (corner, inward)) in rect.corners().into_iter().zip(CORNERS) {
             if corners.contains(corner) {
                 // Mirroring turns the corners around, which does not matter: renderers draw
@@ -278,6 +304,51 @@ impl Painter<'_> {
             max.x,
             max.y - bottom_right,
         );
+    }
+
+    /// The same with all corners round, as nearly all outlines are. The four corners and the four
+    /// edges between them are added at once.
+    fn add_round_rect_baked(
+        &mut self,
+        rect: Rect,
+        uv: Rect,
+        color: [u8; 4],
+        size: f32,
+        thickness: f32,
+    ) {
+        let white = self.shared.uvs.white;
+        let Rect { min, max } = rect;
+        // Where the corners end.
+        let (start, end) = (min + Vec2::splat(size), max - Vec2::splat(size));
+        let outer = uv.min;
+        let inner = uv.max;
+        let edge = [white; 2];
+        let quads = [
+            ([min, start], [outer, inner]),
+            ([vec2(max.x, min.y), vec2(end.x, start.y)], [outer, inner]),
+            ([max, end], [outer, inner]),
+            ([vec2(min.x, max.y), vec2(start.x, end.y)], [outer, inner]),
+            ([vec2(start.x, min.y), vec2(end.x, min.y + thickness)], edge),
+            ([vec2(start.x, max.y - thickness), vec2(end.x, max.y)], edge),
+            ([vec2(min.x, start.y), vec2(min.x + thickness, end.y)], edge),
+            ([vec2(max.x - thickness, start.y), vec2(max.x, end.y)], edge),
+        ];
+        let list = &mut *self.list;
+        let base = list.reserve(8 * 6, 8 * 4);
+        let places = list.new_vertices(8 * 4).as_chunks_mut::<4>().0;
+        for (place, ([a, c], [uv_a, uv_c])) in places.iter_mut().zip(quads) {
+            let vertex = |pos: Vec2, uv: Vec2| Vertex { pos, uv, color };
+            *place = [
+                vertex(a, uv_a),
+                vertex(vec2(c.x, a.y), vec2(uv_c.x, uv_a.y)),
+                vertex(c, uv_c),
+                vertex(vec2(a.x, c.y), vec2(uv_a.x, uv_c.y)),
+            ];
+        }
+        for (i, place) in list.new_quad_indices(8).iter_mut().enumerate() {
+            let i = (base as usize + i * 4) as u16;
+            *place = [i, i + 1, i + 2, i, i + 2, i + 3];
+        }
     }
 
     /// A rounded outline that is thicker than its corners are round, so that its inside has

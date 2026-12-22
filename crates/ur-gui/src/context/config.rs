@@ -207,6 +207,12 @@ pub struct Config {
     /// Go on as if the window had the focus after it has lost it. Otherwise all keys and buttons are
     /// released then, which is in the way when stepping through the application in a debugger.
     pub ignore_focus_loss: bool,
+    /// Find out which parts of the picture are different from the last one, for
+    /// [`DrawData::changes`](crate::draw::DrawData::changes). An application that looks at that does not
+    /// have to draw frames in which nothing has changed, as most are while the mouse moves around. It
+    /// takes a few microseconds, and there is no use for it where everything is drawn all the time, as
+    /// in a game.
+    pub track_changes: bool,
 }
 
 impl Default for Config {
@@ -259,6 +265,7 @@ impl Default for Config {
             memory_compact_delay: 60.0,
             highlight_id_conflicts: cfg!(debug_assertions),
             ignore_focus_loss: false,
+            track_changes: false,
         }
     }
 }

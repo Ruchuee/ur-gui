@@ -38,7 +38,7 @@ impl Ui {
         table.menu.is_open = true;
         table.menu.column = column;
         table.interacted = table.instance;
-        let id = table.id.child("##ContextMenu");
+        let id = table.id.part("##ContextMenu");
         self.open_popup_id(id, PopupFlags::empty());
     }
 
@@ -64,7 +64,7 @@ impl Ui {
         if !table.menu.is_open || !table.is_interacted() {
             return;
         }
-        let id = table.id.child("##ContextMenu");
+        let id = table.id.part("##ContextMenu");
         let request = WindowRequest {
             role: Role::Popup,
             ..WindowRequest::default()

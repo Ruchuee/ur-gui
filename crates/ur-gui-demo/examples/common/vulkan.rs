@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use ash::prelude::VkResult;
 use ash::{khr, vk};
-use ur_gui::draw::{DrawData, RendererCapabilities};
+use ur_gui::draw::{Changes, DrawData, RendererCapabilities};
 use ur_gui::math::Color;
 use ur_gui::texture::TextureRequest;
 use ur_gui::{ViewportId, ViewportOutput};
@@ -46,8 +46,10 @@ pub struct Vulkan {
     images: Vec<SwapchainImage>,
     size: [u32; 2],
     outdated: bool,
-    /// Index of the acquired image.
-    image: u32,
+    /// Index of the acquired image, if nothing has been drawn to it yet.
+    image: Option<u32>,
+    /// Tells the system what is different, if it wants to know.
+    has_present_regions: bool,
 }
 
 /// What the CPU needs to work on one frame while the GPU draws another.
@@ -63,6 +65,8 @@ struct SwapchainImage {
     view: vk::ImageView,
     /// Belongs to the image, because it is in use until the image is acquired again.
     drawn: vk::Semaphore,
+    /// What is different by now from when it was drawn to.
+    changes: Changes,
 }
 
 impl Vulkan {
@@ -111,6 +115,11 @@ impl Vulkan {
             const PORTABILITY_SUBSET: &CStr = c"VK_KHR_portability_subset";
             if has_extension(&instance, physical_device, PORTABILITY_SUBSET) {
                 extensions.push(PORTABILITY_SUBSET.as_ptr());
+            }
+            let present_regions = khr::incremental_present::NAME;
+            let has_present_regions = has_extension(&instance, physical_device, present_regions);
+            if has_present_regions {
+                extensions.push(present_regions.as_ptr());
             }
             let queues = [vk::DeviceQueueCreateInfo::default()
                 .queue_family_index(queue_family)
@@ -180,7 +189,8 @@ impl Vulkan {
                 images: Vec::new(),
                 size: [0; 2],
                 outdated: true,
-                image: 0,
+                image: None,
+                has_present_regions,
                 instance,
                 device,
             })
@@ -236,7 +246,8 @@ impl Vulkan {
                 .pre_transform(capabilities.current_transform)
                 .composite_alpha(alpha)
                 .present_mode(vk::PresentModeKHR::FIFO)
-                .clipped(true)
+                // So that they still have the last picture when they are used again.
+                .clipped(false)
                 .old_swapchain(self.swapchain);
             let swapchain = self.swapchain_api.create_swapchain(&info, None)?;
             self.destroy_swapchain()?;
@@ -251,9 +262,11 @@ impl Vulkan {
                     image,
                     view: self.device.create_image_view(&info, None)?,
                     drawn: self.device.create_semaphore(&Default::default(), None)?,
+                    changes: Changes::EVERYTHING,
                 });
             }
             self.size = [extent.width, extent.height];
+            self.image = None;
             self.outdated = false;
             Ok(true)
         }
@@ -288,7 +301,12 @@ impl Vulkan {
             let Some(data) = data else {
                 return device.end_command_buffer(command_buffer);
             };
-            let target = &self.images[self.image as usize];
+            for image in &mut self.images {
+                image.changes.add(data.changes());
+            }
+            let image = self.image.expect("begin() comes first");
+            let target = &mut self.images[image as usize];
+            let changes = std::mem::take(&mut target.changes);
 
             let attachment_stage = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT;
             let attachment_layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
@@ -296,7 +314,11 @@ impl Vulkan {
                 .image(target.image)
                 .subresource_range(COLOR);
             let before = barrier
-                .old_layout(vk::ImageLayout::UNDEFINED)
+                .old_layout(if changes.is_everything() {
+                    vk::ImageLayout::UNDEFINED
+                } else {
+                    vk::ImageLayout::PRESENT_SRC_KHR
+                })
                 .new_layout(attachment_layout)
                 .dst_access_mask(
                     vk::AccessFlags::COLOR_ATTACHMENT_READ
@@ -313,21 +335,21 @@ impl Vulkan {
                 &[before],
             );
 
+            let background = [
+                background.r * background.a,
+                background.g * background.a,
+                background.b * background.a,
+                background.a,
+            ];
             let attachments = [vk::RenderingAttachmentInfo::default()
                 .image_view(target.view)
                 .image_layout(attachment_layout)
-                .load_op(vk::AttachmentLoadOp::CLEAR)
-                .store_op(vk::AttachmentStoreOp::STORE)
-                .clear_value(vk::ClearValue {
-                    color: vk::ClearColorValue {
-                        float32: [
-                            background.r * background.a,
-                            background.g * background.a,
-                            background.b * background.a,
-                            background.a,
-                        ],
-                    },
-                })];
+                .load_op(if changes.is_everything() {
+                    vk::AttachmentLoadOp::DONT_CARE
+                } else {
+                    vk::AttachmentLoadOp::LOAD
+                })
+                .store_op(vk::AttachmentStoreOp::STORE)];
             let rendering = vk::RenderingInfo::default()
                 .render_area(vk::Rect2D {
                     offset: vk::Offset2D::default(),
@@ -339,7 +361,7 @@ impl Vulkan {
                 .layer_count(1)
                 .color_attachments(&attachments);
             device.cmd_begin_rendering(command_buffer, &rendering);
-            renderer.render(command_buffer, data)?;
+            renderer.render_changes(command_buffer, data, &changes, background)?;
             device.cmd_end_rendering(command_buffer);
 
             let after = barrier
@@ -409,6 +431,9 @@ impl Graphics for Vulkan {
             // `finish` moves on to the next frame, so here this one is the oldest.
             let frame = &self.frames[self.frame];
             self.device.wait_for_fences(&[frame.done], true, u64::MAX)?;
+            if self.image.is_some() {
+                return Ok(Next::Draw);
+            }
             let acquired = self.swapchain_api.acquire_next_image(
                 self.swapchain,
                 u64::MAX,
@@ -417,7 +442,7 @@ impl Graphics for Vulkan {
             );
             match acquired {
                 Ok((image, _)) => {
-                    self.image = image;
+                    self.image = Some(image);
                     Ok(Next::Draw)
                 }
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
@@ -455,10 +480,18 @@ impl Graphics for Vulkan {
                 self.device.reset_fences(&[frame.done])?;
                 self.device
                     .queue_submit(self.queue, &[submit], frame.done)?;
-                self.frame = (self.frame + 1) % self.frames.len();
+                let next = (self.frame + 1) % self.frames.len();
+                if self.image.is_some() {
+                    // The one that the image comes with has to be there when it is drawn to.
+                    let acquired = self.frames[self.frame].acquired;
+                    let other = std::mem::replace(&mut self.frames[next].acquired, acquired);
+                    self.frames[self.frame].acquired = other;
+                }
+                self.frame = next;
                 return Ok(false);
             }
-            let (acquired, drawn) = ([frame.acquired], [self.images[self.image as usize].drawn]);
+            let image = self.image.take().expect("begin() comes first");
+            let (acquired, drawn) = ([frame.acquired], [self.images[image as usize].drawn]);
             let command_buffers = [frame.command_buffer];
             let submit = vk::SubmitInfo::default()
                 .wait_semaphores(&acquired)
@@ -470,11 +503,33 @@ impl Graphics for Vulkan {
                 .queue_submit(self.queue, &[submit], frame.done)?;
             self.frame = (self.frame + 1) % self.frames.len();
 
-            let (swapchains, images) = ([self.swapchain], [self.image]);
-            let present = vk::PresentInfoKHR::default()
+            let (swapchains, images) = ([self.swapchain], [image]);
+            let mut present = vk::PresentInfoKHR::default()
                 .wait_semaphores(&drawn)
                 .swapchains(&swapchains)
                 .image_indices(&images);
+            // No rectangles stand for everything.
+            let changes = data.map_or(&Changes::EVERYTHING, DrawData::changes);
+            let areas = changes.areas().iter();
+            let rects: Vec<_> = areas
+                .filter_map(|&area| data?.scissor(area))
+                .map(|area| vk::RectLayerKHR {
+                    offset: vk::Offset2D {
+                        x: area.x as i32,
+                        y: area.y as i32,
+                    },
+                    extent: vk::Extent2D {
+                        width: area.width,
+                        height: area.height,
+                    },
+                    layer: 0,
+                })
+                .collect();
+            let regions = [vk::PresentRegionKHR::default().rectangles(&rects)];
+            let mut regions = vk::PresentRegionsKHR::default().regions(&regions);
+            if self.has_present_regions {
+                present = present.push_next(&mut regions);
+            }
             match self.swapchain_api.queue_present(self.queue, &present) {
                 Ok(false) => Ok(false),
                 // It was shown, but not in the best way. The next frame does better.

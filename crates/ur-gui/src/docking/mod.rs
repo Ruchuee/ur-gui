@@ -419,7 +419,7 @@ impl Docking {
 
 /// The key under which the tab bar of a node is kept.
 fn tab_bar_id(node: Id) -> Id {
-    node.child("#TABS")
+    node.part("#TABS")
 }
 
 impl Ui {

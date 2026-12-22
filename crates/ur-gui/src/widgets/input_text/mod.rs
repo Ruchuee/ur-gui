@@ -482,8 +482,7 @@ impl<'a> InputText<'a> {
     }
 
     fn show_multiline(mut self, ui: &mut Ui) -> InputTextResponse {
-        let id = ui.id(self.label);
-        let shown = visible_label(self.label);
+        let (id, shown) = ui.id_and_visible(self.label);
         let label_size = ui.text_size(shown);
         let padding = ui.style.frame_padding;
         let line_height = ui.font.line_height;
@@ -552,7 +551,7 @@ impl<'a> InputText<'a> {
         let child = ui.current_window();
         let window = &ui.windows[child];
         let inner = window.inner_rect;
-        let scrollbar = window.id.child("#SCROLLY");
+        let scrollbar = window.id.part("#SCROLLY");
         // Without a border there is no padding, but text needs some.
         let origin = inner.min + padding - window.scroll;
         let inner_width = inner.width() - padding.x * 2.0;

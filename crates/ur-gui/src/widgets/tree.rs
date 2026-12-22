@@ -530,7 +530,7 @@ impl<'a> TreeNode<'a> {
             let last: LastItem = ui.items.last;
             let x = (last.rect.max.x - frame_padding.x - line_height).max(last.rect.min.x);
             let button_pos = vec2(x, last.rect.min.y + frame_padding.y);
-            if ui.close_button(id.child("#CLOSE"), button_pos) {
+            if ui.close_button(id.part("#CLOSE"), button_pos) {
                 *visible = false;
             }
             ui.items.last = last;

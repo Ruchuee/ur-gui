@@ -38,6 +38,7 @@ use crate::popup::Popups;
 use crate::style::Style;
 use crate::tables::Tables;
 use crate::text::{Atlas, FontId, Fonts, TextStyle};
+use crate::texture::TextureId;
 use crate::viewport::{Monitor, ViewportEvent, ViewportId, Viewports};
 use crate::widgets::{ColorEditState, Lines, NumberEdit, TabBarState, TextEdit};
 use crate::window::{WindowIdx, Windows};
@@ -124,6 +125,7 @@ impl Context {
                 forced_wants_keyboard: None,
                 tables: Tables::default(),
                 tab_bars: Storage::new(),
+                still_textures: Vec::new(),
                 tab_bar_stack: Vec::new(),
                 menus_shown: Vec::new(),
                 clipboard: AnyClipboard::default(),
@@ -290,6 +292,27 @@ impl Context {
         self.ui.viewports.is_main_opaque = is_opaque;
     }
 
+    /// Lets everything count as [changed](crate::draw::DrawData::changes) in the next frame. For when the
+    /// last one was not drawn, or a window has lost what it showed. Only matters with
+    /// [`Config::track_changes`].
+    pub fn draw_everything(&mut self) {
+        let others = self.output.viewports.iter_mut();
+        let others = others.map(|viewport| &mut viewport.draw_data);
+        for data in std::iter::once(&mut self.output.draw_data).chain(others) {
+            data.forget_last();
+        }
+    }
+
+    /// Tells that a texture of the application is an image that stays as it is, or that it does not any
+    /// more. Otherwise, each frame could show something else there, so that it is always among the
+    /// [changes](crate::draw::DrawData::changes). Only matters with [`Config::track_changes`].
+    pub fn set_texture_still(&mut self, id: TextureId, is_still: bool) {
+        self.ui.still_textures.retain(|&other| other != id);
+        if is_still {
+            self.ui.still_textures.push(id);
+        }
+    }
+
     /// How text is adjusted to its color.
     pub fn set_text_gamma(&mut self, gamma: TextGamma) {
         self.output.draw_data.text_gamma = gamma;
@@ -431,6 +454,8 @@ pub struct Ui {
     pub(crate) forced_wants_keyboard: Option<bool>,
     pub(crate) tables: Tables,
     pub(crate) tab_bars: Storage<TabBarState>,
+    /// Those of the application that always have the same content.
+    pub(crate) still_textures: Vec<TextureId>,
     /// The ones that are being added to.
     pub(crate) tab_bar_stack: Vec<Id>,
     /// Menus that were shown in this frame, in case more is added to one of them.

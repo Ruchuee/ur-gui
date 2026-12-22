@@ -74,7 +74,8 @@ impl Options {
 pub trait Graphics {
     fn capabilities(&self) -> RendererCapabilities;
 
-    /// Gets hold of the next image of the window, which has the given size and is not empty.
+    /// Gets hold of the next image of the window, which has the given size and is not empty. If nothing
+    /// was drawn to the last one, that is still the next.
     fn begin(&mut self, size: [u32; 2]) -> Result<Next, Box<dyn Error>>;
 
     /// Draws into the image and shows it. Returns whether that has to be done again. Without

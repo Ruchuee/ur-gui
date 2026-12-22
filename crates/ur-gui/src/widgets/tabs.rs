@@ -1285,8 +1285,7 @@ impl Ui {
         }
         let is_closed = self.tab_label(&mut tab, label, open.is_some());
         self.items.last = last;
-        if tab.window.is_some()
-            && (button.hovered || self.items.hovered == Some(id.child("#CLOSE")))
+        if tab.window.is_some() && (button.hovered || self.items.hovered == Some(id.part("#CLOSE")))
         {
             // The question will be asked from inside the window.
             self.items.last.status |= ItemStatus::HOVERED_WINDOW;
@@ -1416,7 +1415,7 @@ impl Ui {
         };
         let start = bar.rect.min.x;
         let place = [tab.rect.min.x - start, tab.rect.max.x - start];
-        let line_id = bar_id.child("##Line");
+        let line_id = bar_id.part("##Line");
         let was_elsewhere = bar.line.tab.is_some_and(|other| other != tab.id);
         let duration = self.style.toggle_duration;
         if was_elsewhere && !bar.is_appearing() && duration > 0.0 {
@@ -1478,7 +1477,7 @@ impl Ui {
         );
 
         // Not in all tabs all the time, or there would be hardly any space for labels.
-        let close_id = id.child("#CLOSE");
+        let close_id = id.part("#CLOSE");
         let is_over = self.items.hovered == Some(id)
             || self.items.hovered == Some(close_id)
             || self.items.hovered_previous == Some(close_id)

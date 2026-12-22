@@ -422,7 +422,7 @@ impl MultiSelect<'_> {
     ) -> R {
         let Self { ui, count, flags } = self;
         let outer = ui.multi_select.current.take();
-        let id = ui.id_scope().child("##MultiSelect");
+        let id = ui.id_scope().part("##MultiSelect");
         let selected_count = selection.count();
         ui.begin_multi_select(id, count, selected_count, flags);
         ui.apply_requests(selection, count);
@@ -599,7 +599,7 @@ impl Ui {
             requests: buffer,
         });
         if flags.intersects(MultiSelectFlags::BOX_SELECT) {
-            let box_id = id.child("##BoxSelect");
+            let box_id = id.part("##BoxSelect");
             if let Some(current) = &mut self.multi_select.current {
                 current.box_id = Some(box_id);
             }

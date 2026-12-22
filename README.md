@@ -86,8 +86,9 @@ That is all that Dear ImGui's docking branch can do, apart from a few things tha
 [left out on purpose](docs/goals.md#removed-relative-to-imgui). Linux is where it is used and tested.
 On Windows and macOS it compiles, but has not been tried yet.
 
-The [benchmarks](docs/performance.md#results) compare it to Dear ImGui: text and tables are faster,
-most of the rest takes about as long, and at worst it takes a quarter longer.
+The [benchmarks](docs/performance.md#results) compare it to Dear ImGui: it takes as long at
+worst, a fifth less for most widgets and windows, and little more than half as long for text. Frames that look
+like the last one do not have to be drawn at all.
 
 ## Crates
 

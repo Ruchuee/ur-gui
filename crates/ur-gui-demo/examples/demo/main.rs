@@ -164,12 +164,21 @@ impl State {
         };
 
         self.demo.configure(&mut self.ctx);
+        self.ctx.config_mut().track_changes = true;
         self.platform.begin_frame(&self.window, &mut self.ctx);
         let output = self.ctx.frame(|ui| self.demo.show(ui));
         self.platform.end_frame(output, &self.window);
         self.platform
             .show_viewports(output, &self.window, event_loop)?;
 
+        // Most frames look like the one before, for example while the mouse moves over text. The
+        // image that this one would have been drawn to is for the next one then.
+        if output.is_unchanged {
+            if output.save_settings {
+                self.save_settings()?;
+            }
+            return Ok(());
+        }
         if is_visible {
             self.window.pre_present_notify();
         }
@@ -179,10 +188,15 @@ impl State {
             .graphics
             .finish(self.background, &output.texture_requests, data)?;
         again |= self.graphics.draw_viewports(&output.viewports, &window)?;
+        let saves_settings = output.save_settings;
         if again {
             self.platform.request_redraw(&self.window);
         }
-        if output.save_settings {
+        if again || !is_visible {
+            // Something is not up to date.
+            self.ctx.draw_everything();
+        }
+        if saves_settings {
             self.save_settings()?;
         }
         Ok(())

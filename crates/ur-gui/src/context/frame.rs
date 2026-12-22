@@ -130,16 +130,24 @@ impl Ui {
         } else {
             self.display_size
         };
+        output.draw_data.track_changes(self.config.track_changes);
         output
             .draw_data
             .begin(Vec2::ZERO, size, self.grid.density());
         output.draw_data.subpixels = self.viewports.main().subpixels;
         self.draw_viewport(ViewportId::MAIN, &mut output.draw_data);
-        self.finish_viewports(&mut output.viewports, &output.draw_data);
+        let is_any_gone = self.finish_viewports(&mut output.viewports, &output.draw_data);
         output.focus_viewport = self.viewports.wants_focus;
         output.texture_requests.clear();
         self.shared
             .take_texture_requests(&mut output.texture_requests);
+        let has_new_textures = !output.texture_requests.is_empty();
+        let others = output.viewports.iter_mut().map(|out| &mut out.draw_data);
+        output.is_unchanged = !is_any_gone;
+        for data in std::iter::once(&mut output.draw_data).chain(others) {
+            data.finish(has_new_textures, |id| self.still_textures.contains(&id));
+            output.is_unchanged &= data.changes().is_nothing();
+        }
 
         output.cursor = if self.config.draw_mouse_cursor && self.is_mouse_over_ui() {
             MouseCursor::Hidden

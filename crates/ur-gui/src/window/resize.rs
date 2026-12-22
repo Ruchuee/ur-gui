@@ -129,7 +129,7 @@ impl Ui {
             limits.min.y -= self.windows[idx].title_bar_height;
         }
         self.windows[idx].clip_rect = self.viewport_rect();
-        let id = self.windows[idx].id.child("#RESIZE");
+        let id = self.windows[idx].id.part("#RESIZE");
         let flags = ButtonFlags::FLATTEN_CHILDREN | ButtonFlags::KEEP_FOCUSED_ITEM;
 
         let mut target: Option<(Vec2, Vec2)> = None;

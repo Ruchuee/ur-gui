@@ -50,6 +50,8 @@ struct ViewportSurface<W> {
     /// What the application said about the window when the swapchain was created.
     window_size: [u32; 2],
     is_outdated: bool,
+    /// The window shows what was asked for last, so that it can stay as it is if that is the same.
+    is_up_to_date: bool,
     /// For each frame in flight.
     acquired: Vec<vk::Semaphore>,
     /// The surface must not outlive it.
@@ -190,7 +192,8 @@ impl<W> ViewportSwapchains<W> {
         }
     }
 
-    /// Draws into all windows and shows the result. Swapchains and surfaces of windows that are gone
+    /// Draws into all windows and shows the result. Those with a picture in which
+    /// [nothing has changed](ur_gui::draw::DrawData::changes) are left as they are. Swapchains and surfaces of windows that are gone
     /// are destroyed. Returns whether another frame is needed because one of them could not be drawn
     /// to right now.
     ///
@@ -228,12 +231,24 @@ impl<W> ViewportSwapchains<W> {
                 if size.contains(&0) || viewport.draw_data.target_size().contains(&0) {
                     continue;
                 }
+                // It already shows this.
+                if viewport.draw_data.changes().is_nothing()
+                    && self.surfaces.get(&viewport.id).is_some_and(|surface| {
+                        surface.is_up_to_date && !surface.is_outdated && surface.window_size == size
+                    })
+                {
+                    continue;
+                }
                 if !self.surfaces.contains_key(&viewport.id) {
                     let surface = create_surface(&window)?;
                     self.add_surface(renderer, viewport.id, surface, window)?;
                 }
                 let index = acquired.len();
-                match self.acquire(viewport.id, size, index)? {
+                let image = self.acquire(viewport.id, size, index)?;
+                if let Some(surface) = self.surfaces.get_mut(&viewport.id) {
+                    surface.is_up_to_date = image.is_some();
+                }
+                match image {
                     Some(image) => {
                         self.record(renderer, viewport, &image)?;
                         acquired.push(image);
@@ -315,6 +330,7 @@ impl<W> ViewportSwapchains<W> {
             extent: vk::Extent2D::default(),
             window_size: [0; 2],
             is_outdated: true,
+            is_up_to_date: false,
             acquired: Vec::new(),
             _window: window,
         };
@@ -507,7 +523,8 @@ impl<W> ViewportSwapchains<W> {
         unsafe {
             device.begin_command_buffer(command_buffer, &begin)?;
             device.cmd_begin_render_pass(command_buffer, &pass, vk::SubpassContents::INLINE);
-            renderer.render_with(target.pipeline, command_buffer, &viewport.draw_data, size)?;
+            let data = &viewport.draw_data;
+            renderer.render_with(target.pipeline, command_buffer, data, size, None)?;
             device.cmd_end_render_pass(command_buffer);
             device.end_command_buffer(command_buffer)
         }

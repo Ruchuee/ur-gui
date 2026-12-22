@@ -6,19 +6,26 @@
 /// From here on there are no fractions.
 const LARGE: f32 = (1 << 23) as f32;
 
+/// A whole number next to a positive one that is not [`LARGE`]. There is no room for a fraction in the
+/// sum. This takes two instructions, no branch, and works for several numbers at once, which
+/// converting to an integer and back does not.
 #[inline]
-fn has_no_fraction(v: f32) -> bool {
-    // Also if it is not a number.
-    v.abs() >= LARGE || v.is_nan()
+fn near(v: f32) -> f32 {
+    (v + LARGE) - LARGE
+}
+
+#[inline]
+fn one_if(condition: bool) -> f32 {
+    if condition { 1.0 } else { 0.0 }
 }
 
 #[inline]
 pub(crate) fn floor(v: f32) -> f32 {
-    if has_no_fraction(v) {
-        return v;
-    }
-    let whole = v as i32 as f32;
-    if whole > v { whole - 1.0 } else { whole }
+    let size = v.abs();
+    let whole = near(size).copysign(v);
+    let whole = whole - one_if(whole > v);
+    // Not if it is not a number, either.
+    if size < LARGE { whole } else { v }
 }
 
 #[inline]
@@ -29,19 +36,12 @@ pub(crate) fn ceil(v: f32) -> f32 {
 /// To the nearest whole number. Halves go away from zero.
 #[inline]
 pub(crate) fn round(v: f32) -> f32 {
-    if has_no_fraction(v) {
-        return v;
-    }
-    let whole = v as i32 as f32;
-    // This is exact, which adding a half before would not be.
-    let rest = v - whole;
-    if rest >= 0.5 {
-        whole + 1.0
-    } else if rest <= -0.5 {
-        whole - 1.0
-    } else {
-        whole
-    }
+    let size = v.abs();
+    let whole = near(size);
+    let whole = whole - one_if(whole > size);
+    // The difference is exact, which adding a half before would not be.
+    let whole = whole + one_if(size - whole >= 0.5);
+    if size < LARGE { whole.copysign(v) } else { v }
 }
 
 #[cfg(test)]

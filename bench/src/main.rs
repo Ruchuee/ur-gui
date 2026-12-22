@@ -53,7 +53,7 @@ fn main() {
         "{:<10} {:>32} {:>32} {:>8} {:>32}",
         "", "Dear ImGui", "ur-gui", "ratio", "default style"
     );
-    let scenes: [(&str, Scene); 7] = [
+    let scenes: [(&str, Scene); 8] = [
         ("widgets", widgets),
         ("windows", windows),
         ("clipped", clipped),
@@ -61,6 +61,7 @@ fn main() {
         ("values", values),
         ("table", table),
         ("docked", docked),
+        ("properties", properties),
     ];
     // Only the scenes given as arguments, or all.
     let wanted: Vec<String> = std::env::args().skip(1).collect();
@@ -219,6 +220,16 @@ fn clipped(ui: &mut Ui) {
     window.size([400.0, 900.0]).show(|ui| {
         for i in 0..5000 {
             ui.with_id(i, |ui| ui.button("Button"));
+        }
+    });
+}
+
+/// A long list of properties, of which most are out of sight.
+fn properties(ui: &mut Ui) {
+    let window = ui.window("Properties").pos([10.0, 10.0]);
+    window.size([400.0, 900.0]).show(|ui| {
+        for i in 0..500 {
+            ui.with_id(i, |ui| ui.drag("Position", &mut [0.1_f32, 0.5, 0.9]));
         }
     });
 }

@@ -85,7 +85,7 @@ impl<'a, V: ScalarValue> Drag<'a, V> {
         let limits = [limits.0.map(to_number), limits.1.map(to_number)];
         let bounds = [V::Item::LOWEST, V::Item::HIGHEST].map(to_number);
         let has_markers = flags.contains(SliderFlags::COLOR_MARKERS);
-        ui.components(label, value.components(), |ui, label, v, i| {
+        ui.components(label, value.components(), true, |ui, label, v, i| {
             let mut number = to_number(*v);
             let options = DragOptions {
                 speed,
@@ -144,7 +144,7 @@ impl Ui {
         let format = NumberFormat::parse(T::FORMAT);
         let bounds = [T::LOWEST, T::HIGHEST].map(to_number);
         let mut values = [*start, *end];
-        let changed = self.components(label, &mut values, |ui, label, v, i| {
+        let changed = self.components(label, &mut values, true, |ui, label, v, i| {
             let limits = if i == 0 {
                 [
                     min,

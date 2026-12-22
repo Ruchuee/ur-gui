@@ -81,7 +81,8 @@ impl<'a, V: ScalarValue> InputNumber<'a, V> {
         let format = NumberFormat::parse(format);
         let steps = steps.map(|(step, fast)| [step, fast].map(to_number));
         let empty = empty.map(to_number);
-        ui.components(label, value.components(), |ui, label, v, _| {
+        let is_line = steps.is_none();
+        ui.components(label, value.components(), is_line, |ui, label, v, _| {
             let mut number = to_number(*v);
             let changed = ui.input_scalar(label, &mut number, steps, &format, flags, empty);
             if changed {

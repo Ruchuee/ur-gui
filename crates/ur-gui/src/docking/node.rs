@@ -296,7 +296,7 @@ impl Ui {
             viewport,
             pos: pos.map(|pos| (pos, Cond::Always, Vec2::ZERO)),
             size: size.map(|size| (size, Cond::Always)),
-            id: Some(node.child("#HOST")),
+            id: Some(node.part("#HOST")),
             is_dock_host: true,
             class: state.class,
             ..WindowRequest::default()
@@ -608,7 +608,7 @@ impl Ui {
         );
         let pos = self.dock[node].pos;
         let rect = Rect::from_min_size(pos, [hit, hit]);
-        let id = self.windows[window].id.child("#UNHIDE");
+        let id = self.windows[window].id.part("#UNHIDE");
         self.item_add_no_nav(rect, id);
         let button = self.button_behavior(rect, id, crate::widgets::ButtonFlags::FLATTEN_CHILDREN);
         if button.pressed {

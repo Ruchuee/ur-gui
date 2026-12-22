@@ -650,8 +650,7 @@ impl Ui {
         if self.is_skipping() {
             return false;
         }
-        let id = self.id(label);
-        let shown = visible_label(label);
+        let (id, shown) = self.id_and_visible(label);
         let before = self.items.any_edited;
         let mut changed = self.group(|ui| {
             ui.with_id(label, |ui| {
@@ -792,43 +791,48 @@ impl Ui {
             (true, true, true) => ["H:%0.3f", "S:%0.3f", "V:%0.3f", "A:%0.3f"],
         };
         let changed = self.with_item_width(width, |ui| {
-            ui.components("##parts", &mut parts[..count], |ui, label, part, i| {
-                let format = NumberFormat::parse(formats[i]);
-                let (mut number, max, speed) = if is_float {
-                    (
-                        Number::Float((*part).into()),
-                        Number::Float(1.0),
-                        1.0 / 255.0,
-                    )
-                } else {
-                    (Number::Int(to_byte(*part)), Number::Int(255), 1.0)
-                };
-                let zero = if is_float {
-                    Number::Float(0.0)
-                } else {
-                    Number::Int(0)
-                };
-                let highest = if is_float {
-                    Number::Float(f32::MAX.into())
-                } else {
-                    Number::Int(i32::MAX.into())
-                };
-                let options = DragOptions {
-                    speed,
-                    limits: [Some(zero), (!is_hdr || i == 3).then_some(max)],
-                    bounds: [zero, highest],
-                    flags: SliderFlags::empty(),
-                    marker: has_markers.then(|| COMPONENT_COLORS[i]),
-                };
-                let changed = ui.drag_number(label, &mut number, &format, &options);
-                if changed {
-                    *part = match number {
-                        Number::Int(v) => v as f32 / 255.0,
-                        Number::Float(v) => v as f32,
+            ui.components(
+                "##parts",
+                &mut parts[..count],
+                true,
+                |ui, label, part, i| {
+                    let format = NumberFormat::parse(formats[i]);
+                    let (mut number, max, speed) = if is_float {
+                        (
+                            Number::Float((*part).into()),
+                            Number::Float(1.0),
+                            1.0 / 255.0,
+                        )
+                    } else {
+                        (Number::Int(to_byte(*part)), Number::Int(255), 1.0)
                     };
-                }
-                changed
-            })
+                    let zero = if is_float {
+                        Number::Float(0.0)
+                    } else {
+                        Number::Int(0)
+                    };
+                    let highest = if is_float {
+                        Number::Float(f32::MAX.into())
+                    } else {
+                        Number::Int(i32::MAX.into())
+                    };
+                    let options = DragOptions {
+                        speed,
+                        limits: [Some(zero), (!is_hdr || i == 3).then_some(max)],
+                        bounds: [zero, highest],
+                        flags: SliderFlags::empty(),
+                        marker: has_markers.then(|| COMPONENT_COLORS[i]),
+                    };
+                    let changed = ui.drag_number(label, &mut number, &format, &options);
+                    if changed {
+                        *part = match number {
+                            Number::Int(v) => v as f32 / 255.0,
+                            Number::Float(v) => v as f32,
+                        };
+                    }
+                    changed
+                },
+            )
         });
         if !changed {
             return false;
@@ -1039,8 +1043,7 @@ impl Ui {
         if self.is_skipping() {
             return false;
         }
-        let id = self.id(label);
-        let shown = visible_label(label);
+        let (id, shown) = self.id_and_visible(label);
         let changed = self.group(|ui| {
             ui.with_id(label, |ui| {
                 ui.with_color_id(id, |ui| {

@@ -106,7 +106,7 @@ impl Ui {
         };
         let instance_id = match table.instance {
             0 => id,
-            instance => id.child("##Instances").key(instance),
+            instance => id.part("##Instances").key(instance),
         };
         if table.instances.len() <= table.instance {
             table.instances.push(Instance::new(instance_id));
