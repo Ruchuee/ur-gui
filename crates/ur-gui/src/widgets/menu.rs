@@ -360,6 +360,13 @@ impl Ui {
     pub fn main_menu_bar<R>(&mut self, content: impl FnOnce(&mut Self) -> R) -> Option<R> {
         let safe = self.style.display_safe_area_padding;
         let padding = self.style.frame_padding;
+        // What goes below it needs to know.
+        let before = self.work_rect();
+        let offset = (safe.y - padding.y).max(0.0);
+        self.main_menu_bar = (self.frame_count, self.frame_height() + offset);
+        if self.work_rect() != before {
+            self.repaint.now();
+        }
         let request = WindowRequest {
             pos: Some((Vec2::ZERO, Cond::Always, Vec2::ZERO)),
             size: Some((vec2(self.display_size.x, self.frame_height()), Cond::Always)),
@@ -371,6 +378,7 @@ impl Ui {
             | WindowFlags::NO_MOVE
             | WindowFlags::NO_SCROLLBAR
             | WindowFlags::NO_SAVED_SETTINGS
+            | WindowFlags::NO_DOCKING
             | WindowFlags::MENU_BAR;
         let vars = [
             StyleVar::WindowRounding(0.0),

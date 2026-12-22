@@ -14,6 +14,7 @@
 mod anim;
 mod context;
 mod debug;
+mod docking;
 mod dragdrop;
 pub mod draw;
 pub mod id;
@@ -36,6 +37,7 @@ pub use context::{
     Clipboard, Config, Context, FrameOutput, Messages, MouseCursor, Repaint, RepaintHandle,
     SettingsHandler, SettingsWriter, TextInputArea, Ui,
 };
+pub use docking::{DockArea, DockFlags, DockLayout, DockSpace, WindowClass};
 pub use dragdrop::DragDropFlags;
 pub use item::{HoveredFlags, Item, ItemFlags};
 pub use multiselect::{MultiSelect, MultiSelectFlags, Selection, SelectionStorage};

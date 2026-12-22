@@ -6,6 +6,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use ur_gui::id::Id;
 use ur_gui::input::{Key, Modifiers, MouseButton, Route};
 use ur_gui::math::{Color, Dir, vec2};
 use ur_gui::style::{Col, StyleVar};
@@ -199,6 +200,72 @@ fn a_steady_frame_does_not_allocate() {
 
     values_do_not_allocate();
     tables_do_not_allocate();
+    docking_does_not_allocate();
+}
+
+fn build_docking(ui: &mut Ui) {
+    ui.main_dock_space()
+        .default_layout(|dock| {
+            let left = dock.split(Dir::Left, 0.3);
+            let bottom = dock.split(Dir::Down, 0.4);
+            dock.add(left, "Files");
+            dock.add(left, "Search");
+            dock.add(bottom, "Output");
+            dock.add(dock.center(), "Editor");
+        })
+        .show();
+    let mut open = true;
+    for name in ["Files", "Search", "Output", "Editor", "Tools", "Colors"] {
+        let mut window = ui
+            .window(name)
+            .default_pos([400.0, 100.0])
+            .default_size([200.0, 150.0])
+            .open(&mut open);
+        if matches!(name, "Tools" | "Colors") {
+            window = window.default_dock(Id::new("floating"));
+        }
+        window.show(|ui| ui.button("Button"));
+    }
+}
+
+fn docking_does_not_allocate() {
+    let mut ui = Harness::new([800.0, 600.0], 1.0);
+    let mut count = |what: &str, act: &mut dyn FnMut(&mut Harness, usize)| {
+        const FRAMES: usize = 120;
+        for i in 0..FRAMES * 2 {
+            act(&mut ui, i % FRAMES);
+            ui.frame(build_docking);
+        }
+        let before = COUNT.load(Ordering::Relaxed);
+        for i in 0..FRAMES {
+            act(&mut ui, i);
+            ui.frame(build_docking);
+        }
+        let count = COUNT.load(Ordering::Relaxed) - before;
+        assert_eq!(count, 0, "{count} allocations with {what}");
+    };
+    count("docked windows", &mut |_, _| {});
+    count("a moving mouse over docked windows", &mut |ui, i| {
+        ui.move_mouse([10.0 + i as f32 * 5.0, 11.0 + (i % 20) as f32]);
+    });
+    count(
+        "a floating group over places to dock it",
+        &mut |ui, i| match i {
+            0 => ui.move_mouse([560.0, 111.0]),
+            1 => ui.press(MouseButton::Left),
+            // Back where it was, and not in one of these places.
+            118 => ui.move_mouse([560.0, 111.0]),
+            119 => ui.release(MouseButton::Left),
+            _ => ui.move_mouse([560.0 - (i % 60) as f32 * 5.0, 180.0]),
+        },
+    );
+    count("a line between docked windows", &mut |ui, i| match i {
+        0 => ui.move_mouse([240.0, 300.0]),
+        1 => ui.press(MouseButton::Left),
+        118 => ui.move_mouse([240.0, 300.0]),
+        119 => ui.release(MouseButton::Left),
+        _ => ui.move_mouse([240.0 + (i % 40) as f32, 300.0]),
+    });
 }
 
 fn build_table(ui: &mut Ui) {

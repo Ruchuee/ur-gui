@@ -543,7 +543,8 @@ impl Ui {
     ///
     /// Ported from `BeginPopupContextItem`.
     pub fn item_context_menu<R>(&mut self, content: impl FnOnce(&mut Self) -> R) -> Option<R> {
-        if self.is_skipping() {
+        // Not `is_skipping`, after which the last item is not the title bar any more.
+        if self.windows[self.current_window()].skip_items {
             return None;
         }
         debug_assert!(
@@ -780,6 +781,17 @@ impl Ui {
             let mut p = crate::draw::Painter::new(&mut self.dim, &mut self.shared);
             p.rect(screen).fill(color);
         }
+        let root = self.windows[window].dock_root;
+        if root != window && self.windows[self.windows[window].root].dock.is_active {
+            // The others that are docked in the same place are not behind it.
+            let (outer, hole) = (self.windows[root].rect(), self.windows[window].rect());
+            let front = self.windows.frontmost_child(root);
+            let list = &mut self.windows[front].draw_list;
+            let mut p = crate::draw::Painter::new(list, &mut self.shared);
+            p.with_absolute_clip_rect(screen, |p| {
+                crate::docking::fill_around(p, outer, hole, color);
+            });
+        }
         if modal.is_none() && self.nav.windowing.highlight > 0.0 {
             let color = self.color(Col::NavWindowingHighlight);
             let color = color.multiply_alpha(self.nav.windowing.highlight);
@@ -796,7 +808,7 @@ impl Ui {
                 p.rect(around).rounding(rounding).stroke(color, thickness);
             });
         }
-        Some(window)
+        Some(root)
     }
 
     /// Fades the darkening in and out.

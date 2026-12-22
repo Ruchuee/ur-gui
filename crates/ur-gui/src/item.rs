@@ -53,7 +53,7 @@ bitflags::bitflags! {
 bitflags::bitflags! {
     /// What [`Ui::item_hovered`] and [`Ui::window_hovered`] put up with, and wait for.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-    pub struct HoveredFlags: u16 {
+    pub struct HoveredFlags: u32 {
         /// For windows: also if one of its child windows is hovered.
         const CHILD_WINDOWS = 1 << 0;
         /// For windows: ask about the outermost window instead of the current child window.
@@ -97,6 +97,8 @@ bitflags::bitflags! {
         const FOR_TOOLTIP = 1 << 14;
         /// Together with `FOR_TOOLTIP`: without waiting.
         const DELAY_NONE = 1 << 15;
+        /// For windows: docked windows count as children of the window that they are docked in.
+        const DOCK_HIERARCHY = 1 << 16;
     }
 }
 

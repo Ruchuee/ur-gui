@@ -9,6 +9,7 @@
 use std::ffi::c_int;
 use std::time::{Duration, Instant};
 
+use ur_gui::math::Dir;
 use ur_gui::{Context, ProgressBar, Selectable, Ui};
 use ur_gui_test::fonts::load_fonts;
 
@@ -39,13 +40,14 @@ fn main() {
         "{:<10} {:>32} {:>32} {:>8}",
         "", "Dear ImGui", "ur-gui", "ratio"
     );
-    let scenes: [(&str, Scene); 6] = [
+    let scenes: [(&str, Scene); 7] = [
         ("widgets", widgets),
         ("windows", windows),
         ("clipped", clipped),
         ("text", text),
         ("values", values),
         ("table", table),
+        ("docked", docked),
     ];
     // Only the scenes given as arguments, or all.
     let wanted: Vec<String> = std::env::args().skip(1).collect();
@@ -142,6 +144,39 @@ fn windows(ui: &mut Ui) {
             10.0 + (i / 10) as f32 * 98.0,
         ];
         ui.window(&name).pos(pos).size([150.0, 90.0]).show(|ui| {
+            ui.text("Text");
+            ui.button("Button");
+        });
+    }
+}
+
+/// 48 windows, three to a place.
+fn docked(ui: &mut Ui) {
+    use std::fmt::Write;
+    let mut name = String::new();
+    ui.main_dock_space()
+        .default_layout(|dock| {
+            for column in 0..4 {
+                let mut area = dock.center();
+                if column < 3 {
+                    area = dock.split(Dir::Left, 1.0 / (4 - column) as f32);
+                }
+                for row in 0..4 {
+                    let mut place = area;
+                    if row < 3 {
+                        place = dock.split_area(area, Dir::Up, 1.0 / (4 - row) as f32);
+                    }
+                    for tab in 0..3 {
+                        dock.add(place, &format!("Docked {}", (column * 4 + row) * 3 + tab));
+                    }
+                }
+            }
+        })
+        .show();
+    for i in 0..48 {
+        name.clear();
+        write!(name, "Docked {i}").unwrap();
+        ui.window(&name).show(|ui| {
             ui.text("Text");
             ui.button("Button");
         });

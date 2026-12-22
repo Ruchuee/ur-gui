@@ -171,7 +171,7 @@ impl Ui {
         let hovered_window = self.windows.hovered;
         if flags.contains(ButtonFlags::FLATTEN_CHILDREN)
             && hovered_window
-                .is_some_and(|idx| self.windows[idx].root == self.windows[current].root)
+                .is_some_and(|idx| self.windows[idx].dock_root == self.windows[current].dock_root)
         {
             self.windows.hovered = Some(current);
         }
@@ -521,8 +521,15 @@ impl Ui {
         button.pressed
     }
 
-    /// The button that reduces a window to its title bar. Dragging it moves the window.
-    pub(crate) fn collapse_button(&mut self, window: WindowIdx, id: Id, pos: Vec2) -> bool {
+    /// The button that reduces a window to its title bar. Dragging it moves the window. With
+    /// `node`, it is the one that opens the menu of a dock node.
+    pub(crate) fn collapse_button(
+        &mut self,
+        window: WindowIdx,
+        id: Id,
+        pos: Vec2,
+        node: Option<Id>,
+    ) -> bool {
         let size = self.font.line_height;
         let rect = Rect::from_min_size(pos, [size, size]);
         let is_visible = self.item_add(rect, Some(id));
@@ -534,14 +541,19 @@ impl Ui {
                 self.draw_list().rect(rect).fill(color);
             }
             self.draw_nav_cursor_with(rect, id, 0.0, true);
-            let dir = if self.windows[window].collapsed {
-                Dir::Right
+            if node.is_some() {
+                let color = self.color(Col::Text);
+                self.draw_list().menu_arrow(rect.min, size, color);
             } else {
-                Dir::Down
-            };
-            self.draw_arrow(rect.min, size, dir);
+                let dir = if self.windows[window].collapsed {
+                    Dir::Right
+                } else {
+                    Dir::Down
+                };
+                self.draw_arrow(rect.min, size, dir);
+            }
         }
-        self.move_window_by_button(window);
+        self.move_window_by_button(window, node);
         button.pressed
     }
 }

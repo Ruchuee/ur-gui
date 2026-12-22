@@ -68,6 +68,7 @@ impl Ui {
         self.tables.begin_frame(compact_before);
         self.cancel_drag_drop();
         self.nav_update();
+        self.update_undocking();
         self.update_hovered_window();
         self.update_moving_window_begin_frame();
         self.update_dim_ratio();
@@ -79,13 +80,14 @@ impl Ui {
         {
             self.focus_topmost_window();
         }
+        self.update_docking();
 
         // Widgets that are not inside of a window go to this one. It is only shown if there
         // are any.
         self.begin_window(
             "Debug##Default",
             None,
-            WindowFlags::empty(),
+            WindowFlags::NO_DOCKING,
             &WindowRequest {
                 size: Some((vec2(400.0, 400.0), Cond::FirstUseEver)),
                 ..WindowRequest::default()
@@ -113,6 +115,7 @@ impl Ui {
         self.update_moving_window_end_frame();
         self.close_popups_by_right_click();
         self.windows.sort_by_parent();
+        self.finish_docking();
         self.request_repaint_to_settle();
 
         output

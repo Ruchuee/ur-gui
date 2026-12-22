@@ -77,6 +77,25 @@ impl Painter<'_> {
         }
     }
 
+    /// An arrow with a line above it, for a button that opens a menu. It fills a square.
+    ///
+    /// Ported from `RenderArrowDockMenu`.
+    pub fn menu_arrow(&mut self, pos: impl Into<Vec2>, size: f32, color: impl Into<Color>) {
+        let (pos, color) = (pos.into(), color.into());
+        let density = self.pixel_density();
+        let at = |x: f32, y: f32| {
+            let at = pos + vec2(x, y) * size;
+            vec2(
+                (at.x * density).round() / density,
+                (at.y * density).round() / density,
+            )
+        };
+        self.rect(Rect::new(at(0.2, 0.15), at(0.8, 0.3)))
+            .fill(color);
+        self.triangle([at(0.2, 0.45), at(0.8, 0.45), at(0.5, 0.85)])
+            .fill(color);
+    }
+
     /// A dot, for a line of text that is `line_height` high.
     pub fn bullet(&mut self, center: impl Into<Vec2>, line_height: f32, color: impl Into<Color>) {
         self.circle(center, line_height * 0.2).fill(color.into());

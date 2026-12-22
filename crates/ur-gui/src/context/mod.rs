@@ -18,11 +18,12 @@ pub use config::{Config, Messages};
 pub use output::{FrameOutput, MouseCursor, TextInputArea};
 pub(crate) use repaint::RepaintRequests;
 pub use repaint::{Repaint, RepaintHandle};
-pub(crate) use settings::{Settings, WindowSettings};
+pub(crate) use settings::{Settings, WindowSettings, parse_pair};
 pub use settings::{SettingsHandler, SettingsWriter};
 
 use crate::anim::Animations;
 use crate::debug::Capture;
+use crate::docking::Docking;
 use crate::dragdrop::DragDrop;
 use crate::draw::{DrawList, DrawShared, RendererCapabilities, TextGamma};
 use crate::id::{Id, Storage};
@@ -104,6 +105,8 @@ impl Context {
                 router: Router::default(),
                 items: Items::default(),
                 windows: Windows::default(),
+                dock: Docking::default(),
+                main_menu_bar: (0, 0.0),
                 animations: Animations::default(),
                 nav: Nav::default(),
                 popups: Popups::default(),
@@ -338,6 +341,9 @@ pub struct Ui {
     pub(crate) router: Router,
     pub(crate) items: Items,
     pub(crate) windows: Windows,
+    pub(crate) dock: Docking,
+    /// The frame in which the main menu bar was shown the last time, and its height.
+    pub(crate) main_menu_bar: (u64, f32),
     pub(crate) animations: Animations,
     pub(crate) nav: Nav,
     pub(crate) popups: Popups,

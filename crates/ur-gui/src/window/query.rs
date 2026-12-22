@@ -16,6 +16,8 @@ bitflags::bitflags! {
         const ROOT_AND_CHILD_WINDOWS = Self::ROOT_WINDOW.bits() | Self::CHILD_WINDOWS.bits();
         /// Popups do not count as children of the window that they were opened from.
         const NO_POPUP_HIERARCHY = 1 << 3;
+        /// Docked windows count as children of the window that they are docked in.
+        const DOCK_HIERARCHY = 1 << 4;
     }
 }
 
@@ -51,6 +53,7 @@ impl Ui {
                 flags.contains(FocusedFlags::ROOT_WINDOW),
                 flags.contains(FocusedFlags::CHILD_WINDOWS),
                 !flags.contains(FocusedFlags::NO_POPUP_HIERARCHY),
+                flags.contains(FocusedFlags::DOCK_HIERARCHY),
             )
     }
 
@@ -75,6 +78,7 @@ impl Ui {
                 flags.contains(HoveredFlags::ROOT_WINDOW),
                 flags.contains(HoveredFlags::CHILD_WINDOWS),
                 !flags.contains(HoveredFlags::NO_POPUP_HIERARCHY),
+                flags.contains(HoveredFlags::DOCK_HIERARCHY),
             );
         if !is_meant || !self.is_content_hoverable(hovered, flags) {
             return false;
@@ -102,13 +106,18 @@ impl Ui {
         from_root: bool,
         with_children: bool,
         with_popups: bool,
+        with_docked: bool,
     ) -> bool {
         let mut current = self.current_window();
         if from_root {
             current = self.windows.root_with_popups(current, with_popups);
+            if with_docked {
+                current = self.windows[current].dock_root;
+            }
         }
         if with_children {
             self.windows.is_child_of(window, current)
+                || with_docked && self.windows.is_dock_child_of(window, current)
                 || with_popups && self.windows.is_popup_of(window, current)
         } else {
             window == current

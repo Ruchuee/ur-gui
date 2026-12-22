@@ -1,7 +1,7 @@
 # Public API conventions
 
 These rules apply to every widget, so the API stays predictable as the port
-grows. Per-feature APIs, such as docking, are specified when their
+grows. Per-feature APIs are specified when their
 milestone starts, within these rules.
 
 ## Scopes are closures
@@ -241,6 +241,46 @@ ui.table("Files", &[
 - `next_header_row` and `table_header` are for a header with other widgets in it, and
   `Table::context_menu` adds to the menu that the right mouse button opens there.
 
+## Docking
+
+Any window can be dropped on another one, to share its place as a tab or to lie next to it.
+That needs no code. `.dockable(false)` excludes a window, and `Config::docking` turns it off
+for all.
+
+A *dock space* is a place for windows that the application provides:
+
+```rust
+ui.main_dock_space()                 // behind all windows, below the main menu bar
+    .default_layout(|dock| {
+        let left = dock.split(Dir::Left, 0.2);
+        let bottom = dock.split(Dir::Down, 0.3);
+        dock.add(left, "Files");
+        dock.add(bottom, "Log");
+        dock.add(bottom, "Console"); // a second tab
+        dock.add(dock.center(), "Editor");
+    })
+    .reset(reset_was_chosen)
+    .show();
+
+ui.window("Files").show(|ui| ...);   // shown as always, wherever it is docked
+```
+
+- `ui.dock_space(name)` is the same as a part of a window. It has to come before the windows
+  that are docked in it.
+- The layout is only for the first time. After that it is what the user has made of it, which
+  is part of the settings.
+- The *center* is there even if it is empty, and is what gets larger with the dock space.
+  With `pass_through_center` one can see and click through it, to what the application draws
+  itself.
+- A dock space whose window is collapsed keeps its windows. In a tab that is not selected,
+  call `keep` instead of `show`.
+- `show` returns an ID. `.default_dock(id)` puts a window there the first time it is shown,
+  and `.dock(id)` always. `ui.window_dock_id()` tells where a window is, to open another one
+  next to it.
+- Windows of different `WindowClass`es do not go together.
+- `DockFlags` limit what the user can do.
+- `ui.dock_tab_bar(id, ...)` adds buttons to the tabs.
+
 ## Querying the last item
 
 `ui.item()` returns the state of the most recently submitted item: hovered,
@@ -326,6 +366,12 @@ after the thing they open.
 | `TableSetBgColor` | `ui.set_row_color(..)`, `ui.tint_row(..)`, `ui.set_cell_color(..)` |
 | `TableGetColumnFlags`, `TableGetHoveredColumn` | `ui.table_column(i)`, `ui.hovered_table_column()` |
 | `ImGuiListClipper`, `ImGuiTextFilter` | `ui.clipper(count)`, `TextFilter` |
+| `DockSpaceOverViewport`, `DockSpace` | `ui.main_dock_space()`, `ui.dock_space(name)` |
+| `DockBuilderSplitNode`, `DockBuilderDockWindow` | `.default_layout(...)` with `split` and `add` |
+| `DockBuilderCopyDockSpace` | `ui.copy_dock_space(from, to, windows)` |
+| `SetNextWindowDockID`, `GetWindowDockID` | `.default_dock(id)`, `.dock(id)`, `ui.window_dock_id()` |
+| `SetNextWindowClass` | `.class(WindowClass::new(name))` |
+| `ImGuiDockNodeFlags_KeepAliveOnly` | `ui.dock_space(name).keep()` |
 | `SetKeyboardFocusHere`, `SetItemDefaultFocus` | `ui.focus_next_item()`, `ui.set_default_focus()` |
 | `SetItemTooltip`, `SetTooltip` | `ui.item_tooltip(text)`, `ui.tooltip(...)` |
 | `LogToClipboard` and the like | `ui.capture_text(wanted, ...)` |

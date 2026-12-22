@@ -7,6 +7,7 @@
 use std::fmt::Write;
 
 use super::Ui;
+use crate::docking::parse_dock_id;
 use crate::id::Id;
 use crate::math::{Vec2, vec2};
 use crate::tables::TableSettings;
@@ -69,6 +70,10 @@ pub(crate) struct WindowSettings {
     pub pos: Option<Vec2>,
     pub size: Option<Vec2>,
     pub collapsed: bool,
+    /// The dock node that it is in.
+    pub dock_id: Option<Id>,
+    /// Which one of the tabs it is.
+    pub dock_order: Option<u16>,
 }
 
 #[derive(Default)]
@@ -115,6 +120,9 @@ impl Ui {
     }
 
     pub(super) fn load_settings(&mut self, text: &str) {
+        let save_in = self.settings.save_in;
+        self.forget_docking();
+        let mut nodes = Vec::new();
         let mut lines = text.lines().map(str::trim_end).peekable();
         while let Some(line) = lines.next() {
             let Some((section, name)) = parse_header(line) else {
@@ -136,6 +144,7 @@ impl Ui {
                         self.settings.tables.insert(id, settings);
                     }
                 }
+                "Docking" if name == "Data" => nodes = Self::read_dock_settings(&mut body),
                 _ => {
                     let mut handlers = self.settings.handlers.iter_mut();
                     if let Some(handler) = handlers.find(|h| h.section() == section) {
@@ -145,6 +154,8 @@ impl Ui {
             }
         }
         self.tables.reload_settings();
+        self.apply_dock_settings(nodes);
+        self.settings.save_in = save_in;
     }
 
     fn load_window(
@@ -166,6 +177,11 @@ impl Ui {
                     settings.size = parse_pair(value).filter(|size| size.x > 0.0 && size.y > 0.0);
                 }
                 Some(("Collapsed", value)) => settings.collapsed = value == "1",
+                Some(("DockId", value)) => {
+                    let dock = parse_dock_id(value);
+                    settings.dock_id = dock.map(|(id, _)| id);
+                    settings.dock_order = dock.and_then(|(_, order)| order);
+                }
                 _ => {}
             }
         }
@@ -178,9 +194,13 @@ impl Ui {
         self.windows.store_settings(&mut self.settings.windows);
         self.tables.store_settings(&mut self.settings.tables);
 
+        let mut windows = self.settings.windows.clone();
+        let mut docking = String::new();
+        self.write_dock_settings(&mut windows, &mut docking);
+
         let mut text = String::new();
         // By name, so that two versions of a file can be compared.
-        let mut entries: Vec<_> = self.settings.windows.iter().collect();
+        let mut entries: Vec<_> = windows.iter().collect();
         entries.sort_by(|(_, a), (_, b)| (a.is_child, &a.name).cmp(&(b.is_child, &b.name)));
         for (id, window) in entries {
             let section = if window.is_child { "Child" } else { "Window" };
@@ -200,11 +220,25 @@ impl Ui {
             if window.collapsed {
                 let _ = writeln!(out, "Collapsed=1");
             }
+            match (window.dock_id, window.dock_order) {
+                (Some(id), Some(order)) => {
+                    let _ = writeln!(out, "DockId=0x{:08X},{order}", id.raw());
+                }
+                (Some(id), None) => {
+                    let _ = writeln!(out, "DockId=0x{:08X}", id.raw());
+                }
+                (None, _) => {}
+            }
         }
         let mut tables: Vec<_> = self.settings.tables.iter().collect();
         tables.sort_by(|(_, a), (_, b)| a.name.cmp(&b.name));
         for (id, table) in tables {
             table.write(id, &mut SettingsWriter::new("Table", &mut text));
+        }
+        if !docking.is_empty() {
+            // An empty line between the entries.
+            text.push('\n');
+            text.push_str(&docking);
         }
         for handler in &self.settings.handlers {
             handler.write(&mut SettingsWriter::new(handler.section(), &mut text));
@@ -225,7 +259,7 @@ fn parse_id(text: &str) -> Option<(Id, &str)> {
     Some((id, name))
 }
 
-fn parse_pair(text: &str) -> Option<Vec2> {
+pub(crate) fn parse_pair(text: &str) -> Option<Vec2> {
     let (x, y) = text.split_once(',')?;
     let (x, y): (f32, f32) = (x.trim().parse().ok()?, y.trim().parse().ok()?);
     (x.is_finite() && y.is_finite()).then(|| vec2(x, y))

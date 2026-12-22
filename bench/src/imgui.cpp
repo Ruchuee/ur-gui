@@ -1,6 +1,7 @@
 // The scenes of main.rs, built with Dear ImGui.
 
 #include "imgui.h"
+#include "imgui_internal.h"
 #include <stdio.h>
 
 extern "C" void imgui_init()
@@ -137,10 +138,54 @@ static void Table()
     ImGui::End();
 }
 
+// 48 windows, three to a place.
+static void Docked()
+{
+    ImGuiID space = ImHashStr("Docked");
+    char name[32];
+    if (ImGui::DockBuilderGetNode(space) == NULL)
+    {
+        ImGui::DockBuilderAddNode(space, ImGuiDockNodeFlags_DockSpace);
+        ImGui::DockBuilderSetNodeSize(space, ImVec2(1600, 1000));
+        ImGuiID rest = space;
+        for (int column = 0; column < 4; column++)
+        {
+            ImGuiID area = rest;
+            if (column < 3)
+                area = ImGui::DockBuilderSplitNode(rest, ImGuiDir_Left, 1.0f / (4 - column), NULL, &rest);
+            for (int row = 0; row < 4; row++)
+            {
+                ImGuiID place = area;
+                if (row < 3)
+                    place = ImGui::DockBuilderSplitNode(area, ImGuiDir_Up, 1.0f / (4 - row), NULL, &area);
+                for (int tab = 0; tab < 3; tab++)
+                {
+                    snprintf(name, sizeof(name), "Docked %d", (column * 4 + row) * 3 + tab);
+                    ImGui::DockBuilderDockWindow(name, place);
+                }
+            }
+        }
+        ImGui::DockBuilderFinish(space);
+    }
+    ImGui::DockSpaceOverViewport(space);
+    for (int i = 0; i < 48; i++)
+    {
+        snprintf(name, sizeof(name), "Docked %d", i);
+        if (ImGui::Begin(name))
+        {
+            ImGui::Text("Text");
+            ImGui::Button("Button");
+        }
+        ImGui::End();
+    }
+}
+
 extern "C" void imgui_frame(int scene, int* vertices, int* commands)
 {
     ImGuiIO& io = ImGui::GetIO();
     io.DeltaTime = 1.0f / 60.0f;
+    // It is always on in ur-gui, and costs hardly anything while nothing is docked.
+    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     ImGui::NewFrame();
     switch (scene)
     {
@@ -150,6 +195,7 @@ extern "C" void imgui_frame(int scene, int* vertices, int* commands)
     case 3: Text(); break;
     case 4: Values(); break;
     case 5: Table(); break;
+    case 6: Docked(); break;
     }
     ImGui::Render();
     ImDrawData* data = ImGui::GetDrawData();

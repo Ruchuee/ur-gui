@@ -119,7 +119,7 @@ struct. The port keeps the algorithms and changes the shape of the data:
 
 | Upstream | ur-gui |
 | --- | --- |
-| Pointers between windows, dock nodes, tables, viewports, tab bars | Typed indices (`WindowIdx`, `DockNodeIdx`, ...) into arenas owned by the context. Windows are never freed, but one that is not shown for a minute gives back its buffers. |
+| Pointers between windows, dock nodes, tables, viewports, tab bars | Typed indices (`WindowIdx`, `TableIdx`, ...) into arenas owned by the context. Dock nodes and tab bars come and go, and are referred to by ID. Windows are never freed, but one that is not shown for a minute gives back its buffers. |
 | `ImGuiContext`, one struct with several hundred fields | `Ui` composed of per-subsystem state structs (`Input`, `Items`, `Windows`, `Animations`, ...). Internal functions take the pieces they need, so the borrow checker can see that they are disjoint. |
 | `ImGuiWindowTempData` (`window->DC`) | `LayoutState`, per window. |
 | Push/pop stacks (style, font, clip rect, item flags) | Local variables of the functions that take closures. Only IDs and windows need a stack: `Vec`s that keep their capacity across frames. |
@@ -162,10 +162,32 @@ upstream:
 
 - the *parent*, together with which a window is drawn and brought to the front,
 - the *opener*, inside of whose content it was begun; a click there does not close it,
-- the *root*, the window at the top that it is a part of.
+- the *root*, the window at the top that it is a part of. A docked window is one by itself,
+  since it has the focus and its shortcuts on its own. The *dock root* is the one that it is
+  docked in, which is what is moved and brought to the front.
 
 Open popups form a stack. `Popups::depth` is how many of them are being added to, so the
 entry at that place is the one that `ui.popup` would show.
+
+## Docking
+
+A *node* is a place for windows. It has either windows, which are its tabs, or two other nodes
+next to each other. The outermost node of such a tree is a dock space, or it is floating. A
+floating node has a window of its own around it, except if there is only one window in it: that
+one looks as if it was not docked at all.
+
+Nodes are updated before the windows in them begin, at the start of the frame or where the dock
+space is. This is also when the tabs are drawn. A window then finds out where it is: it takes
+the place of its node, and leaves out its title bar. Since the node was there first, its
+decorations and the backgrounds of the windows are drawn into two channels of the draw list of
+the window around it, which are merged at the end of the frame.
+
+Docking and undocking are requests that take effect at the start of the next frame, because the
+nodes have to stay the same while windows are being added.
+
+A window remembers its node by its ID when it is closed, and nodes stay when there is no window
+in them, so that everything comes back to its place. Only when they are saved are those left out
+that no window remembers. In debug builds, the nodes are checked after each frame.
 
 ## Tables
 
@@ -217,7 +239,7 @@ application.
 ## Settings persistence
 
 The context saves and loads window positions, sizes, collapsed state, what the user has
-done to the columns of tables, and later the docking layout, as text in the spirit of `imgui.ini`. The core
+done to the columns of tables, and how windows are docked, as text in the spirit of `imgui.ini`. The core
 produces and consumes a string (`Context::save_settings`, `load_settings`); where
 it is stored is up to the host. `FrameOutput::save_settings` tells when: some
 seconds after the user has changed something. What a window does by itself, such as

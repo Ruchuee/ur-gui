@@ -22,6 +22,12 @@ pub struct Messages {
     pub original_color: Cow<'static, str>,
     /// In the context menu of a color picker.
     pub alpha_bar: Cow<'static, str>,
+    /// Next to the button at the left of the tabs of docked windows.
+    pub dock_drag_group: Cow<'static, str>,
+    /// In the menu of a docked window that has no others next to it.
+    pub dock_hide_tab_bar: Cow<'static, str>,
+    /// Next to a window that is moved, if [`Config::docking_with_shift`] is on.
+    pub dock_hold_shift: Cow<'static, str>,
     /// In the menu of a table: makes one column as wide as its content.
     pub size_column: Cow<'static, str>,
     /// In the menu of a table: makes all columns as wide as their content.
@@ -51,6 +57,9 @@ impl Default for Messages {
             current_color: Cow::Borrowed("Current"),
             original_color: Cow::Borrowed("Original"),
             alpha_bar: Cow::Borrowed("Alpha bar"),
+            dock_drag_group: Cow::Borrowed("Drag to move the whole group"),
+            dock_hide_tab_bar: Cow::Borrowed("Hide tab bar"),
+            dock_hold_shift: Cow::Borrowed("Hold Shift to dock the window"),
             size_column: Cow::Borrowed("Size column to fit"),
             size_all_columns: Cow::Borrowed("Size all columns to fit"),
             reset_all_columns: Cow::Borrowed("Size all columns to default"),
@@ -119,6 +128,21 @@ pub struct Config {
     /// position. Shift does the respective other.
     pub scrollbar_scrolls_by_page: bool,
 
+    /// Windows can be docked: dropped on others to share their place, or to lie next to them. A
+    /// single window can be excluded with [`Window::dockable`](crate::Window::dockable).
+    pub docking: bool,
+    /// Windows can be put next to each other, and not only into the same place as tabs.
+    pub docking_splits: bool,
+    /// Windows can be put into the same place as tabs, and not only next to each other.
+    pub docking_tabs: bool,
+    /// Windows are only docked while Shift is held. Then they can be dropped anywhere on another
+    /// one. Otherwise Shift keeps them from being docked.
+    pub docking_with_shift: bool,
+    /// Every window has a tab, even if it is not docked with others.
+    pub docking_always_tab_bar: bool,
+    /// Make a window transparent while it is over a place where it can be docked.
+    pub docking_transparent_window: bool,
+
     /// How many seconds after a change the [`FrameOutput`](super::FrameOutput) asks to save the
     /// settings.
     pub settings_save_delay: f32,
@@ -155,6 +179,12 @@ impl Default for Config {
             move_windows_from_anywhere: false,
             resize_windows_from_edges: true,
             scrollbar_scrolls_by_page: false,
+            docking: true,
+            docking_splits: true,
+            docking_tabs: true,
+            docking_with_shift: false,
+            docking_always_tab_bar: false,
+            docking_transparent_window: false,
             settings_save_delay: 5.0,
             memory_compact_delay: 60.0,
             highlight_id_conflicts: cfg!(debug_assertions),

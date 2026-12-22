@@ -67,6 +67,10 @@ impl Ui {
         };
         // Rounded corners need some room.
         let bars = window.title_bar_height + window.menu_bar_height;
+        if window.dock.is_active {
+            // The size of the node counts, however small that is.
+            return vec2(1.0, bars.max(1.0));
+        }
         let min_height = bars + (style.window_rounding - 1.0).max(0.0);
         vec2(min.x, min.y.max(min_height))
     }
@@ -165,8 +169,12 @@ impl Ui {
     pub(super) fn clamp_window_pos(&mut self, idx: WindowIdx) {
         let visible = self.window_visibility_rect();
         let by_title_bar = self.moves_by_title_bar(idx);
+        let frame_height = self.frame_height();
         let window = &mut self.windows[idx];
-        let height = if by_title_bar {
+        let height = if by_title_bar && window.dock.is_host {
+            // The tabs take the place of it.
+            frame_height
+        } else if by_title_bar {
             window.title_bar_height
         } else {
             window.size.y
@@ -177,7 +185,9 @@ impl Ui {
 
     /// Whether only the title bar moves the window.
     pub(super) fn moves_by_title_bar(&self, idx: WindowIdx) -> bool {
-        !self.config.move_windows_from_anywhere && self.windows[idx].has_title_bar()
+        let window = &self.windows[idx];
+        let has_title = window.has_title_bar() || window.dock.is_active || window.dock.is_host;
+        !self.config.move_windows_from_anywhere && has_title
     }
 
     /// A window has to reach into this.
@@ -186,6 +196,6 @@ impl Ui {
         let margin = style
             .display_window_padding
             .max(style.display_safe_area_padding);
-        self.viewport_rect().expand(-margin)
+        self.work_rect().expand(-margin)
     }
 }

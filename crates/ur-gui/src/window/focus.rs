@@ -10,23 +10,22 @@ impl Windows {
         self.focused.map(|idx| self[idx].root)
     }
 
-    /// Whether `idx` is `parent` or inside of it.
+    /// Whether `idx` is `parent` or inside of it. Docked windows are not inside of the one that
+    /// they are docked in.
     pub fn is_child_of(&self, idx: WindowIdx, parent: WindowIdx) -> bool {
         let mut next = Some(idx);
         while let Some(idx) = next {
             if idx == parent {
                 return true;
             }
-            next = self[idx].parent;
+            next = self[idx].parent.filter(|_| !self[idx].dock.is_active);
         }
         false
     }
 
-    /// Child windows get the focus by way of their parent, so they are not in the list.
-    pub(super) fn add_to_focus_order(&mut self, idx: WindowIdx) {
-        if self[idx].parent.is_none() {
-            self.focus_order.push(idx);
-        }
+    /// The same, but docked windows are inside of the one that they are docked in.
+    pub fn is_dock_child_of(&self, idx: WindowIdx, parent: WindowIdx) -> bool {
+        std::iter::successors(Some(idx), |idx| self[*idx].parent).any(|idx| idx == parent)
     }
 
     /// The child window of `idx` that had the focus last, or itself.
@@ -77,7 +76,7 @@ impl Windows {
 
     /// Puts a window right behind another one.
     fn bring_behind(&mut self, idx: WindowIdx, front: WindowIdx) {
-        let (idx, front) = (self[idx].root, self[front].root);
+        let (idx, front) = (self[idx].dock_root, self[front].dock_root);
         let order = &mut self.display_order;
         if idx == front {
             return;
@@ -87,6 +86,11 @@ impl Windows {
             let front = order.iter().position(|other| *other == front);
             order.insert(front.unwrap_or(at), idx);
         }
+    }
+
+    /// Puts a window in front of the others, without giving it the focus.
+    pub fn bring_to_front(&mut self, idx: WindowIdx) {
+        Self::bring_to_end(&mut self.display_order, idx);
     }
 
     fn bring_to_end(order: &mut [WindowIdx], idx: WindowIdx) {
@@ -115,11 +119,17 @@ impl Ui {
         let windows = &mut self.windows;
         let root = window.map(|idx| windows[idx].root);
 
-        // An item in another window loses the keyboard.
+        // An item in another window loses the keyboard. Tabs belong to the window around them, but
+        // stand for the one that gets the focus.
         let active_root = self.items.active_window.map(|idx| windows[idx].root);
+        let is_own_tab = window.is_some_and(|idx| {
+            let window = &windows[windows[idx].root];
+            window.dock.node.is_some() && window.parent == self.items.active_window
+        });
         if self.items.active.is_some()
             && active_root.is_some()
             && active_root != root
+            && !is_own_tab
             && !self.items.active_survives_focus_loss
         {
             self.clear_active_id();
@@ -128,20 +138,24 @@ impl Ui {
         let (Some(idx), Some(root)) = (window, root) else {
             return;
         };
+        let frame = self.frame_count;
         let windows = &mut self.windows;
         let top = windows.without_children(idx);
         windows[top].last_focused_child = Some(idx).filter(|idx| *idx != top);
+        windows[root].last_frame_focused = frame;
         Windows::bring_to_end(&mut windows.focus_order, root);
-        let flags = windows[idx].flags | windows[root].flags;
+        let front = windows[idx].dock_root;
+        let flags = windows[idx].flags | windows[root].flags | windows[front].flags;
         if !flags.contains(WindowFlags::NO_BRING_TO_FRONT_ON_FOCUS) {
-            Windows::bring_to_end(&mut windows.display_order, root);
+            windows.bring_to_front(front);
         }
     }
 
     /// Gives the focus to the root window of `idx`, or rather to that one of its child windows
     /// that had it last.
     pub(crate) fn focus_window_or_last_child(&mut self, idx: WindowIdx) {
-        self.focus_window(Some(self.windows.last_focused_child(idx)));
+        let inside = self.focused_in_dock_host(idx).unwrap_or(idx);
+        self.focus_window(Some(self.windows.last_focused_child(inside)));
     }
 
     /// [`focus_window`](Self::focus_window), except if a modal window is open that the window is

@@ -1,6 +1,8 @@
 //! Ported from `Begin` and `End` in `imgui.cpp`.
 
-use super::{ChildFlags, Cond, Role, StackEntry, WindowFlags, WindowIdx, WindowRequest};
+use super::{
+    ChildFlags, Cond, HOST_CONTENT, Role, StackEntry, WindowFlags, WindowIdx, WindowRequest,
+};
 use crate::Ui;
 use crate::id::Id;
 use crate::input::{MouseButton, Owner};
@@ -13,10 +15,11 @@ impl Ui {
     pub(crate) fn begin_window(
         &mut self,
         name: &str,
-        open: Option<&mut bool>,
+        mut open: Option<&mut bool>,
         flags: WindowFlags,
         request: &WindowRequest<'_>,
     ) -> bool {
+        let mut request = *request;
         assert!(!name.is_empty(), "a window needs a name");
         let (id, child_flags) = match request.child {
             Some((id, child_flags)) => (id, child_flags),
@@ -27,8 +30,8 @@ impl Ui {
         };
         let is_child = request.child.is_some();
         let role = request.role;
-        let opener = self.windows.current_or_none();
-        let parent = opener.filter(|_| is_child || role == Role::Submenu);
+        let mut opener = self.windows.current_or_none();
+        let mut parent = opener.filter(|_| is_child || role == Role::Submenu);
 
         let found = self.windows.find(id);
         let idx = found.unwrap_or_else(|| self.create_window(name, id, flags, parent));
@@ -44,6 +47,7 @@ impl Ui {
         let window = &mut self.windows[idx];
         if is_first {
             // Shown again after it was not.
+            let was_appearing = window.appearing;
             window.appearing = is_new || window.last_frame_active + 1 < frame;
             if role.is_popup() {
                 // Several popups share a window, and one can be opened again while it is open.
@@ -62,11 +66,37 @@ impl Ui {
             window.last_frame_active = frame;
             window.last_time_active = self.time;
             window.is_compacted = false;
+            window.child_id = id;
+            window.has_close_button = open.is_some();
+            window.is_opened = window.appearing;
+            window.hole = None;
+            window.dock.is_host = request.is_dock_host;
+            window.dock.class = request.class;
+            let order = self.windows.begun;
+            self.windows[idx].begin_order = order;
+            self.windows.begun += 1;
+            let is_docked = !is_child && role == Role::Window && !request.is_dock_host;
+            if is_docked
+                && let Some(host) =
+                    self.update_docked(idx, open.as_deref_mut(), &mut request, was_appearing)
+            {
+                parent = Some(host);
+                opener = Some(host);
+            }
+
+            let is_docked = is_docked && parent.is_some();
+            let window = &mut self.windows[idx];
             window.parent = parent;
             window.opener = opener;
-            window.child_id = id;
-            let root = parent.map_or(idx, |parent| self.windows[parent].root);
+            let (root, dock_root) = match parent {
+                Some(parent) => {
+                    let parent = &self.windows[parent];
+                    (if is_docked { idx } else { parent.root }, parent.dock_root)
+                }
+                None => (idx, idx),
+            };
             self.windows[idx].root = root;
+            self.windows[idx].dock_root = dock_root;
             let flattened = parent.filter(|_| child_flags.contains(ChildFlags::NAV_FLATTENED));
             (self.windows[idx].nav.root, self.windows[idx].nav.scope) = match flattened {
                 Some(parent) => {
@@ -75,8 +105,8 @@ impl Ui {
                 }
                 None => (idx, id),
             };
-            if is_new {
-                self.windows.add_to_focus_order(idx);
+            if is_new && !is_child && role != Role::Submenu {
+                self.windows.focus_order.push(idx);
             }
         }
 
@@ -96,15 +126,25 @@ impl Ui {
             self.popups.menu_depth += 1;
         }
 
-        let size_given = self.apply_window_request(idx, request);
+        let size_given = self.apply_window_request(idx, &request);
         if is_first {
-            self.update_window(idx, name, open, is_new, size_given, request);
+            self.update_window(idx, name, open, is_new, size_given, &request);
+            if self.windows.moving == Some(idx) {
+                self.drag_window_to_dock(idx);
+            }
+            self.drop_on_window_to_dock(idx);
         }
 
         // Cut off what does not fit, from here on.
         let window = &mut self.windows[idx];
-        window.clip_rect = window.inner_clip;
-        window.draw_list.set_clip_rect(window.inner_clip);
+        // Tabs and lines reach over the border of the window around docked ones.
+        let clip = if window.dock.is_host {
+            window.outer_clipped
+        } else {
+            window.inner_clip
+        };
+        window.clip_rect = clip;
+        window.draw_list.set_clip_rect(clip);
         window.begin_count += 1;
         if is_first {
             self.update_window_visibility(idx);
@@ -113,6 +153,52 @@ impl Ui {
         self.windows[idx].write_accessed = false;
         self.set_last_item_to_title_bar(idx);
         !self.windows[idx].skip_items
+    }
+
+    /// Adds to a window that was begun in this frame, before the content of others. Has to be
+    /// followed by `end_window`.
+    pub(crate) fn reenter_window(&mut self, idx: WindowIdx) {
+        self.windows.stack.push(StackEntry {
+            window: idx,
+            parent_last_item: self.items.last,
+            clip_rect: self.windows[idx].clip_rect,
+        });
+    }
+
+    /// Everything about docking that has to be known before the window is laid out. Returns the
+    /// window that it is docked in.
+    fn update_docked(
+        &mut self,
+        idx: WindowIdx,
+        open: Option<&mut bool>,
+        request: &mut WindowRequest<'_>,
+        was_appearing: bool,
+    ) -> Option<WindowIdx> {
+        if !self.config.docking {
+            return None;
+        }
+        if let Some((id, cond)) = request.dock {
+            self.set_window_dock(idx, id, cond);
+        }
+        let dock = &mut self.windows[idx].dock;
+        dock.is_pinned = matches!(request.dock, Some((Some(_), Cond::Always)));
+        let (was_node_visible, was_tab_visible) = (dock.is_node_visible, dock.is_tab_visible);
+        dock.is_active = false;
+        dock.is_node_visible = false;
+        dock.is_tab_visible = false;
+        let host = self.begin_docked(idx, open, request, was_node_visible);
+        let window = &mut self.windows[idx];
+        if window.dock.is_tab_visible
+            && !was_tab_visible
+            && was_node_visible
+            && !window.appearing
+            && !was_appearing
+        {
+            // Its tab was selected.
+            window.appearing = true;
+            window.set_cond_allowed(Cond::Appearing, true);
+        }
+        host
     }
 
     fn create_window(
@@ -188,6 +274,8 @@ impl Ui {
         window.explicit_content_size = grid.round(request.content_size);
         if let Some((collapsed, cond)) = request.collapsed
             && window.collapsed_allowed.take(cond)
+            // It has no title bar that it could be reduced to.
+            && !window.dock.is_active
         {
             window.collapsed = collapsed;
         }
@@ -242,8 +330,9 @@ impl Ui {
     /// The user has moved, resized or collapsed a window. What happens without them does not
     /// need to be saved, since it will happen again.
     pub(crate) fn mark_window_changed(&mut self, idx: WindowIdx) {
-        let flags = self.windows[idx].flags;
-        if !flags.contains(WindowFlags::NO_SAVED_SETTINGS) {
+        let window = &self.windows[idx];
+        // The window around docked ones is not saved itself, but its place is.
+        if window.dock.is_host || !window.flags.contains(WindowFlags::NO_SAVED_SETTINGS) {
             self.mark_settings_dirty();
         }
     }
@@ -265,6 +354,12 @@ impl Ui {
         window.clip_rect = Rect::EVERYTHING;
         window.ids.truncate(1);
         window.draw_list.reset(&self.shared, grid.density());
+        if window.dock.is_host {
+            window.channels.split(&mut window.draw_list, 2);
+            window
+                .channels
+                .set_current(&mut window.draw_list, HOST_CONTENT);
+        }
         if !window.is_child && window.name != name {
             // Only possible with `###`, or the ID would be another.
             window.name.clear();
@@ -362,10 +457,11 @@ impl Ui {
         window.frozen_size = Vec2::ZERO;
 
         // Draw the window itself, before its content.
-        let wants_focus = window.appearing
+        let wants_focus = window.is_opened
             && !window.is_child
             && role != Role::Tooltip
-            && !window.flags.contains(WindowFlags::NO_FOCUS_ON_APPEARING);
+            && !window.flags.contains(WindowFlags::NO_FOCUS_ON_APPEARING)
+            && !self.leaves_focus_to_other_tab(idx);
         let host = self.window_host_rect(idx);
         let window = &mut self.windows[idx];
         window.clip_rect = host;
@@ -384,7 +480,8 @@ impl Ui {
             }
         }
 
-        if self.windows[idx].has_title_bar() {
+        // The tabs of a docked window are drawn along with its node.
+        if self.windows[idx].has_title_bar() && !self.windows[idx].dock.is_active {
             self.draw_title_bar(idx, name, open);
         }
     }
@@ -393,6 +490,8 @@ impl Ui {
     fn window_host_rect(&self, idx: WindowIdx) -> Rect {
         match self.windows[idx].parent {
             Some(parent) if self.windows[idx].is_child => self.windows[parent].clip_rect,
+            // That one has ended already.
+            Some(host) if self.windows[idx].dock.is_active => self.windows[host].outer_clipped,
             _ => self.viewport_rect(),
         }
     }
@@ -400,8 +499,9 @@ impl Ui {
     /// Collapses and expands by double-clicking the title bar, or by the button in it.
     fn update_collapsed(&mut self, idx: WindowIdx, use_current_size: &mut [bool; 2]) {
         let window = &self.windows[idx];
-        let can_collapse =
-            window.has_title_bar() && !window.flags.contains(WindowFlags::NO_COLLAPSE);
+        let can_collapse = window.has_title_bar()
+            && !window.flags.contains(WindowFlags::NO_COLLAPSE)
+            && !window.dock.is_active;
         let mut toggle = window.wants_collapse_toggle;
         if can_collapse
             && self.windows.hovered == Some(idx)
@@ -584,7 +684,12 @@ impl Ui {
         let frame_border = self.style.frame_border_size;
         let window = &mut self.windows[idx];
         let outer = window.rect();
-        window.outer_clipped = outer.intersect(host);
+        // The tabs belong to the window around the node.
+        let mut own = outer;
+        if window.dock.is_active {
+            own.min.y = (own.min.y + window.title_bar_height).min(own.max.y);
+        }
+        window.outer_clipped = own.intersect(host);
         window.inner_rect = Rect::new(
             outer.min + vec2(0.0, window.title_bar_height + window.menu_bar_height),
             outer.max - window.scrollbar_sizes,
@@ -701,7 +806,19 @@ impl Ui {
 
     /// Whether the window is drawn, and whether items in it matter.
     fn update_window_visibility(&mut self, idx: WindowIdx) {
-        if self.windows[idx].is_child
+        let frame = self.frame_count;
+        let window = &mut self.windows[idx];
+        if window.dock.is_active && !window.dock.is_tab_visible {
+            if window.last_frame_focused == frame {
+                // Its tab is about to be selected. With its content measured now, nothing will
+                // move once it can be seen.
+                window.hidden_frames_measure = 1;
+                self.repaint.now();
+            } else {
+                window.hidden_frames_skip = 1;
+            }
+        }
+        if self.windows[idx].is_inside_parent()
             && let Some(parent) = self.windows[idx].parent
         {
             // The focus may be on its way into it, or its content is wanted as text.
@@ -753,13 +870,18 @@ impl Ui {
     /// Lets the application ask about the title bar right after the window has begun.
     fn set_last_item_to_title_bar(&mut self, idx: WindowIdx) {
         let window = &self.windows[idx];
-        let rect = window.title_bar_rect();
+        let mut rect = window.title_bar_rect();
         let mut status = ItemStatus::empty();
-        status.set(
-            ItemStatus::HOVERED_RECT,
-            self.input
-                .mouse_is_in(rect.intersect(self.viewport_rect()), Vec2::ZERO),
-        );
+        if window.dock.is_active {
+            rect = window.dock.tab_rect;
+            status = window.dock.tab_status;
+        } else {
+            status.set(
+                ItemStatus::HOVERED_RECT,
+                self.input
+                    .mouse_is_in(rect.intersect(self.viewport_rect()), Vec2::ZERO),
+            );
+        }
         self.items.last = LastItem {
             id: Some(window.move_id),
             rect,
@@ -788,6 +910,16 @@ impl Ui {
         if window.role.is_menu() {
             self.popups.menu_depth -= 1;
         }
+        if window.dock.is_active
+            && window.dock.is_tab_visible
+            && let Some(host) = window.parent
+        {
+            // This is for fitting the window around the node to the content.
+            let used = window.layout.cursor_max + window.padding;
+            let layout = &mut self.windows[host].layout;
+            layout.cursor_max = layout.cursor_max.max(used);
+        }
+        let window = &mut self.windows[entry.window];
         // Whatever was started before the window goes on, for example in the same window when
         // it was begun within itself.
         window.clip_rect = entry.clip_rect;

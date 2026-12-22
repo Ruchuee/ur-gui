@@ -60,11 +60,12 @@ ur-gui is **early**. It is not on crates.io yet, and its API will change.
 
 | Works today | Still to come |
 | --- | --- |
-| Windows, child windows, scrolling, layout | Docking |
-| Every widget: sliders, text input, color pickers, trees, tabs, lists, plots | Windows outside of the main window |
-| Tables that the user can sort, resize, reorder and scroll | Color emoji, LCD antialiasing |
-| Popups, modal windows, menus, tooltips, drag and drop | A look of its own |
-| The keyboard for everything, clipboard, input methods | Debug tools |
+| Windows, child windows, scrolling, layout | Windows outside of the main window |
+| Docking: windows as tabs or next to each other, in layouts that are remembered | Color emoji, LCD antialiasing |
+| Every widget: sliders, text input, color pickers, trees, tabs, lists, plots | A look of its own |
+| Tables that the user can sort, resize, reorder and scroll | Debug tools |
+| Popups, modal windows, menus, tooltips, drag and drop | |
+| The keyboard for everything, clipboard, input methods | |
 | Text in any language, bold, italic, variable fonts | |
 | Custom widgets and drawing | |
 | winit with wgpu or Vulkan | |

@@ -60,7 +60,7 @@ fn border_rect(rect: Rect, side: Dir, inset: f32, thickness: f32) -> Rect {
 
 impl Ui {
     /// How far around a window its edges can be grabbed.
-    pub(super) fn border_hover_padding(&self) -> f32 {
+    pub(crate) fn border_hover_padding(&self) -> f32 {
         let style = &self.style;
         style
             .window_border_hover_padding

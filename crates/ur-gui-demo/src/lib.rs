@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+mod docking;
 mod layout;
 mod lists;
 mod popups;
@@ -53,6 +54,7 @@ pub struct Demo {
     popups: popups::Popups,
     layout: layout::Layout,
     windows: windows::Windows,
+    docking: docking::Docking,
 }
 
 impl Default for Demo {
@@ -81,6 +83,7 @@ impl Demo {
             popups: Default::default(),
             layout: Default::default(),
             windows: Default::default(),
+            docking: Default::default(),
         }
     }
 
@@ -112,6 +115,7 @@ impl Demo {
         if self.show_main_menu {
             ui.main_menu_bar(|ui| self.popups.file_menu(ui));
         }
+        self.docking.show(ui);
         ui.window("ur-gui demo")
             .default_pos([40.0, 20.0])
             .default_size([420.0, 640.0])
@@ -152,6 +156,17 @@ impl Demo {
         self.table = Some(name);
     }
 
+    /// Opens the example of a dock space, either in a window or behind all others.
+    pub fn open_dock_space(&mut self, fills_screen: bool) {
+        self.docking.show_space = true;
+        self.docking.fills_screen = fills_screen;
+    }
+
+    /// Opens the example of documents that are docked in a window.
+    pub fn open_documents(&mut self) {
+        self.docking.show_documents = true;
+    }
+
     /// Whether "Quit" was chosen in a menu.
     pub fn quits(&self) -> bool {
         self.popups.quits
@@ -162,6 +177,8 @@ impl Demo {
             self.popups.file_menu(ui);
             ui.menu("Windows").show(|ui| {
                 self.windows.menu(ui);
+                ui.menu_item_toggle("Dock space", &mut self.docking.show_space);
+                ui.menu_item_toggle("Documents", &mut self.docking.show_documents);
                 ui.separator();
                 ui.menu_item_toggle("Main menu bar", &mut self.show_main_menu);
                 self.copies_text |= ui.menu_item("Copy this window as text");
@@ -234,6 +251,19 @@ impl Demo {
             "Click a drag to type a value",
             &mut config.drag_click_to_input_text,
         );
+
+        ui.separator_text("Docking");
+        ui.checkbox("Docking", &mut config.docking);
+        ui.disabled(!config.docking, |ui| {
+            ui.checkbox("Next to each other", &mut config.docking_splits);
+            ui.checkbox("As tabs", &mut config.docking_tabs);
+            ui.checkbox("Only with Shift", &mut config.docking_with_shift);
+            ui.checkbox("Always show tabs", &mut config.docking_always_tab_bar);
+            ui.checkbox(
+                "Transparent while dragged",
+                &mut config.docking_transparent_window,
+            );
+        });
 
         ui.separator_text("This window");
         for (label, flag) in [

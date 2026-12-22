@@ -6,6 +6,7 @@
 use std::any::Any;
 
 use crate::Ui;
+use crate::docking::DraggedWindow;
 use crate::draw::Painter;
 use crate::id::Id;
 use crate::input::{Key, MouseButton};
@@ -55,9 +56,21 @@ struct Active {
     accepted_area: f32,
 }
 
+/// What comes of a value being dragged over something that would take it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Drop {
+    /// Nothing, for example because something smaller in the same place takes it.
+    No,
+    /// It would be dropped here if the mouse button was released.
+    Later,
+    Now,
+}
+
 #[derive(Default)]
 pub(crate) struct DragDrop {
     active: Option<Active>,
+    /// That of the last window that was dragged, whose memory the next one can use.
+    spare_payload: Option<Box<dyn Any + Send>>,
     in_source: bool,
     in_target: bool,
     /// Pressed by holding the payload over it, in this frame.
@@ -87,6 +100,28 @@ impl DragDrop {
 
     pub fn is_active(&self) -> bool {
         self.active.is_some()
+    }
+
+    fn set_payload<T: Any + Send>(&mut self, value: T) {
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        // Only the first time is there anything to allocate.
+        if active.payload.is_none() {
+            active.payload = self.spare_payload.take();
+        }
+        let payload = active.payload.as_mut();
+        match payload.and_then(|payload| payload.downcast_mut::<T>()) {
+            Some(payload) => *payload = value,
+            None => active.payload = Some(Box::new(value)),
+        }
+    }
+
+    /// Whether something would take the value.
+    pub fn is_accepted(&self) -> bool {
+        self.active.as_ref().is_some_and(|active| {
+            active.accepted_by.is_some() || active.accepted_by_previous.is_some()
+        })
     }
 
     pub fn is_in_source_or_target(&self) -> bool {
@@ -233,6 +268,26 @@ impl Ui {
         flags: DragDropFlags,
         content: impl FnOnce(&mut Self) -> T,
     ) {
+        let active = self.keep_dragging(id, button, flags);
+        let is_hidden = flags.contains(DragDropFlags::NO_PREVIEW)
+            || active.accepted_by_previous.is_some()
+                && active
+                    .accept_flags_previous
+                    .contains(DragDropFlags::HIDE_PREVIEW);
+        self.drag_drop.in_source = true;
+        let last = self.items.last;
+        let value = self.drag_preview(is_hidden, content);
+        self.items.last = last;
+        self.drag_drop.in_source = false;
+        self.drag_drop.set_payload(value);
+    }
+
+    fn keep_dragging(
+        &mut self,
+        id: Id,
+        button: Option<MouseButton>,
+        flags: DragDropFlags,
+    ) -> &mut Active {
         let frame = self.frame_count;
         let active = self.drag_drop.active.get_or_insert_with(|| Active {
             source: id,
@@ -248,28 +303,25 @@ impl Ui {
             accepted_area: f32::MAX,
         });
         active.source_frame = frame;
-        let is_hidden = flags.contains(DragDropFlags::NO_PREVIEW)
-            || active.accepted_by_previous.is_some()
-                && active
-                    .accept_flags_previous
-                    .contains(DragDropFlags::HIDE_PREVIEW);
-        self.drag_drop.in_source = true;
-        let last = self.items.last;
-        let value = self.drag_preview(is_hidden, content);
-        self.items.last = last;
-        self.drag_drop.in_source = false;
-        let Some(active) = &mut self.drag_drop.active else {
-            return;
-        };
-        // Only the first time is there anything to allocate.
-        match active
-            .payload
-            .as_mut()
-            .and_then(|payload| payload.downcast_mut::<T>())
-        {
-            Some(payload) => *payload = value,
-            None => active.payload = Some(Box::new(value)),
+        active
+    }
+
+    /// Drags a value along with something that the user can see anyway, for as long as this is
+    /// called. Returns whether the mouse has moved far enough for that.
+    pub(crate) fn drag_value<T: Any + Send>(
+        &mut self,
+        id: Id,
+        button: MouseButton,
+        value: T,
+    ) -> bool {
+        if self.items.active != Some(id) || !self.input.is_mouse_dragging(button) {
+            return false;
         }
+        let flags =
+            DragDropFlags::NO_PREVIEW | DragDropFlags::NO_HOLD_TO_OPEN | DragDropFlags::AUTO_EXPIRE;
+        self.keep_dragging(id, Some(button), flags);
+        self.drag_drop.set_payload(value);
+        true
     }
 
     /// Makes the last item a place where values of type `T` can be dropped. Returns the value
@@ -331,9 +383,9 @@ impl Ui {
         active.payload.as_ref()?.downcast_ref()
     }
 
-    /// Whether anything is being dragged.
+    /// Whether anything is being dragged. Windows do not count.
     pub fn is_drag_drop_active(&self) -> bool {
-        self.drag_drop.is_active()
+        self.drag_drop.is_active() && !self.is_dragging::<DraggedWindow>()
     }
 
     fn is_dragging<T: Any + Send>(&self) -> bool {
@@ -341,11 +393,11 @@ impl Ui {
     }
 
     fn is_drop_window(&self) -> bool {
-        let current = self.current_window();
-        self.windows.hovered.is_some_and(|hovered| {
-            self.windows[hovered].root == self.windows[current].root
-                && !self.windows[current].skip_items
-        })
+        let current = &self.windows[self.current_window()];
+        self.windows
+            .hovered_under_moving
+            .is_some_and(|hovered| self.windows[hovered].dock_root == current.dock_root)
+            && !current.skip_items
     }
 
     fn id_from_place(&self, rect: Rect) -> Id {
@@ -378,13 +430,36 @@ impl Ui {
         id: Id,
         flags: DragDropFlags,
     ) -> Option<T> {
+        let drop = self.accept_later(rect, id, flags);
+        if drop != Drop::No && !flags.contains(DragDropFlags::NO_HIGHLIGHT) {
+            self.draw_drop_target(rect, clip);
+        }
+        if drop != Drop::Now {
+            return None;
+        }
+        let payload = self.drag_drop.active.take()?.payload?;
+        payload.downcast().ok().map(|payload| *payload)
+    }
+
+    /// Makes a rectangle a place where values of type `T` can be dropped, without showing that.
+    /// The value has to be taken from [`drag_payload`](Self::drag_payload).
+    pub(crate) fn offer_drop<T: Any + Send>(&mut self, rect: Rect, id: Id) -> Drop {
+        if !self.is_dragging::<T>() || !self.is_mouse_in(rect) || !self.is_drop_window() {
+            return Drop::No;
+        }
+        self.accept_later(rect, id, DragDropFlags::NO_HIGHLIGHT)
+    }
+
+    fn accept_later(&mut self, rect: Rect, id: Id, flags: DragDropFlags) -> Drop {
         let frame = self.frame_count;
-        let active = self.drag_drop.active.as_mut()?;
+        let Some(active) = self.drag_drop.active.as_mut() else {
+            return Drop::No;
+        };
         // Targets can be inside of each other. The smallest gets it, and which one that is is
         // only known in the next frame.
         let area = rect.area();
         if area > active.accepted_area {
-            return None;
+            return Drop::No;
         }
         active.accepted_area = area;
         active.accepted_by = Some(id);
@@ -397,17 +472,12 @@ impl Ui {
         active.is_delivered = was_accepted && is_released;
         let is_delivered = active.is_delivered;
         if !was_accepted {
-            self.repaint.now();
-            return None;
+            Drop::No
+        } else if is_delivered {
+            Drop::Now
+        } else {
+            Drop::Later
         }
-        if !flags.contains(DragDropFlags::NO_HIGHLIGHT) {
-            self.draw_drop_target(rect, clip);
-        }
-        if !is_delivered {
-            return None;
-        }
-        let payload = self.drag_drop.active.take()?.payload?;
-        payload.downcast().ok().map(|payload| *payload)
     }
 
     fn draw_drop_target(&mut self, rect: Rect, clip: Rect) {
@@ -465,13 +535,21 @@ impl Ui {
         let Some(active) = &self.drag_drop.active else {
             return;
         };
+        if active.accepted_by != active.accepted_by_previous {
+            // Only now is it known which target it is.
+            self.repaint.now();
+        }
         let is_source_gone = active.source_frame + 1 < frame;
         let is_released = active
             .button
             .is_none_or(|button| !self.input.is_mouse_down(button));
         let expires = active.flags.contains(DragDropFlags::AUTO_EXPIRE) || is_released;
         if is_source_gone && expires {
-            self.drag_drop.active = None;
+            let active = self.drag_drop.active.take();
+            // Values of the application are its own business.
+            self.drag_drop.spare_payload = active
+                .and_then(|active| active.payload)
+                .filter(|payload| payload.is::<DraggedWindow>());
             self.repaint.now();
             return;
         }

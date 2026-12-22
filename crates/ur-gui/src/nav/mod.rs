@@ -518,6 +518,13 @@ impl Ui {
         if buttons.contains(&self.items.focused) {
             self.nav.context_menu_item = Some(window.move_id);
         }
+        if self.windows[focused].dock.is_host
+            && let Some(tab) = self.items.focused
+            && let Some(docked) = self.windows.iter().find(|window| window.tab_id == tab)
+        {
+            // The tab of a docked window is its title bar.
+            self.nav.context_menu_item = Some(docked.move_id);
+        }
         self.nav_show_cursor();
     }
 
@@ -654,7 +661,8 @@ impl Ui {
         if layer == NavLayer::Main
             && let Some(focused) = self.windows.focused
         {
-            let window = self.windows.last_focused_child(focused);
+            let inside = self.focused_in_dock_host(focused).unwrap_or(focused);
+            let window = self.windows.last_focused_child(inside);
             self.windows.focused = Some(window);
             self.nav.last_selection = None;
         }

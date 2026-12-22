@@ -141,6 +141,26 @@ fn survives_random_use_of_the_rest() {
     use_at_random(Some("Layout and scrolling"), 5);
 }
 
+/// Only what is in the settings of the application is needed to have everything back.
+fn use_docking_at_random(seed: u64, open: impl Fn(&mut Demo)) {
+    use_at_random_with(seed, 3000, open);
+}
+
+#[test]
+fn survives_random_docking() {
+    use_docking_at_random(6, |demo| demo.open_dock_space(false));
+}
+
+#[test]
+fn survives_random_docking_everywhere() {
+    use_docking_at_random(7, |demo| demo.open_dock_space(true));
+}
+
+#[test]
+fn survives_random_docking_of_documents() {
+    use_docking_at_random(8, Demo::open_documents);
+}
+
 /// Every kind of table by itself, since there is not enough space for more of them. In parts that
 /// can run at the same time.
 fn use_tables_at_random(part: usize) {

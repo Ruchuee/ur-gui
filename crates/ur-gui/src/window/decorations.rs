@@ -65,6 +65,10 @@ impl Ui {
         let window = &self.windows[idx];
         let (flags, rounding, border) = (window.flags, window.rounding, window.border_size);
         let role = window.role;
+        let docked_in = window.parent.filter(|_| window.dock.is_active);
+        if window.dock.is_active && !window.dock.is_tab_visible {
+            return;
+        }
         let menu_bar = window.menu_bar_rect();
         let rect = window.rect();
         let title_bar = window.title_bar_rect();
@@ -99,19 +103,30 @@ impl Ui {
             if let Some(alpha) = request.background_alpha {
                 color.a = alpha * self.style.alpha;
             }
+            if self.is_accepted_payload(idx) {
+                // One can see where it will go.
+                color.a *= 0.5;
+            }
             let below = Rect::new([rect.min.x, title_bar.max.y], rect.max);
             let corners = if window_has_title(flags) {
                 Corners::BOTTOM
             } else {
                 Corners::ALL
             };
-            self.painter_of(list)
-                .rect(below)
-                .rounding(rounding)
-                .corners(corners)
-                .fill(color);
+            if let Some(host) = docked_in {
+                self.note_docked_background(idx, color);
+                self.fill_docked_background(host, below, color);
+            } else if !self.windows[idx].dock.is_host {
+                self.painter_of(list)
+                    .rect(below)
+                    .rounding(rounding)
+                    .corners(corners)
+                    .fill(color);
+            }
+        } else if docked_in.is_some() {
+            self.note_docked_background(idx, crate::math::Color::TRANSPARENT);
         }
-        if window_has_title(flags) {
+        if window_has_title(flags) && docked_in.is_none() {
             let color = self.color(if is_highlighted {
                 Col::TitleBgActive
             } else {
@@ -143,10 +158,16 @@ impl Ui {
             }
         }
 
+        if docked_in.is_some() {
+            self.show_unhide_triangle(idx);
+        }
         for axis in 0..2 {
             if self.windows[idx].has_scrollbar[axis] {
                 self.scrollbar(idx, axis, list);
             }
+        }
+        if docked_in.is_some() {
+            return;
         }
 
         // After the input, so that they are in their new place.
@@ -181,14 +202,11 @@ impl Ui {
             path.fill(color);
         }
 
-        let has_background = !flags.contains(WindowFlags::NO_BACKGROUND);
-        if border > 0.0 && has_background {
-            let rect = self.windows[idx].rect();
-            self.painter_of(list)
-                .rect(rect)
-                .rounding(rounding)
-                .stroke(border_color, border);
+        if self.windows[idx].dock.is_host {
+            // After the tabs, which would cover it.
+            return;
         }
+        self.draw_window_border(idx, list);
         let frame_border = self.style.frame_border_size;
         if frame_border > 0.0 && window_has_title(flags) {
             let bar = self.windows[idx].title_bar_rect();
@@ -201,6 +219,24 @@ impl Ui {
                 .stroke(border_color, frame_border);
         }
         self.draw_resize_border(idx);
+    }
+
+    fn draw_window_border(&mut self, idx: WindowIdx, list: WindowIdx) {
+        let window = &self.windows[idx];
+        let (rect, rounding, border) = (window.rect(), window.rounding, window.border_size);
+        if border > 0.0 && !window.flags.contains(WindowFlags::NO_BACKGROUND) {
+            let color = self.color(Col::Border);
+            self.painter_of(list)
+                .rect(rect)
+                .rounding(rounding)
+                .stroke(color, border);
+        }
+    }
+
+    /// The border of the window around dock nodes, once everything else in it has been drawn.
+    pub(crate) fn draw_dock_host_border(&mut self, host: WindowIdx) {
+        self.draw_window_border(host, host);
+        self.draw_resize_border(host);
     }
 
     /// Lets the user scroll, and draws the scrollbar.
@@ -387,7 +423,7 @@ impl Ui {
         self.items.flags = ItemFlags::NO_NAV_DEFAULT_FOCUS;
         let layer = std::mem::replace(&mut self.windows[idx].layout.nav_layer, NavLayer::Menu);
         if let Some(pos) = collapse_pos
-            && self.collapse_button(idx, id.child("#COLLAPSE"), pos)
+            && self.collapse_button(idx, id.child("#COLLAPSE"), pos, None)
         {
             // Not before the next frame, since most of this one is done.
             self.windows[idx].wants_collapse_toggle = true;

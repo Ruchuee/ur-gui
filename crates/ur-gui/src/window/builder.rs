@@ -1,5 +1,6 @@
 use super::{ChildFlags, Cond, Role, WindowFlags, WindowIdx};
 use crate::Ui;
+use crate::docking::WindowClass;
 use crate::draw::Painter;
 use crate::id::Id;
 use crate::item::ItemStatus;
@@ -31,6 +32,11 @@ pub(crate) struct WindowRequest<'a> {
     pub popup_id: Option<Id>,
     /// The ID of the item in the parent, for child windows.
     pub child: Option<(Id, ChildFlags)>,
+    /// Where to dock it. Without an ID it is undocked.
+    pub dock: Option<(Option<Id>, Cond)>,
+    pub class: WindowClass,
+    /// It is there for a dock node.
+    pub is_dock_host: bool,
 }
 
 /// A window about to be shown. See [`Ui::window`].
@@ -269,6 +275,35 @@ impl<'a> Window<'_, 'a> {
     /// Whether the user can collapse the window to its title bar.
     pub fn collapsible(self, enabled: bool) -> Self {
         self.flag_unless(enabled, WindowFlags::NO_COLLAPSE)
+    }
+
+    /// Whether the window can be docked, and others with it.
+    pub fn dockable(self, enabled: bool) -> Self {
+        self.flag_unless(enabled, WindowFlags::NO_DOCKING)
+    }
+
+    /// Where the window is docked when it is shown for the first time: the ID of a
+    /// [`dock_space`](Ui::dock_space), or what [`Ui::window_dock_id`] says about another window.
+    /// After that it is where the user has put it, and the settings remember that.
+    pub fn default_dock(self, place: Id) -> Self {
+        self.dock_when(Cond::FirstUseEver, Some(place))
+    }
+
+    /// Where the window is docked. The user cannot take it out.
+    pub fn dock(self, place: Id) -> Self {
+        self.dock_when(Cond::Always, Some(place))
+    }
+
+    /// Docks the window under a certain condition. `None` takes it out.
+    pub fn dock_when(mut self, when: Cond, place: Option<Id>) -> Self {
+        self.request.dock = Some((place, when));
+        self
+    }
+
+    /// What kind of window it is, which says what it can be docked with.
+    pub fn class(mut self, class: WindowClass) -> Self {
+        self.request.class = class;
+        self
     }
 
     /// Keep the window as large as its content.

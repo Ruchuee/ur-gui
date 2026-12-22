@@ -22,7 +22,8 @@ pub use query::FocusedFlags;
 pub(crate) use scroll::ScrollAlign;
 
 use crate::context::WindowSettings;
-use crate::draw::{DrawData, DrawList, DrawShared};
+use crate::docking::WindowDock;
+use crate::draw::{DrawData, DrawList, DrawShared, Splitter};
 use crate::id::{Id, Storage};
 use crate::item::{ItemStatus, LastItem};
 use crate::layout::LayoutState;
@@ -67,6 +68,8 @@ bitflags::bitflags! {
         const NO_NAV_INPUTS = 1 << 17;
         /// The window cannot be chosen with Ctrl+Tab.
         const NO_NAV_FOCUS = 1 << 18;
+        /// The window cannot be docked, and no other can be docked with it.
+        const NO_DOCKING = 1 << 19;
 
         const NO_NAV = Self::NO_NAV_INPUTS.bits() | Self::NO_NAV_FOCUS.bits();
         const NO_INPUTS = Self::NO_MOUSE_INPUTS.bits() | Self::NO_NAV.bits();
@@ -131,6 +134,8 @@ impl Cond {
 pub(crate) struct Allowed(u8);
 
 impl Allowed {
+    pub const ALL: Self = Self(Cond::ALL);
+
     fn allows(self, cond: Cond) -> bool {
         self.0 & cond.bit() != 0
     }
@@ -144,7 +149,7 @@ impl Allowed {
     }
 
     /// Whether something may be set now, which it is then not for the next time.
-    fn take(&mut self, cond: Cond) -> bool {
+    pub fn take(&mut self, cond: Cond) -> bool {
         let allowed = self.allows(cond);
         if allowed {
             self.0 = Cond::Always.bit();
@@ -182,11 +187,32 @@ impl Role {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WindowIdx(u32);
 
-#[cfg(test)]
 impl WindowIdx {
+    /// For going through all windows, see [`Windows::len`].
+    pub fn from_index(index: usize) -> Self {
+        Self(index as u32)
+    }
+
+    #[cfg(test)]
     pub fn for_test() -> Self {
         Self(0)
     }
+}
+
+/// What a window around a dock node is drawn in: backgrounds below everything else, since the
+/// docked windows come later.
+pub(crate) const HOST_BACKGROUND: usize = 0;
+pub(crate) const HOST_CONTENT: usize = 1;
+
+/// The ID of the tab that a window has when it is docked.
+pub(crate) fn tab_id_of(window: Id) -> Id {
+    window.child("#TAB")
+}
+
+/// The part of a window's name that is part of the settings. What comes before the marker may be
+/// different every time.
+pub(crate) fn saved_name(name: &str) -> &str {
+    name.rfind("###").map_or(name, |at| &name[at..])
 }
 
 /// Everything that is remembered of a window. All rectangles and positions are in the
@@ -204,6 +230,7 @@ pub(crate) struct WindowState {
     pub id: Id,
     /// Active while the window is moved, and the item of its title bar.
     pub move_id: Id,
+    pub tab_id: Id,
     pub flags: WindowFlags,
     pub child_flags: ChildFlags,
     /// It is laid out like an item in its parent.
@@ -249,6 +276,8 @@ pub(crate) struct WindowState {
     /// A bit for each of the last frames, set if the horizontal scrollbar came or went.
     scrollbar_toggles: u8,
 
+    /// The user can close it.
+    pub has_close_button: bool,
     /// Shown in this frame.
     pub active: bool,
     pub was_active: bool,
@@ -260,7 +289,11 @@ pub(crate) struct WindowState {
     pub wants_collapse_toggle: bool,
     /// Items have no effect, since they could not be seen.
     pub skip_items: bool,
+    /// It can be seen after it could not. For a docked window that is also when its tab is
+    /// selected.
     pub appearing: bool,
+    /// The same without that: it was not shown in the last frame.
+    is_opened: bool,
     /// Exists, but is not drawn.
     pub hidden: bool,
     /// How many more frames to be hidden for, without needing the items.
@@ -272,10 +305,16 @@ pub(crate) struct WindowState {
     auto_fit_only_grows: bool,
     /// How often it was begun in this frame.
     pub begin_count: u32,
+    /// How many windows were begun before it in this frame.
+    pub begin_order: u32,
 
     /// The edge that can be, or is being dragged.
     border_hovered: Option<crate::math::Dir>,
     border_held: Option<crate::math::Dir>,
+
+    /// The mouse goes through it here.
+    pub hole: Option<Rect>,
+    pub dock: WindowDock,
 
     pos_allowed: Allowed,
     size_allowed: Allowed,
@@ -303,14 +342,22 @@ pub(crate) struct WindowState {
 
     last_frame_active: u64,
     last_time_active: f64,
+    /// The last frame in which it was given the focus.
+    last_frame_focused: u64,
 
     pub draw_list: DrawList,
+    /// For a window around dock nodes, see [`HOST_BACKGROUND`].
+    pub channels: Splitter,
     is_compacted: bool,
 
-    /// For child windows and submenus, which are drawn along with it.
+    /// For child windows and submenus, which are drawn along with it. For a docked window, this is
+    /// the one around its node.
     pub parent: Option<WindowIdx>,
-    /// The outermost window, which is itself if there is no parent.
+    /// The outermost window, which is itself if there is no parent, or if it is docked.
     pub root: WindowIdx,
+    /// The same, but for a docked window it is the one that it is docked in. That is what is moved,
+    /// and brought to the front.
+    pub dock_root: WindowIdx,
     /// The window that this one was begun in.
     pub opener: Option<WindowIdx>,
     /// The child window that had the focus last.
@@ -328,6 +375,7 @@ impl WindowState {
             name: name.to_owned(),
             id,
             move_id: id.child("#MOVE"),
+            tab_id: tab_id_of(id),
             flags: WindowFlags::empty(),
             child_flags: ChildFlags::empty(),
             is_child: false,
@@ -353,6 +401,7 @@ impl WindowState {
             has_scrollbar: [false; 2],
             scrollbar_sizes: Vec2::ZERO,
             scrollbar_toggles: 0,
+            has_close_button: false,
             active: false,
             was_active: false,
             was_shown: false,
@@ -361,12 +410,16 @@ impl WindowState {
             wants_collapse_toggle: false,
             skip_items: false,
             appearing: false,
+            is_opened: false,
             hidden: false,
             hidden_frames_skip: 0,
             hidden_frames_measure: 0,
             auto_fit_frames: [0; 2],
             auto_fit_only_grows: false,
             begin_count: 0,
+            begin_order: 0,
+            hole: None,
+            dock: WindowDock::default(),
             border_hovered: None,
             border_held: None,
             pos_allowed: Allowed(Cond::ALL),
@@ -385,10 +438,13 @@ impl WindowState {
             clip_rect: zero,
             last_frame_active: 0,
             last_time_active: 0.0,
+            last_frame_focused: 0,
             draw_list: DrawList::new(shared, 1.0),
+            channels: Splitter::default(),
             is_compacted: false,
             parent: None,
             root: idx,
+            dock_root: idx,
             opener: None,
             last_focused_child: None,
             nav: crate::nav::WindowNav::new(id, idx),
@@ -435,6 +491,20 @@ impl WindowState {
         self.active && !self.hidden
     }
 
+    /// Whether it was begun in this frame, or whenever that was.
+    pub fn is_begun_in(&self, frame: u64) -> bool {
+        self.last_frame_active == frame
+    }
+
+    pub fn is_pos_allowed(&self, cond: Cond) -> bool {
+        self.pos_allowed.allows(cond)
+    }
+
+    /// It is laid out inside of its parent, as a child window or as a docked one.
+    pub fn is_inside_parent(&self) -> bool {
+        self.is_child || self.dock.is_active
+    }
+
     /// Hides it for some frames, in which its items do not matter.
     pub fn hide_without_items(&mut self, frames: u8) {
         self.hidden_frames_skip = frames;
@@ -444,6 +514,7 @@ impl WindowState {
         self.pos_allowed.set(cond, allowed);
         self.size_allowed.set(cond, allowed);
         self.collapsed_allowed.set(cond, allowed);
+        self.dock.allowed.set(cond, allowed);
     }
 
     /// Position and size as saved, or `None` to start afresh.
@@ -459,7 +530,14 @@ impl WindowState {
                 self.size = self.full_size;
             }
             self.collapsed = settings.collapsed;
-            self.set_cond_allowed(Cond::FirstUseEver, false);
+            self.dock.id = settings.dock_id;
+            self.dock.order = settings.dock_order;
+            // A layout only knows where it is docked, and not how large it is otherwise.
+            if settings.pos.is_some() || settings.size.is_some() {
+                self.set_cond_allowed(Cond::FirstUseEver, false);
+            }
+            // That it is not docked may be what the user wants.
+            self.dock.allowed.set(Cond::FirstUseEver, false);
         }
         // Otherwise the size of the content would be a random value the first time.
         self.layout.cursor_start = self.pos;
@@ -495,9 +573,13 @@ pub(crate) struct Windows {
     /// Windows without a parent, the one focused last at the end.
     pub focus_order: Vec<WindowIdx>,
     stack: Vec<StackEntry>,
+    /// How many windows were begun in this frame.
+    begun: u32,
 
     /// The window under the mouse.
     pub hovered: Option<WindowIdx>,
+    /// The same, but without the one that is being moved.
+    pub hovered_under_moving: Option<WindowIdx>,
     /// The window with the keyboard focus, possibly a child.
     pub focused: Option<WindowIdx>,
     /// The focused window and its parents, from the inside out.
@@ -552,9 +634,32 @@ impl Windows {
         windows.find(|&idx| self[idx].role.is_popup())
     }
 
+    pub fn len(&self) -> usize {
+        self.arena.len()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &WindowState> {
+        self.arena.iter()
+    }
+
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut WindowState> {
+        self.arena.iter_mut()
+    }
+
     /// The window whose title bar stands for this one, going from popups to where they were
-    /// opened.
+    /// opened, and from docked windows to the one that they are docked in.
     pub fn title_root(&self, idx: WindowIdx) -> WindowIdx {
+        let mut idx = self.title_root_in_tree(idx);
+        while self[idx].dock.is_active
+            && let Some(host) = self[idx].parent
+        {
+            idx = self.title_root_in_tree(host);
+        }
+        idx
+    }
+
+    /// The same, but not further than to a docked window.
+    pub fn title_root_in_tree(&self, idx: WindowIdx) -> WindowIdx {
         let mut idx = self[idx].root;
         while self[idx].role != Role::Modal
             && self[idx].role != Role::Window
@@ -631,10 +736,12 @@ impl Windows {
                 window.draw_list.compact();
                 window.ids.shrink_to_fit();
                 window.layout.children = Vec::new();
+                window.channels = Splitter::default();
             }
         }
         // Only if the application did not get to the end of the last frame.
         self.stack.clear();
+        self.begun = 0;
     }
 
     /// Puts all child windows behind their parents, which is where they are drawn and looked
@@ -706,6 +813,26 @@ impl Windows {
         }
     }
 
+    /// Puts what the windows around dock nodes have drawn into its final order.
+    pub fn merge_channels(&mut self) {
+        for window in &mut self.arena {
+            if window.dock.is_host && window.active {
+                window.channels.merge(&mut window.draw_list);
+            }
+        }
+    }
+
+    /// Of a window and those that are drawn along with it, the one drawn last.
+    ///
+    /// Ported from `FindFrontMostVisibleChildWindow`.
+    pub fn frontmost_child(&self, idx: WindowIdx) -> WindowIdx {
+        let children = self[idx].layout.children.iter().rev();
+        let mut visible = children.filter(|child| self[**child].is_visible());
+        visible
+            .next()
+            .map_or(idx, |&child| self.frontmost_child(child))
+    }
+
     /// Whether a window has not come to rest: it has only appeared or gone, or the next frame
     /// will find its content larger or smaller than this one did.
     pub fn needs_another_frame(&self, grid: PixelGrid) -> bool {
@@ -717,6 +844,7 @@ impl Windows {
                 || window.is_auto_fitting()
                 || window.appearing
                 || window.wants_collapse_toggle
+                || window.dock.wants_close
                 || window.is_about_to_scroll(grid)
                 || window.content_sizes(grid) != (window.content_size, window.ideal_content_size)
         })
@@ -735,10 +863,16 @@ impl Windows {
             if window.flags.contains(WindowFlags::NO_SAVED_SETTINGS) || !window.was_shown {
                 continue;
             }
-            // What comes before the marker may be different every time.
-            let name = match window.name.rfind("###") {
-                Some(at) if !window.is_child => &window.name[at..],
-                _ => &window.name,
+            let name = if window.is_child {
+                &window.name
+            } else {
+                saved_name(&window.name)
+            };
+            // How large it is without being docked is all that it does not know by itself.
+            let size = if window.dock.is_active {
+                window.dock.floating_size
+            } else {
+                Some(window.full_size)
             };
             settings.insert(
                 window.id,
@@ -746,8 +880,10 @@ impl Windows {
                     name: name.to_owned(),
                     is_child: window.is_child,
                     pos: (!window.is_child).then_some(window.pos),
-                    size: (!window.auto_resizes()).then_some(window.full_size),
+                    size: size.filter(|_| !window.auto_resizes()),
                     collapsed: window.collapsed,
+                    dock_id: window.dock.id,
+                    dock_order: window.dock.order.filter(|_| window.dock.id.is_some()),
                 },
             );
         }

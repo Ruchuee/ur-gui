@@ -45,6 +45,10 @@ this table and the document it points to.
 | Text input | The short form returns whether the text has changed. The builder returns that and whether the user is done. |
 | Combo boxes | Any values, with a closure that shows the choices. A short form chooses from a list by index. |
 | Tables | The columns are described up front, and `next_column` goes from cell to cell. The header stays at the top when a table scrolls, unless told otherwise. Columns can align their text. |
+| Docking | On by default. An option turns it off. |
+| Docked layouts | A closure that takes areas away from the sides, and names the windows in them. It only applies until the user has changed something. |
+| Closing a docked group | The button at the right closes the window in front, not all of them. |
+| Dragging a docked group | By the empty space next to its tabs, also out of a dock space. |
 | Drawing API | `DrawList` is data; a `Painter` borrows it to draw. Shapes are builders finished by `stroke` or `fill`. |
 | Colors | One `Color` type of four `f32`, packed to 8 bits per channel in vertices. |
 | Font rasterizer | Pure Rust: skrifa (outlines, hinting) and zeno (coverage). No FreeType, no stb_truetype. One built-in implementation, not a plug-in interface. |
@@ -100,6 +104,14 @@ What the user of an application notices, apart from the decisions above:
   the user has moved columns.
 - A new table starts with columns as wide as their names, so that it does not jump as much
   when the content is measured.
+- A window that is pulled out gets the size back that it had before it was docked.
+- A window that is opened again goes where its tab was, and not to the end.
+- When the application starts, the tab is selected that was selected the last time, and not
+  that of the last window.
+- Over the tabs of a small window, a window is always dropped as a tab, although the boxes for
+  its sides reach up to there.
+- Windows stay in a dock space whose own window is collapsed.
+- Shortcuts of the window with the dock space also work in the windows that are docked in it.
 - Passwords are left out when the interface is captured as text.
 
 ## Non-goals

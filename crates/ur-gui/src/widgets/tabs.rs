@@ -10,6 +10,7 @@ use crate::math::{Dir, Rect, Vec2, vec2};
 use crate::style::Col;
 use crate::widgets::combo::ComboHeight;
 use crate::widgets::{ButtonFlags, Selectable};
+use crate::window::WindowIdx;
 
 bitflags::bitflags! {
     /// How a [`TabBar`] behaves.
@@ -83,6 +84,10 @@ struct TabState {
     label: String,
     flags: TabFlags,
     is_button: bool,
+    /// It stands for a docked window.
+    is_window: bool,
+    /// It has only been added at the end, but may belong somewhere else.
+    is_unsorted: bool,
     has_close_button: bool,
     last_visible: u64,
     last_selected: u64,
@@ -106,6 +111,8 @@ pub(crate) struct TabBarState {
     visible: Option<Id>,
     was_visible_submitted: bool,
     rect: Rect,
+    /// The window is in use. Otherwise the tabs are less colorful.
+    is_focused: bool,
     previous_width: f32,
     frame: u64,
     previous_frame: u64,
@@ -123,6 +130,120 @@ pub(crate) struct TabBarState {
     /// Tabs in the middle are cut off here.
     scroll_area: (f32, f32),
     reorder: Option<(Id, isize)>,
+}
+
+/// Where a tab bar goes, and what it looks like there.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TabBarPlace {
+    pub rect: Rect,
+    /// The ends of the line below the tabs.
+    pub line: [f32; 2],
+    pub is_focused: bool,
+}
+
+/// For docking, where windows are added to a tab bar before it is shown.
+impl TabBarState {
+    pub fn has(&self, id: Id) -> bool {
+        self.find(id).is_some()
+    }
+
+    pub fn is_shown_in(&self, frame: u64) -> bool {
+        self.frame == frame
+    }
+
+    /// Whether it has been shown at any time.
+    pub fn was_shown(&self) -> bool {
+        self.frame > 0
+    }
+
+    pub fn selected(&self) -> Option<Id> {
+        self.selected
+    }
+
+    pub fn next_selected(&self) -> Option<Id> {
+        self.next_selected
+    }
+
+    pub fn next_or_selected(&self) -> Option<Id> {
+        self.next_selected.or(self.selected)
+    }
+
+    pub fn select(&mut self, tab: Option<Id>) {
+        self.selected = tab;
+    }
+
+    /// Selects it in the next frame, and scrolls to it.
+    pub fn select_next(&mut self, tab: Option<Id>) {
+        self.next_selected = tab;
+    }
+
+    pub fn select_at_start(&mut self, tab: Option<Id>) {
+        self.selected = tab;
+        self.next_selected = tab;
+    }
+
+    pub fn select_like(&mut self, other: &Self) {
+        self.selected = other.selected;
+    }
+
+    /// The tabs that stand for windows, in the order in which they are shown.
+    pub fn window_tabs(&self) -> impl Iterator<Item = Id> {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.is_window)
+            .map(|tab| tab.id)
+    }
+
+    pub fn place(&self) -> Rect {
+        self.rect
+    }
+
+    /// How much space all tabs take.
+    pub fn all_width(&self) -> f32 {
+        self.all_width
+    }
+
+    pub fn position(&self, id: Id) -> Option<usize> {
+        self.find(id)
+    }
+
+    /// The tab that was selected last, of those that `is_wanted`.
+    pub fn most_recent(&self, is_wanted: impl Fn(Id) -> bool) -> Option<Id> {
+        let tabs = self.tabs.iter().filter(|tab| is_wanted(tab.id));
+        tabs.max_by_key(|tab| tab.last_selected).map(|tab| tab.id)
+    }
+
+    /// Ported from `TabBarRemoveTab`.
+    pub fn remove_tab(&mut self, id: Id) {
+        self.tabs.retain(|tab| tab.id != id);
+        self.forget(id);
+    }
+
+    /// Those that have been added stay where they are.
+    pub fn keep_order(&mut self) {
+        for tab in &mut self.tabs {
+            tab.is_unsorted = false;
+        }
+    }
+
+    /// Puts those that have been added since the last time into order. `place` tells where a tab
+    /// was the last time it was there, and what decides between two that were in the same place.
+    pub fn sort_unsorted(&mut self, place: impl Fn(Id) -> (Option<u16>, u32)) {
+        let start = self.tabs.iter().rposition(|tab| !tab.is_unsorted);
+        let start = start.map_or(0, |at| at + 1);
+        self.tabs[start..].sort_by_key(|tab| {
+            let (order, second) = place(tab.id);
+            (order.unwrap_or(u16::MAX), second)
+        });
+        for at in start..self.tabs.len() {
+            if let (Some(order), _) = place(self.tabs[at].id)
+                && usize::from(order) < at
+            {
+                self.tabs[usize::from(order)..=at].rotate_right(1);
+            }
+        }
+        self.keep_order();
+    }
 }
 
 impl TabBarState {
@@ -305,12 +426,21 @@ impl Ui {
     }
 
     fn begin_tab_bar(&mut self, id: Id, flags: TabBarFlags) {
-        let frame = self.frame_count;
         let start = self.cursor_pos();
-        let current = self.current_window();
-        let window = &self.windows[current];
-        let (right, half_padding) = (window.work_rect.max.x, window.padding.x * 0.5);
-        let height = self.frame_height();
+        let window = &self.windows[self.current_window()];
+        let right = window.work_rect.max.x.max(start.x);
+        let outside = self.grid.floor1(window.padding.x * 0.5);
+        let place = TabBarPlace {
+            rect: Rect::new(start, [right, start.y + self.frame_height()]),
+            line: [start.x - outside, right + outside],
+            is_focused: true,
+        };
+        self.begin_tab_bar_in(id, flags, place);
+    }
+
+    /// Ported from `BeginTabBarEx`.
+    pub(crate) fn begin_tab_bar_in(&mut self, id: Id, flags: TabBarFlags, place: TabBarPlace) {
+        let frame = self.frame_count;
         let spacing = self.style.item_spacing.y;
         let bar = self.tab_bars.get_or_insert_with(id, TabBarState::default);
         if bar.frame == frame {
@@ -326,7 +456,8 @@ impl Ui {
         }
         bar.added_new = false;
         bar.flags = flags;
-        bar.rect = Rect::new(start, [right.max(start.x), start.y + height]);
+        bar.rect = place.rect;
+        bar.is_focused = place.is_focused;
         bar.wants_layout = true;
         bar.previous_frame = bar.frame;
         bar.frame = frame;
@@ -337,19 +468,18 @@ impl Ui {
         let border = self.style.tab_bar_border_size;
         self.layout().cursor = vec2(rect.min.x, rect.max.y + spacing);
         if border > 0.0 {
-            let line = Rect::new(
-                [
-                    rect.min.x - self.grid.floor1(half_padding),
-                    rect.max.y - border,
-                ],
-                [rect.max.x + self.grid.floor1(half_padding), rect.max.y],
-            );
-            let color = self.color(Col::TabSelected);
+            let [left, right] = place.line;
+            let line = Rect::new([left, rect.max.y - border], [right, rect.max.y]);
+            let color = self.color(if place.is_focused {
+                Col::TabSelected
+            } else {
+                Col::TabDimmedSelected
+            });
             self.draw_list().rect(line).fill(color);
         }
     }
 
-    fn end_tab_bar(&mut self, id: Id, backup: Vec2) {
+    pub(crate) fn end_tab_bar(&mut self, id: Id, backup: Vec2) {
         // In case there were no tabs at all.
         self.layout_tab_bar(id);
         let y = self.cursor_pos().y;
@@ -375,7 +505,7 @@ impl Ui {
         }
     }
 
-    fn tab_width(&mut self, label: &str, has_button: bool) -> f32 {
+    pub(crate) fn tab_width(&mut self, label: &str, has_button: bool) -> f32 {
         let padding = self.style.frame_padding.x;
         let line_height = self.font.line_height;
         let mut width = self.text_size(visible_label(label)).x + padding * 2.0;
@@ -584,6 +714,13 @@ impl Ui {
         }
         bar.visible = bar.selected;
         bar.was_visible_submitted = false;
+        // Ctrl+Tab shows what a window looks like before it is chosen.
+        if let Some(target) = self.nav.windowing.target
+            && bar.has(self.windows[target].tab_id)
+        {
+            bar.visible = Some(self.windows[target].tab_id);
+            scroll_to = bar.visible;
+        }
 
         bar.scroll_area = (
             bar.rect.min.x + sized[0].1 + spacing_after[0],
@@ -770,16 +907,74 @@ impl Ui {
     }
 
     /// Takes note that a tab is not there any more. Without this, that is only found out in the
-    /// next frame, and the bar shows it until then.
+    /// next frame, and the bar shows it until then. Outside of a tab bar, this is about the window
+    /// with this name, if it is docked.
     pub fn close_tab(&mut self, label: &str) {
         let id = self.id(label);
-        if let Some(bar) = self.tab_bar_stack.last().copied()
-            && let Some(bar) = self.tab_bars.get_mut(bar)
-            && let Some(index) = bar.find(id)
+        if let Some(bar) = self.tab_bar_stack.last().copied() {
+            if let Some(bar) = self.tab_bars.get_mut(bar)
+                && let Some(index) = bar.find(id)
+            {
+                bar.tabs[index].wants_close = true;
+                self.repaint.now();
+            }
+        } else if let Some(window) = self.windows.find(Id::new(label))
+            && self.windows[window].dock.is_active
         {
-            bar.tabs[index].wants_close = true;
+            self.windows[window].dock.wants_close = true;
             self.repaint.now();
         }
+    }
+
+    /// Makes room for a docked window. If `is_unsorted`, it is put into its place among others of
+    /// that kind once all have been added.
+    ///
+    /// Ported from `TabBarAddTab`.
+    pub(crate) fn add_window_tab(&mut self, bar: Id, window: WindowIdx, is_unsorted: bool) {
+        let frame = self.frame_count;
+        let state = &self.windows[window];
+        let Some(bar) = self.tab_bars.get_mut(bar) else {
+            return;
+        };
+        if bar.has(state.tab_id) {
+            return;
+        }
+        bar.tabs.push(TabState {
+            id: state.tab_id,
+            label: state.name.clone(),
+            flags: TabFlags::empty(),
+            is_button: false,
+            is_window: true,
+            is_unsorted,
+            has_close_button: state.has_close_button,
+            // Or it would be taken for one that is not there any more.
+            last_visible: if bar.was_shown() {
+                bar.frame
+            } else {
+                frame - 1
+            },
+            last_selected: 0,
+            offset: 0.0,
+            width: 1.0,
+            content_width: 1.0,
+            order: 0,
+            wants_close: false,
+        });
+    }
+
+    /// The tab of a docked window. Returns whether that is the one to be seen.
+    pub(crate) fn docked_tab(
+        &mut self,
+        bar: Id,
+        window: WindowIdx,
+        label: &str,
+        open: Option<&mut bool>,
+        flags: TabFlags,
+    ) -> bool {
+        let id = self.windows[window].tab_id;
+        self.items.keep_alive(id);
+        self.tab_item_in(bar, id, label, open, flags, false, Some(window))
+            .is_some_and(|(_, is_visible)| is_visible)
     }
 
     /// Shows a tab. Returns its ID and whether its content is shown, or, for a button, whether it
@@ -798,9 +993,23 @@ impl Ui {
             bar_id.is_some(),
             "the tab \"{label}\" is not in a tab bar; use `ui.tab_bar(name).show(...)`"
         );
-        let bar_id = bar_id?;
-        self.layout_tab_bar(bar_id);
         let id = self.id(label);
+        self.tab_item_in(bar_id?, id, label, open, flags, is_button, None)
+    }
+
+    /// `window` is the one that the tab stands for.
+    #[expect(clippy::too_many_arguments)]
+    fn tab_item_in(
+        &mut self,
+        bar_id: Id,
+        id: Id,
+        label: &str,
+        open: Option<&mut bool>,
+        flags: TabFlags,
+        is_button: bool,
+        window: Option<WindowIdx>,
+    ) -> Option<(Id, bool)> {
+        self.layout_tab_bar(bar_id);
         if open.as_deref() == Some(&false) {
             self.item_add_no_nav(Rect::default(), id);
             return Some((id, false));
@@ -819,6 +1028,8 @@ impl Ui {
                 label: String::new(),
                 flags,
                 is_button,
+                is_window: window.is_some(),
+                is_unsorted: false,
                 has_close_button: open.is_some(),
                 last_visible: 0,
                 last_selected: 0,
@@ -881,7 +1092,7 @@ impl Ui {
 
         let is_central = section_of(flags) == Section::Central;
         let scroll = if is_central { bar.scroll } else { 0.0 };
-        let (bar_rect, bar_flags) = (bar.rect, bar.flags);
+        let (bar_rect, bar_flags, is_focused) = (bar.rect, bar.flags, bar.is_focused);
         let area = bar.scroll_area;
         let pos = bar_rect.min + vec2(self.grid.round1(offset - scroll), 0.0);
         let rect = Rect::from_min_size(pos, [width, bar_rect.height()]);
@@ -898,6 +1109,8 @@ impl Ui {
             flags,
             is_button,
             is_visible,
+            is_focused,
+            window,
             is_cut: false,
             shows_dot: flags.contains(TabFlags::UNSAVED_DOCUMENT) && !just_unsaved,
         };
@@ -931,7 +1144,26 @@ impl Ui {
         let button = self.button_behavior(rect, id, flags);
         let mut selects = button.pressed && !tab.is_button;
 
-        if button.held
+        if let Some(window) = tab.window
+            && button.held
+            && self.items.active == Some(id)
+            && self.items.active_just_activated
+        {
+            // So that it does not lose the mouse when the window gets the focus.
+            self.items.active_window = Some(window);
+        }
+        if let Some(window) = tab.window.filter(|&window| self.is_alone_in_node(window)) {
+            if button.held && self.input.was_dragged_past(MouseButton::Left, 0.0) {
+                self.start_moving_window(window, true);
+            }
+        } else if button.held
+            && !is_appearing
+            && self.input.is_mouse_dragging(MouseButton::Left)
+            && let Some(window) = tab.window
+            && self.pulls_out_tab(bar_id, tab)
+        {
+            self.pull_out_tab(window, rect);
+        } else if button.held
             && !is_appearing
             && !self.drag_drop.is_active()
             && bar_flags.contains(TabBarFlags::REORDERABLE)
@@ -955,14 +1187,22 @@ impl Ui {
 
         let color = self.color(if button.held || button.hovered {
             Col::TabHovered
-        } else if tab.is_visible {
-            Col::TabSelected
         } else {
-            Col::Tab
+            match (tab.is_visible, tab.is_focused) {
+                (true, true) => Col::TabSelected,
+                (true, false) => Col::TabDimmedSelected,
+                (false, true) => Col::Tab,
+                (false, false) => Col::TabDimmed,
+            }
         });
         self.draw_tab(rect, tab.is_button, color);
         if tab.is_visible && bar_flags.contains(TabBarFlags::SELECTED_OVERLINE) {
-            self.draw_tab_overline(rect);
+            let color = self.color(if tab.is_focused {
+                Col::TabSelectedOverline
+            } else {
+                Col::TabDimmedSelectedOverline
+            });
+            self.draw_tab_overline(rect, color);
         }
         self.draw_nav_cursor(rect, id);
 
@@ -989,6 +1229,12 @@ impl Ui {
         }
         let is_closed = self.tab_label(&mut tab, label, open.is_some());
         self.items.last = last;
+        if tab.window.is_some()
+            && (button.hovered || self.items.hovered == Some(id.child("#CLOSE")))
+        {
+            // The question will be asked from inside the window.
+            self.items.last.status |= ItemStatus::HOVERED_WINDOW;
+        }
         if is_closed && let Some(open) = open {
             *open = false;
             self.close_tab_by_user(bar_id, id);
@@ -1004,8 +1250,45 @@ impl Ui {
         button.pressed
     }
 
+    /// Whether a tab was dragged so far that its window leaves the tab bar, instead of only going
+    /// to another place in it.
+    fn pulls_out_tab(&self, bar: Id, tab: TabItem) -> bool {
+        let (Some(bar), Some(mouse), Some(window)) =
+            (self.tab_bars.get(bar), self.input.mouse_pos(), tab.window)
+        else {
+            return false;
+        };
+        if self.drag_drop.is_active() || !self.can_undock_by_tab(window) {
+            return false;
+        }
+        let (rect, size) = (tab.rect, self.font.line_height);
+        // Sideways, the hand does not stay at the same height.
+        let sideways = self.input.mouse_drag_delta(MouseButton::Left).x.abs();
+        let slack = ((sideways - size * 2.0) * 0.2).clamp(0.0, size * 4.0);
+        let vertical = (rect.min.y - mouse.y).max(mouse.y - rect.max.y);
+        let at = bar.find(tab.id);
+        let threshold = size * 2.2;
+        vertical >= size * 1.5 + slack
+            || at == Some(0) && rect.min.x - mouse.x > threshold
+            || at.map(|at| at + 1) == Some(bar.tabs.len()) && mouse.x - rect.max.x > threshold
+    }
+
+    /// The window comes along with the mouse, starting with the next frame.
+    fn pull_out_tab(&mut self, window: WindowIdx, rect: Rect) {
+        let offset = self.items.active_click_offset;
+        self.queue_undock_window(window);
+        self.set_active_id_in(self.windows[window].move_id, window);
+        let state = &self.windows[window];
+        let offset = offset + rect.min - state.pos;
+        let size = state.dock.floating_size.unwrap_or(state.full_size);
+        self.items.active_click_offset = self.limit_grab(offset, size);
+        self.items.active_survives_focus_loss = true;
+        self.items.active_uses_keyboard = true;
+        self.windows.moving = Some(window);
+    }
+
     /// Ported from `TabBarCloseTab`.
-    fn close_tab_by_user(&mut self, bar: Id, id: Id) {
+    pub(crate) fn close_tab_by_user(&mut self, bar: Id, id: Id) {
         let Some(bar) = self.tab_bars.get_mut(bar) else {
             return;
         };
@@ -1033,7 +1316,7 @@ impl Ui {
     }
 
     /// Ported from `TabItemBackground`.
-    fn draw_tab(&mut self, rect: Rect, is_button: bool, color: crate::math::Color) {
+    pub(crate) fn draw_tab(&mut self, rect: Rect, is_button: bool, color: crate::math::Color) {
         let style = &self.style;
         let rounding = if is_button {
             style.frame_rounding
@@ -1069,7 +1352,7 @@ impl Ui {
         }
     }
 
-    fn draw_tab_overline(&mut self, rect: Rect) {
+    fn draw_tab_overline(&mut self, rect: Rect, color: crate::math::Color) {
         let size = self.style.tab_bar_overline_size;
         if size <= 0.0 {
             return;
@@ -1079,7 +1362,6 @@ impl Ui {
             .tab_rounding
             .min(rect.width() * 0.5 - 1.0)
             .max(0.0);
-        let color = self.color(Col::TabSelectedOverline);
         let y = rect.min.y + size * 0.5;
         let mut p = self.draw_list();
         if rounding > 0.0 {
@@ -1171,6 +1453,8 @@ struct TabItem {
     flags: TabFlags,
     is_button: bool,
     is_visible: bool,
+    is_focused: bool,
+    window: Option<WindowIdx>,
     /// The label does not fit.
     is_cut: bool,
     shows_dot: bool,
@@ -1274,6 +1558,8 @@ mod tests {
                 label: i.to_string(),
                 flags,
                 is_button: false,
+                is_window: false,
+                is_unsorted: false,
                 has_close_button: false,
                 last_visible: 1,
                 last_selected: 0,

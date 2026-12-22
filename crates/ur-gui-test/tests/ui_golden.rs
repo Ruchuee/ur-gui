@@ -679,3 +679,104 @@ fn table_with_angled_headers() {
         build,
     );
 }
+
+/// An application with docked windows, and a floating group.
+fn docking(ui: &mut Ui) {
+    ui.main_dock_space()
+        .default_layout(|dock| {
+            let left = dock.split(Dir::Left, 0.3);
+            let bottom = dock.split(Dir::Down, 0.4);
+            dock.add(left, "Files");
+            dock.add(left, "Search");
+            dock.add(bottom, "Output");
+            dock.add(dock.center(), "Editor");
+        })
+        .show();
+    let mut open = true;
+    for name in ["Files", "Search", "Output", "Editor", "Tools", "Colors"] {
+        let is_floating = matches!(name, "Tools" | "Colors");
+        let mut window = ui
+            .window(name)
+            .default_pos([250.0, 60.0])
+            .default_size([230.0, 120.0])
+            .open(&mut open);
+        if name == "Editor" {
+            window = window.menu_bar().flags(WindowFlags::UNSAVED_DOCUMENT);
+        }
+        if is_floating {
+            window = window.default_dock(ur_gui::id::Id::new("floating"));
+        }
+        window.show(|ui| {
+            if name == "Editor" {
+                ui.menu_bar(|ui| {
+                    ui.menu("File").show(|_| ());
+                });
+            }
+            ui.text(name);
+            ui.button("Button");
+            if name == "Files" {
+                for i in 0..20 {
+                    ui.text_fmt(format_args!("File {i}"));
+                }
+            }
+        });
+    }
+}
+
+const DOCKING_SIZE: [f32; 2] = [500.0, 320.0];
+
+#[test]
+fn docking_looks_as_before() {
+    golden("docking", DOCKING_SIZE, &Style::dark(), nothing, docking);
+    let mut round = Style::light();
+    round.window_rounding = 8.0;
+    round.child_rounding = 6.0;
+    round.frame_rounding = 4.0;
+    round.frame_border_size = 1.0;
+    golden("docking_light", DOCKING_SIZE, &round, nothing, docking);
+}
+
+#[test]
+fn a_window_about_to_be_docked_looks_as_before() {
+    let drag_to = |to: [f32; 2]| {
+        move |ui: &mut Harness, build: &mut dyn FnMut(&mut Ui)| {
+            ui.move_mouse([435.0, 71.0]);
+            ui.settle(&mut *build);
+            ui.press(MouseButton::Left);
+            ui.frame(&mut *build);
+            ui.move_mouse([400.0, 90.0]);
+            ui.frame(&mut *build);
+            ui.move_mouse(to);
+        }
+    };
+    let style = Style::dark();
+    golden(
+        "docking_split",
+        DOCKING_SIZE,
+        &style,
+        drag_to([382.0, 95.0]),
+        docking,
+    );
+    golden(
+        "docking_tabs",
+        DOCKING_SIZE,
+        &style,
+        drag_to([300.0, 11.0]),
+        docking,
+    );
+}
+
+#[test]
+fn choosing_a_docked_window_looks_as_before() {
+    let act = |ui: &mut Harness, build: &mut dyn FnMut(&mut Ui)| {
+        ui.click([300.0, 280.0], &mut *build);
+        ui.click([100.0, 200.0], &mut *build);
+        ui.hold(Modifiers::CTRL);
+        ui.press_key(Key::Tab, true);
+        ui.press_key(Key::Tab, false);
+        for _ in 0..30 {
+            ui.frame(&mut *build);
+        }
+    };
+    golden("docking_choose", DOCKING_SIZE, &Style::dark(), act, docking);
+}

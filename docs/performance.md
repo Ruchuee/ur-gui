@@ -27,7 +27,7 @@ what matters.
 - **Cache text.** Shaping is the one thing ur-gui does per string that ImGui
   does not. The cache of paragraphs makes a repeated string a hash lookup and a copy
   of its quads, and measuring and drawing share the entry ([text.md](text.md)).
-- **Compact, index-linked state.** Windows, dock nodes and tables sit in arenas
+- **Compact, index-linked state.** Windows and tables sit in arenas
   and refer to each other by index. Per-frame layout state is kept apart from
   rarely touched fields.
 - **Cheap IDs.** Hashing a label is on the path of every widget; the hash is
@@ -122,7 +122,7 @@ Constraints that are already reflected in the design:
 
 - **Benchmarks** build frames of representative UIs: many visible widgets, many
   small windows, a long list of which most is out of sight, a window full of
-  text, many widgets with a value, and a long table through the clipper. The same UIs are built with C++
+  text, many widgets with a value, a long table through the clipper, and docked windows. The same UIs are built with C++
   Dear ImGui from `reference/imgui`, which is the baseline for goal 1. All this is
   in `bench`, a package outside of the workspace, because it needs a C++ compiler:
 
@@ -134,24 +134,25 @@ Constraints that are already reflected in the design:
   `taskset -c 2`. Names of scenes as arguments run only those.
 - **Allocation test**: a counting allocator asserts zero allocations across
   steady frames, without input and while a window is dragged or scrolled, a slider is
-  dragged, a text is edited, a table is scrolled or sorted, a menu is open or the keyboard
-  moves around. The first time a glyph is drawn is not a steady frame.
+  dragged, a text is edited, a table is scrolled or sorted, windows are docked, a menu is
+  open or the keyboard moves around. The first time a glyph is drawn is not a steady frame.
 - **Counters**: draw calls, vertices, indices, atlas uploads and cache hit
   rates are shown in the metrics window.
 
 ### Results
 
-After milestone 8, in microseconds per frame on one core of a
-notebook processor, and what it was after milestone 7:
+After milestone 9, in microseconds per frame on one core of a
+notebook processor, and what it was after milestone 8:
 
 | Scene | Dear ImGui | ur-gui | Ratio | Before |
 | --- | ---: | ---: | ---: | ---: |
-| 240 visible widgets | 31 | 47 | 1.5 | 46 |
-| 100 windows | 78 | 99 | 1.3 | 99 |
-| 5000 buttons, most out of sight | 143 | 155 | 1.1 | 154 |
+| 240 visible widgets | 31 | 45 | 1.5 | 47 |
+| 100 windows | 81 | 102 | 1.3 | 99 |
+| 5000 buttons, most out of sight | 151 | 158 | 1.0 | 155 |
 | 4800 characters of text | 25 | 22 | 0.9 | 22 |
-| 210 sliders, inputs, combo boxes and the like | 54 | 88 | 1.6 | 87 |
-| 450 visible cells of a table with 100,000 rows | 73 | 80 | 1.1 | |
+| 210 sliders, inputs, combo boxes and the like | 55 | 87 | 1.6 | 88 |
+| 450 visible cells of a table with 100,000 rows | 76 | 82 | 1.1 | 80 |
+| 48 docked windows, three to a place | 34 | 56 | 1.6 | |
 
 Text is faster than in Dear ImGui now, although it is shaped. Goal 1 is not reached yet for
 the rest: the number of vertices and draw commands is the same, but smooth shapes, above

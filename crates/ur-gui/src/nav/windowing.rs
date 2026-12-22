@@ -38,9 +38,7 @@ impl Ui {
     /// Whether Ctrl+Tab leads to the window.
     fn is_nav_focusable(&self, idx: WindowIdx) -> bool {
         let window = &self.windows[idx];
-        window.was_active
-            && window.parent.is_none()
-            && !window.flags.contains(WindowFlags::NO_NAV_FOCUS)
+        window.was_active && window.root == idx && !window.flags.contains(WindowFlags::NO_NAV_FOCUS)
     }
 
     /// The next window that can be chosen, from the one focused last to the first.
@@ -185,8 +183,9 @@ impl Ui {
         let Some(target) = self.nav.windowing.target else {
             return;
         };
-        if self.windows[target].flags.contains(WindowFlags::NO_MOVE)
-            || self.input.modifiers().contains(Modifiers::SHIFT)
+        let moved = self.windows[target].dock_root;
+        let flags = self.windows[target].flags | self.windows[moved].flags;
+        if flags.contains(WindowFlags::NO_MOVE) || self.input.modifiers().contains(Modifiers::SHIFT)
         {
             return;
         }
@@ -200,13 +199,13 @@ impl Ui {
         }
         self.repaint.now();
         self.nav.overrides_mouse = true;
-        let moved = self.nav.windowing.moved + direction * MOVE_SPEED * self.animation_time;
-        let whole = self.grid.round(moved);
-        self.nav.windowing.moved = moved - whole;
+        let distance = self.nav.windowing.moved + direction * MOVE_SPEED * self.animation_time;
+        let whole = self.grid.round(distance);
+        self.nav.windowing.moved = distance - whole;
         if whole != Vec2::ZERO {
-            let pos = self.windows[target].pos + whole;
-            self.set_window_pos(target, pos);
-            self.mark_window_changed(target);
+            let pos = self.windows[moved].pos + whole;
+            self.set_window_pos(moved, pos);
+            self.mark_window_changed(moved);
         }
     }
 
@@ -243,7 +242,7 @@ impl Ui {
         };
         let mut window = focused;
         while let Some(parent) = self.windows[window].parent
-            && self.windows[window].is_child
+            && self.windows[window].is_inside_parent()
             && !has_menu(&self.windows, window)
         {
             window = parent;
@@ -258,8 +257,8 @@ impl Ui {
             NavLayer::Main
         };
         if layer != self.nav.layer {
-            if layer == NavLayer::Menu {
-                // Always starts with the first menu.
+            if layer == NavLayer::Menu && !self.windows[window].dock.is_host {
+                // Always starts with the first menu. With tabs, it is that of the window.
                 self.windows[window].nav.last_ids[layer as usize] = None;
             }
             self.nav_restore_layer(layer);
@@ -274,9 +273,10 @@ impl Ui {
             return [None; 2];
         };
         let stays = WindowFlags::NO_BRING_TO_FRONT_ON_FOCUS;
-        let moves = !self.windows[target].flags.contains(stays);
+        let root = self.windows[target].dock_root;
+        let flags = self.windows[target].flags | self.windows[root].flags;
         [
-            moves.then_some(target),
+            (!flags.contains(stays)).then_some(root),
             self.windows.find(Id::new(LIST_NAME)),
         ]
     }
