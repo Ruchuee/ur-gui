@@ -10,8 +10,8 @@ use ur_gui::input::{Key, Modifiers, MouseButton, Route};
 use ur_gui::math::{Color, Dir, vec2};
 use ur_gui::style::{Col, StyleVar};
 use ur_gui::{
-    Button, ChildFlags, HoveredFlags, InputText, MultiSelectFlags, Plot, ProgressBar, Selectable,
-    Selection, Ui,
+    Button, ChildFlags, Column, HoveredFlags, InputText, MultiSelectFlags, Plot, ProgressBar,
+    Selectable, SelectableFlags, Selection, Ui,
 };
 use ur_gui_test::Harness;
 
@@ -198,6 +198,93 @@ fn a_steady_frame_does_not_allocate() {
     });
 
     values_do_not_allocate();
+    tables_do_not_allocate();
+}
+
+fn build_table(ui: &mut Ui) {
+    let columns = [
+        Column::new("Name").fit().default_sort(),
+        Column::new("Number").align_right(),
+        Column::new("Angled").fit().angled(),
+        Column::new("Hidden").hidden(),
+    ];
+    ui.window("Table")
+        .pos([10.0, 10.0])
+        .size([380.0, 580.0])
+        .show(|ui| {
+            for name in ["First", "Second"] {
+                ui.table(name, &columns)
+                    .borders()
+                    .striped()
+                    .resizable()
+                    .reorderable()
+                    .hideable()
+                    .sortable()
+                    .scroll_y()
+                    .size([0.0, 260.0])
+                    .headers()
+                    .show(|ui| {
+                        ui.table_sort_changed();
+                        let mut clipper = ui.clipper(1000);
+                        while let Some(rows) = clipper.step(ui) {
+                            for row in rows {
+                                ui.with_id(row, |ui| {
+                                    ui.next_column();
+                                    Selectable::new("Row")
+                                        .flags(SelectableFlags::SPAN_ALL_COLUMNS)
+                                        .show(ui);
+                                    ui.next_column();
+                                    ui.text_fmt(format_args!("{}", row % 10));
+                                    ui.next_column();
+                                    ui.small_button("x");
+                                    ui.next_column();
+                                    ui.table("Inner", 2).borders().show(|ui| {
+                                        ui.next_column();
+                                        ui.text("a");
+                                    });
+                                });
+                            }
+                        }
+                    });
+            }
+        });
+}
+
+fn tables_do_not_allocate() {
+    let mut ui = Harness::new([800.0, 600.0], 1.0);
+    let mut count = |what: &str, act: &mut dyn FnMut(&mut Harness, usize)| {
+        const FRAMES: usize = 120;
+        for i in 0..FRAMES {
+            act(&mut ui, i);
+            ui.frame(build_table);
+        }
+        let before = COUNT.load(Ordering::Relaxed);
+        for i in 0..FRAMES {
+            act(&mut ui, i);
+            ui.frame(build_table);
+        }
+        let count = COUNT.load(Ordering::Relaxed) - before;
+        assert_eq!(count, 0, "{count} allocations with {what}");
+    };
+    count("tables", &mut |_, _| {});
+    count("a moving mouse over tables", &mut |ui, i| {
+        ui.move_mouse([30.0 + i as f32 * 2.0, 40.0 + i as f32 * 4.0]);
+    });
+    count("a table being scrolled", &mut |ui, i| {
+        if i == 0 {
+            ui.move_mouse([100.0, 200.0]);
+        } else if i % 10 == 0 {
+            ui.wheel([0.0, if i <= 60 { -1.0 } else { 1.0 }]);
+        }
+    });
+    count("a header being clicked", &mut |ui, i| {
+        match i % 10 {
+            0 => ui.move_mouse([40.0, 105.0]),
+            4 => ui.press(MouseButton::Left),
+            6 => ui.release(MouseButton::Left),
+            _ => {}
+        };
+    });
 }
 
 fn values_do_not_allocate() {

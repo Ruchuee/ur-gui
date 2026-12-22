@@ -26,6 +26,7 @@ mod nav;
 mod popup;
 mod scopes;
 pub mod style;
+mod tables;
 pub mod text;
 pub mod texture;
 mod widgets;
@@ -39,6 +40,10 @@ pub use dragdrop::DragDropFlags;
 pub use item::{HoveredFlags, Item, ItemFlags};
 pub use multiselect::{MultiSelect, MultiSelectFlags, Selection, SelectionStorage};
 pub use popup::{Popup, PopupFlags};
+pub use tables::{
+    Column, ColumnFlags, ColumnStatus, Columns, SortColumn, SortDirection, Table, TableFlags,
+    TableSizing, TableSort,
+};
 pub use widgets::{
     Button, ButtonFlags, ButtonResponse, Clipper, ColorButton, ColorEdit, ColorEditFlags,
     ColorPicker, ColorValue, Combo, ComboHeight, Drag, Image, ImageButton, InputNumber, InputText,

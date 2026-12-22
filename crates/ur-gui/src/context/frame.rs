@@ -63,8 +63,9 @@ impl Ui {
         );
         self.cursor = MouseCursor::Arrow;
 
-        self.windows
-            .begin_frame(self.time - f64::from(self.config.memory_compact_delay));
+        let compact_before = self.time - f64::from(self.config.memory_compact_delay);
+        self.windows.begin_frame(compact_before);
+        self.tables.begin_frame(compact_before);
         self.cancel_drag_drop();
         self.nav_update();
         self.update_hovered_window();
@@ -152,6 +153,7 @@ impl Ui {
         if self.items.needs_another_frame()
             || self.nav.needs_another_frame()
             || self.windows.needs_another_frame(self.grid)
+            || self.tables.needs_another_frame(self.frame_count, self.grid)
         {
             self.repaint.now();
         }

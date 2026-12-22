@@ -182,6 +182,13 @@ impl Role {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WindowIdx(u32);
 
+#[cfg(test)]
+impl WindowIdx {
+    pub fn for_test() -> Self {
+        Self(0)
+    }
+}
+
 /// Everything that is remembered of a window. All rectangles and positions are in the
 /// coordinates of the viewport.
 ///
@@ -281,6 +288,9 @@ pub(crate) struct WindowState {
     pub ids: Vec<Id>,
     pub layout: LayoutState,
 
+    /// Space at the upper left that does not scroll, for the frozen rows and columns of a table.
+    pub frozen_size: Vec2,
+
     /// The part of the window that is not cut off by the parent or the viewport.
     pub outer_clipped: Rect,
     pub inner_rect: Rect,
@@ -366,6 +376,7 @@ impl WindowState {
             auto_pos_side: None,
             ids: vec![id],
             layout: LayoutState::default(),
+            frozen_size: Vec2::ZERO,
             outer_clipped: zero,
             inner_rect: zero,
             inner_clip: zero,
@@ -416,7 +427,7 @@ impl WindowState {
     }
 
     /// Whether the size is still being adjusted to the content.
-    fn is_auto_fitting(&self) -> bool {
+    pub fn is_auto_fitting(&self) -> bool {
         self.auto_fit_frames != [0, 0]
     }
 

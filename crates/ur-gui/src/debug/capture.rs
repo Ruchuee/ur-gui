@@ -75,6 +75,14 @@ impl Capture {
     }
 }
 
+impl Capture {
+    /// A line around the cells of a table. What follows is in the same line, wherever it is.
+    fn add_cell(&mut self, y: f32, line_gap: f32) {
+        self.add(y, line_gap, "|");
+        self.line_y = f32::MAX;
+    }
+}
+
 impl Ui {
     /// If `wanted`, also returns what `content` shows as text. That includes what has been
     /// scrolled out of sight, and what is in tree nodes that are closed, up to the second level.
@@ -131,6 +139,24 @@ impl Ui {
         if let Some(capture) = &mut self.capture {
             let gap = self.style.frame_padding.y.max(self.style.item_spacing.y) + 1.0;
             capture.add(pos.y, gap, text);
+        }
+    }
+
+    /// Called at the beginning of each cell of a table.
+    pub(crate) fn begin_captured_cell(&mut self) {
+        let pos = self.cursor_pos();
+        if let Some(capture) = &mut self.capture {
+            capture.add_cell(pos.y, self.style.cell_padding.y);
+        }
+    }
+
+    /// Called at the end of each row of a table.
+    pub(crate) fn end_captured_row(&mut self) {
+        if let Some(capture) = &mut self.capture
+            && !capture.is_line_start
+        {
+            capture.push("|");
+            capture.new_line();
         }
     }
 

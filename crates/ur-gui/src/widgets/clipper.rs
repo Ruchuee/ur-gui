@@ -19,9 +19,22 @@ pub struct Clipper {
     next: usize,
     /// How many of the first items were submitted to find out their height.
     measured: usize,
+    /// How many of the first items were submitted without looking, because rows at the top of a
+    /// table do not scroll.
+    frozen: usize,
+    /// How far the item that is measured has been moved to where that is possible.
+    moved: f64,
+    /// The focus had already been found before that item.
+    focus_was_found: bool,
     is_started: bool,
     is_resolved: bool,
 }
+
+/// Further away than this, positions are not precise enough to measure an item. An error of a pixel
+/// would add up to many rows.
+const FAR_AWAY: f64 = (1 << 20) as f64;
+/// How far out of sight an item is measured in that case.
+const OUT_OF_SIGHT: f32 = 10_000.0;
 
 /// What can be seen, the focus and where it may move, and what the application wants.
 const MAX_RANGES: usize = 10;
@@ -49,6 +62,9 @@ impl Ui {
             range_count: 0,
             next: 0,
             measured: 0,
+            frozen: 0,
+            moved: 0.0,
+            focus_was_found: false,
             is_started: false,
             is_resolved: false,
         }
@@ -86,20 +102,34 @@ impl Clipper {
 
     /// The items to submit next. `None` when that was all. Has to be called until then.
     pub fn step(&mut self, ui: &mut Ui) -> Option<Range<usize>> {
-        if self.count == 0 || ui.is_skipping() {
+        if self.count == 0 {
+            return None;
+        }
+        if ui.current_table().is_some() {
+            // Between two rows, nothing can be added to a table.
+            if ui.end_row_for_clipper() && self.frozen < self.count && !self.is_started {
+                self.frozen += 1;
+                self.measured = self.frozen;
+                return Some(self.frozen - 1..self.frozen);
+            }
+        } else if ui.is_skipping() {
             return None;
         }
         if !self.is_started {
             self.is_started = true;
             self.start_y = f64::from(ui.cursor_pos().y);
-            if self.item_height <= 0.0 {
-                self.measured = 1;
-                return Some(0..1);
+            if self.item_height <= 0.0 && self.frozen < self.count {
+                self.measured = self.frozen + 1;
+                self.move_first_closer(ui);
+                return Some(self.frozen..self.frozen + 1);
             }
+        }
+        if self.frozen == self.count {
+            return None;
         }
         if !self.is_resolved {
             if self.item_height <= 0.0 {
-                self.item_height = (f64::from(ui.cursor_pos().y) - self.start_y) as f32;
+                self.item_height = self.measure(ui);
                 debug_assert!(
                     self.item_height > 0.0,
                     "nothing was added for the first item, so its height is unknown"
@@ -108,6 +138,8 @@ impl Clipper {
                     return None;
                 }
             }
+            // Where the first item would be if it had scrolled with the others.
+            self.start_y -= self.frozen as f64 * f64::from(self.item_height);
             self.find_ranges(ui);
             self.is_resolved = true;
         }
@@ -124,8 +156,42 @@ impl Clipper {
         None
     }
 
+    /// Ported from the part about `LossynessOffset`. Upstream then assumes that the item has a
+    /// single line.
+    fn move_first_closer(&mut self, ui: &mut Ui) {
+        self.focus_was_found = ui.nav.is_alive;
+        if self.start_y.abs() < FAR_AWAY {
+            return;
+        }
+        // It cannot be seen in either place.
+        let y = ui.clip_rect().min.y - OUT_OF_SIGHT;
+        self.moved = f64::from(y) - self.start_y;
+        ui.layout().cursor.y = y;
+        ui.skip_rows_for_clipper(0);
+    }
+
+    /// The height of the first item, after it has been submitted.
+    fn measure(&mut self, ui: &mut Ui) -> f32 {
+        let end = f64::from(ui.cursor_pos().y) - self.moved;
+        if self.moved != 0.0 {
+            // As if it had never been anywhere else.
+            let moved = self.moved as f32;
+            let current = ui.current_window();
+            let layer = ui.windows[current].layout.nav_layer as usize;
+            if ui.nav.is_alive && !self.focus_was_found {
+                let rect = &mut ui.windows[current].nav.rects[layer];
+                *rect = rect.translate([0.0, -moved]);
+            }
+            ui.layout().cursor.y = end as f32;
+            ui.skip_rows_for_clipper(0);
+        }
+        // The layout only has whole pixels.
+        ui.grid.round1((end - self.start_y) as f32)
+    }
+
     /// Moves the cursor to where an item goes.
     fn seek(&self, ui: &mut Ui, index: usize) {
+        let before = ui.cursor_pos().y;
         // Precise enough for millions of items.
         let y = self.start_y + index as f64 * f64::from(self.item_height);
         let spacing = ui.style.item_spacing.y;
@@ -137,6 +203,10 @@ impl Clipper {
         // As if the item before had just been added, for `scroll_here_y`.
         layout.previous_cursor.y = y - height;
         layout.previous_line_height = height - spacing;
+        if ui.current_table().is_some() {
+            let rows = f64::from(y - before) / f64::from(height);
+            ui.skip_rows_for_clipper((rows + 0.5).max(0.0) as usize);
+        }
     }
 
     /// The items between two positions, and some more before and after.
@@ -221,6 +291,9 @@ mod tests {
             range_count: 0,
             next: 0,
             measured: 0,
+            frozen: 0,
+            moved: 0.0,
+            focus_was_found: false,
             is_started: false,
             is_resolved: false,
         }

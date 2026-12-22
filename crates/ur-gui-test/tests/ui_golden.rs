@@ -7,8 +7,8 @@ use ur_gui::input::{Key, Modifiers, MouseButton};
 use ur_gui::math::{Color, Dir, Rect, vec2};
 use ur_gui::style::{Col, Style, StyleVar, TreeLines};
 use ur_gui::{
-    Button, ChildFlags, ColorPicker, ItemFlags, MenuItem, Plot, ProgressBar, Selectable, TabFlags,
-    TreeNode, TreeNodeFlags, Ui, WindowFlags,
+    Button, ChildFlags, ColorPicker, Column, ItemFlags, MenuItem, Plot, ProgressBar, Selectable,
+    SelectableFlags, TabFlags, TableFlags, TableSizing, TreeNode, TreeNodeFlags, Ui, WindowFlags,
 };
 use ur_gui_test::{Harness, Tolerance, assert_golden};
 
@@ -514,6 +514,166 @@ fn color_pickers() {
     golden(
         "color_pickers",
         [500.0, 350.0],
+        &Style::dark(),
+        nothing,
+        build,
+    );
+}
+
+/// Two tables: one with most of what they can look like, and one with a tree.
+fn tables(ui: &mut Ui) {
+    ui.window("Tables")
+        .pos([10.0, 10.0])
+        .size([400.0, 330.0])
+        .show(|ui| {
+            ui.table(
+                "files",
+                &[
+                    Column::new("Name").default_sort(),
+                    Column::new("Size").align_right().fixed(70.0),
+                    Column::new("A long name").align_center().fixed(60.0),
+                ],
+            )
+            .borders()
+            .striped()
+            .resizable()
+            .sortable()
+            .hideable()
+            .headers()
+            .show(|ui| {
+                for (row, name) in ["One", "Two", "Three", "Four"].into_iter().enumerate() {
+                    ui.next_column();
+                    Selectable::new(name)
+                        .selected(row == 1)
+                        .flags(SelectableFlags::SPAN_ALL_COLUMNS)
+                        .show(ui);
+                    ui.next_column();
+                    ui.text_fmt(format_args!("{}", row * 1234));
+                    if row == 2 {
+                        ui.set_cell_color(Color::rgba(0.8, 0.3, 0.3, 0.6));
+                    }
+                    ui.next_column();
+                    ui.text(if row == 3 { "too long for it" } else { "Text" });
+                }
+            });
+            ui.spacing();
+            ui.table("tree", &["Name", "Kind"])
+                .flags(TableFlags::BORDERS_OUTER | TableFlags::BORDERS_V)
+                .flags(TableFlags::NO_BORDERS_IN_BODY)
+                .headers()
+                .show(|ui| {
+                    ui.next_column();
+                    TreeNode::new("Folder")
+                        .default_open(true)
+                        .lines(TreeLines::Full)
+                        .show(ui, |ui| {
+                            ui.next_column();
+                            ui.text("Folder");
+                            for name in ["First", "Second"] {
+                                ui.next_column();
+                                TreeNode::new(name).leaf().show(ui, |_| {});
+                                ui.next_column();
+                                ui.with_font_size(20.0, |ui| ui.text("File"));
+                            }
+                        });
+                });
+        });
+}
+
+#[test]
+fn tables_in_dark_and_light() {
+    golden("tables", [420.0, 350.0], &Style::dark(), nothing, tables);
+    // With the mouse on a line between two columns, which can be dragged.
+    let act = |ui: &mut Harness, build: &mut dyn FnMut(&mut Ui)| {
+        ui.move_mouse([254.0, 80.0]);
+        ui.settle(&mut *build);
+        ui.sleep(0.1);
+    };
+    golden("tables_light", [420.0, 350.0], &Style::light(), act, tables);
+}
+
+#[test]
+fn table_with_a_menu() {
+    let act = |ui: &mut Harness, build: &mut dyn FnMut(&mut Ui)| {
+        ui.move_mouse([40.0, 45.0]);
+        ui.settle(&mut *build);
+        ui.press(MouseButton::Right);
+        ui.release(MouseButton::Right);
+        ui.settle(&mut *build);
+    };
+    golden("table_menu", [420.0, 350.0], &Style::dark(), act, tables);
+}
+
+#[test]
+fn table_that_is_scrolled() {
+    let act = |ui: &mut Harness, build: &mut dyn FnMut(&mut Ui)| {
+        ui.move_mouse([100.0, 100.0]);
+        ui.wheel([0.0, -1.0]);
+        ui.settle(&mut *build);
+        ui.wheel([-1.5, 0.0]);
+        ui.settle(&mut *build);
+    };
+    let build = |ui: &mut Ui| {
+        let names = ["Line", "One", "Two", "Three", "Four"];
+        ui.window("Scrolled")
+            .pos([10.0, 10.0])
+            .size([300.0, 220.0])
+            .show(|ui| {
+                ui.table("table", &names)
+                    .borders()
+                    .striped()
+                    .scroll_x()
+                    .scroll_y()
+                    .freeze_columns(1)
+                    .headers()
+                    .show(|ui| {
+                        for row in 0..30 {
+                            for column in 0..5 {
+                                ui.next_column();
+                                ui.text_fmt(format_args!("Cell {column},{row}"));
+                            }
+                        }
+                    });
+            });
+    };
+    golden("table_scrolled", [320.0, 240.0], &Style::dark(), act, build);
+}
+
+#[test]
+fn table_with_angled_headers() {
+    let build = |ui: &mut Ui| {
+        ui.window("Angled")
+            .pos([10.0, 10.0])
+            .size([400.0, 330.0])
+            .show(|ui| {
+                for (name, angle) in [("right", 35.0_f32), ("left", -35.0)] {
+                    let angle = StyleVar::TableAngledHeadersAngle(angle.to_radians());
+                    let columns = [
+                        Column::new("Name"),
+                        Column::new("First").angled(),
+                        Column::new("Second one").angled(),
+                        Column::new("Two\nlines").angled(),
+                    ];
+                    ui.with_style(angle, |ui| {
+                        ui.table(name, &columns)
+                            .sizing(TableSizing::FixedFit)
+                            .borders()
+                            .headers()
+                            .show(|ui| {
+                                ui.next_column();
+                                ui.text("Something longer");
+                                for i in 0..3 {
+                                    ui.next_column();
+                                    ui.with_id(i, |ui| ui.checkbox("##on", &mut (i == 1)));
+                                }
+                            });
+                    });
+                }
+            });
+    };
+    golden(
+        "table_angled",
+        [420.0, 350.0],
         &Style::dark(),
         nothing,
         build,

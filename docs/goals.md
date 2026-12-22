@@ -44,6 +44,7 @@ this table and the document it points to.
 | Keyboard navigation | On by default. An option turns it off. |
 | Text input | The short form returns whether the text has changed. The builder returns that and whether the user is done. |
 | Combo boxes | Any values, with a closure that shows the choices. A short form chooses from a list by index. |
+| Tables | The columns are described up front, and `next_column` goes from cell to cell. The header stays at the top when a table scrolls, unless told otherwise. Columns can align their text. |
 | Drawing API | `DrawList` is data; a `Painter` borrows it to draw. Shapes are builders finished by `stroke` or `fill`. |
 | Colors | One `Color` type of four `f32`, packed to 8 bits per channel in vertices. |
 | Font rasterizer | Pure Rust: skrifa (outlines, hinting) and zeno (coverage). No FreeType, no stb_truetype. One built-in implementation, not a plug-in interface. |
@@ -94,6 +95,11 @@ What the user of an application notices, apart from the decisions above:
 - Escape puts back what is being dragged.
 - After a drag has reached the end of its range, the way back starts at once.
 - Popups of text come before the popup of the window.
+- The menu of a table can also be opened on names at an angle.
+- A column that the application adds to a table goes where the application has put it, unless
+  the user has moved columns.
+- A new table starts with columns as wide as their names, so that it does not jump as much
+  when the content is measured.
 - Passwords are left out when the interface is captured as text.
 
 ## Non-goals

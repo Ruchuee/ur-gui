@@ -134,6 +134,8 @@ pub(crate) struct LastItem {
     /// What it looks like, if that is not the part that reacts to the mouse.
     pub display_rect: Option<Rect>,
     pub ignores_popups: bool,
+    /// Where it is cut off, if that is not where the window is.
+    pub clip: Option<Rect>,
 }
 
 /// What some items tell in addition to where they are.
@@ -641,6 +643,7 @@ impl Ui {
             selection: items.next_selection.take(),
             display_rect: None,
             ignores_popups: options.ignores_popups,
+            clip: None,
         };
         if let Some(id) = id {
             debug_assert!(
@@ -691,6 +694,28 @@ impl Ui {
             items.last.status |= ItemStatus::HOVERED_RECT;
         }
         true
+    }
+
+    /// Submits an item that reaches over all columns of a table, whose left and right end are
+    /// `span`. Only the current one can be seen otherwise.
+    pub(crate) fn item_add_spanning(
+        &mut self,
+        rect: Rect,
+        id: Id,
+        options: ItemOptions,
+        span: Option<[f32; 2]>,
+    ) -> bool {
+        let Some([left, right]) = span else {
+            return self.item_add_with(rect, Some(id), options);
+        };
+        let current = self.current_window();
+        let clip = self.windows[current].clip_rect;
+        let wide = Rect::new([left, clip.min.y], [right, clip.max.y]);
+        self.windows[current].clip_rect = wide;
+        let is_visible = self.item_add_with(rect, Some(id), options);
+        self.windows[current].clip_rect = clip;
+        self.items.last.clip = Some(wide);
+        is_visible
     }
 
     /// Whether an item can react to the mouse. Unlike [`item_hovered`](Self::item_hovered) this

@@ -73,8 +73,11 @@ impl WindowState {
             let max = if is_measured { max } else { f32::INFINITY };
             if let Some(glide) = &mut self.glide[axis] {
                 glide.to = glide.to.clamp(0.0, max);
+                let before = glide.at;
                 glide.at += (glide.to - glide.at) * (1.0 - (-seconds / GLIDE_TIME).exp());
-                if (glide.to - glide.at).abs() < 0.5 * grid.pixel() {
+                // Millions of pixels down, a step may be too small to make a difference.
+                let is_stuck = seconds > 0.0 && glide.at == before;
+                if is_stuck || (glide.to - glide.at).abs() < 0.5 * grid.pixel() {
                     glide.at = glide.to;
                     scroll = glide.to;
                 } else {
@@ -93,7 +96,7 @@ impl WindowState {
 
     fn resolve_scroll_target(&self, axis: usize, target: ScrollTarget) -> f32 {
         let get = |v: Vec2| if axis == 0 { v.x } else { v.y };
-        let visible = get(self.full_size - self.decoration_size());
+        let visible = get(self.full_size - self.decoration_size() - self.frozen_size);
         let end = get(self.scroll_max) + visible;
         let mut pos = target.pos;
         if target.snap > 0.0 {
@@ -139,8 +142,8 @@ impl WindowState {
     }
 
     /// Scrolls so that a position in the coordinates of the viewport is at `ratio`.
-    fn set_scroll_from_pos(&mut self, axis: usize, pos: f32, ratio: f32, snap: f32) {
-        let start = self.inner_rect.min - self.scroll;
+    pub(crate) fn set_scroll_from_pos(&mut self, axis: usize, pos: f32, ratio: f32, snap: f32) {
+        let start = self.inner_rect.min + self.frozen_size - self.scroll;
         let start = if axis == 0 { start.x } else { start.y };
         self.scroll_target[axis] = Some(ScrollTarget {
             pos: pos - start,
@@ -230,7 +233,8 @@ impl Ui {
         let mut next = Some(idx);
         while let Some(idx) = next {
             let window = &mut self.windows[idx];
-            let view = window.inner_rect.expand(Vec2::splat(grid.pixel()));
+            let mut view = window.inner_rect.expand(Vec2::splat(grid.pixel()));
+            view.min = (view.min + window.frozen_size).min(view.max);
             let before = window.scroll;
             let mut after = before;
             let fits = |size: f32, space: f32, view: f32| size + space * 2.0 <= view;

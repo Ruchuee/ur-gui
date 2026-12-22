@@ -8,6 +8,7 @@ use crate::id::Id;
 use crate::item::ItemStatus;
 use crate::math::{Rect, Vec2, vec2};
 use crate::nav::NavLayer;
+use crate::tables::TableIdx;
 use crate::widgets::{MenuColumns, TreeState};
 use crate::window::WindowIdx;
 
@@ -36,8 +37,15 @@ pub(crate) struct LayoutState {
     /// Where lines start, relative to the window.
     pub indent: f32,
     pub group_offset: f32,
-    /// Greater than 0: the width. Less: the distance to keep from the right edge.
-    pub item_width: f32,
+    /// How much further to the right that is in a column of a table.
+    pub column_offset: f32,
+    /// Where the text in a column goes, from 0 for the left to 1 for the right.
+    pub column_align: f32,
+    /// The table that is being added to.
+    pub table: Option<TableIdx>,
+    /// Greater than 0: the width. Less: the distance to keep from the right edge. `None` is the
+    /// default.
+    pub item_width: Option<f32>,
     pub default_item_width: f32,
     /// Where text wraps, relative to the window. 0 is the right edge, `None` never.
     pub text_wrap: Option<f32>,
@@ -64,6 +72,7 @@ struct GroupBackup {
     cursor_max: Vec2,
     indent: f32,
     group_offset: f32,
+    column_align: f32,
     line_height: f32,
     baseline: f32,
     is_same_line: bool,
@@ -115,7 +124,7 @@ impl Ui {
 
         layout.previous_cursor = vec2(layout.cursor.x + size.x, line_top);
         layout.cursor = grid.floor(vec2(
-            window.pos.x + layout.indent,
+            window.pos.x + layout.indent + layout.column_offset,
             line_top + height + spacing,
         ));
         layout.cursor_max = layout
@@ -149,7 +158,9 @@ impl Ui {
     pub fn same_line_at(&mut self, x: f32) {
         let current = self.current_window();
         let window = &mut self.windows[current];
-        window.layout.cursor.x = window.pos.x - window.scroll.x + x + window.layout.group_offset;
+        let layout = &mut window.layout;
+        layout.cursor.x =
+            window.pos.x - window.scroll.x + x + layout.group_offset + layout.column_offset;
         self.continue_line();
     }
 
@@ -184,7 +195,12 @@ impl Ui {
     /// The space from the cursor to the lower right corner of the window's content.
     pub fn available_size(&self) -> Vec2 {
         let window = &self.windows[self.current_window()];
-        window.content_region.max - window.layout.cursor
+        let end = if window.layout.table.is_some() {
+            window.work_rect.max
+        } else {
+            window.content_region.max
+        };
+        end - window.layout.cursor
     }
 
     /// Moves everything inside to the right by [`Style::indent_spacing`].
@@ -200,7 +216,8 @@ impl Ui {
             let current = ui.current_window();
             let window = &mut ui.windows[current];
             window.layout.indent += width;
-            window.layout.cursor.x = window.pos.x + window.layout.indent;
+            let layout = &mut window.layout;
+            layout.cursor.x = window.pos.x + layout.indent + layout.column_offset;
         };
         shift(self, width);
         let result = content(self);
@@ -213,11 +230,7 @@ impl Ui {
     pub fn with_item_width<R>(&mut self, width: f32, content: impl FnOnce(&mut Self) -> R) -> R {
         let layout = self.layout();
         let previous = layout.item_width;
-        layout.item_width = if width == 0.0 {
-            layout.default_item_width
-        } else {
-            width
-        };
+        layout.item_width = (width != 0.0).then_some(width);
         let result = content(self);
         self.layout().item_width = previous;
         result
@@ -226,7 +239,8 @@ impl Ui {
     /// The width that the next item with a frame has. See
     /// [`with_item_width`](Self::with_item_width).
     pub fn item_width(&self) -> f32 {
-        let width = self.windows[self.current_window()].layout.item_width;
+        let layout = &self.windows[self.current_window()].layout;
+        let width = layout.item_width.unwrap_or(layout.default_item_width);
         let width = if width < 0.0 {
             (self.available_size().x + width).max(1.0)
         } else {
@@ -311,6 +325,7 @@ impl Ui {
             cursor_max: layout.cursor_max,
             indent: layout.indent,
             group_offset: layout.group_offset,
+            column_align: layout.column_align,
             line_height: layout.line_height,
             baseline: layout.baseline,
             is_same_line: layout.is_same_line,
@@ -319,7 +334,9 @@ impl Ui {
             any_edited: self.items.any_edited,
             deactivated_alive: self.items.deactivated.alive,
         };
-        layout.group_offset = layout.cursor.x - window.pos.x;
+        layout.group_offset = layout.cursor.x - window.pos.x - layout.column_offset;
+        // Only text that is a line of its own is aligned.
+        layout.column_align = 0.0;
         layout.indent = layout.group_offset;
         layout.cursor_max = layout.cursor;
         layout.line_height = 0.0;
@@ -333,6 +350,7 @@ impl Ui {
         layout.cursor_max = backup.cursor_max.max(rect.max);
         layout.indent = backup.indent;
         layout.group_offset = backup.group_offset;
+        layout.column_align = backup.column_align;
         layout.line_height = backup.line_height;
         layout.is_same_line = backup.is_same_line;
         // Of the last line, although that of the first would be better.

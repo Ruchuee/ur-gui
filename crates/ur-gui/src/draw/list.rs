@@ -249,6 +249,13 @@ impl DrawList {
         self.on_changed_header();
     }
 
+    /// The same, if the current channel is changed right after it. That adjusts the last command,
+    /// which this does not.
+    #[inline]
+    pub(crate) fn set_clip_rect_before_channel(&mut self, rect: Rect) {
+        self.header.clip_rect = rect;
+    }
+
     pub(super) fn set_texture(&mut self, texture: TextureId) {
         self.header.texture = texture;
         self.on_changed_header();

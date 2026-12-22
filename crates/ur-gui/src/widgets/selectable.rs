@@ -22,6 +22,8 @@ bitflags::bitflags! {
         /// Moving there with the arrow keys chooses it, unless Ctrl is held. Always the case in a
         /// [`Ui::multi_select`].
         const SELECT_ON_NAV = 1 << 4;
+        /// In a table: all of the row reacts, not only the column that it is in.
+        const SPAN_ALL_COLUMNS = 1 << 5;
     }
 }
 
@@ -126,7 +128,14 @@ impl<'a> Selectable<'a> {
         // There are no gaps between several of them, since each covers half of the spacing.
         let spacing = ui.style.item_spacing;
         let before = ui.grid.floor(spacing * 0.5);
-        let rect = Rect::new(pos - before, pos + size + spacing - before);
+        let mut rect = Rect::new(pos - before, pos + size + spacing - before);
+        let spans_columns = self.flags.contains(SelectableFlags::SPAN_ALL_COLUMNS);
+        let span = ui.table_span().filter(|_| spans_columns);
+        if let Some([left, right]) = span {
+            rect.min.x = left;
+            rect.max.x = right;
+        }
+        let align_offset = ui.column_align_offset(label_size.x);
 
         let options = ItemOptions {
             flags: if self.disabled {
@@ -140,11 +149,14 @@ impl<'a> Selectable<'a> {
         if self.selection_index.is_some() {
             ui.items.next_selection = self.selection_index;
         }
-        let is_visible = ui.item_add_with(rect, Some(id), options);
+        let is_visible = ui.item_add_spanning(rect, id, options, span);
         let is_multi_select = ui.is_multi_select_item();
         if !is_visible && !(is_multi_select && ui.multi_select.box_covers(rect)) {
             return false;
         }
+
+        // The background is behind what is in the other columns.
+        let outside = span.and_then(|_| ui.enter_table_background());
 
         let mut flags = self.behavior;
         if self.flags.contains(SelectableFlags::ALLOW_DOUBLE_CLICK) {
@@ -203,8 +215,13 @@ impl<'a> Selectable<'a> {
             } else {
                 ui.draw_nav_cursor_with(rect, id, rounding, true);
             }
+        }
+        if let Some(outside) = outside {
+            ui.leave_table_background(outside);
+        }
+        if is_visible {
             let right = (pos.x + size.x).min(work_right);
-            let area = Rect::new(pos, [right, pos.y + size.y]);
+            let area = Rect::new(pos + vec2(align_offset, 0.0), [right, pos.y + size.y]);
             let align = ui.style.selectable_text_align;
             let dims = self.disabled && !ui.items.flags.contains(ItemFlags::DISABLED);
             ui.disabled(dims, |ui| {

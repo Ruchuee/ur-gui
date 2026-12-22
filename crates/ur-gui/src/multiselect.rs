@@ -506,6 +506,9 @@ impl Ui {
             flags -= MultiSelectFlags::BOX_SELECT;
         }
         let frame = self.frame_count;
+        if let Some(table) = self.current_table() {
+            self.end_table_cell(table);
+        }
         let window = self.current_window();
         let start = self.cursor_pos();
         let has_focus = self.nav.scope == Some(id);
@@ -609,7 +612,9 @@ impl Ui {
         if current.flags.contains(MultiSelectFlags::SCOPE_RECT) {
             Rect::new(current.start, window.layout.cursor_max.max(current.start))
         } else {
-            window.inner_clip
+            let clip = window.inner_clip;
+            // Without the header of a table.
+            Rect::new((clip.min + window.frozen_size).min(clip.max), clip.max)
         }
     }
 
@@ -672,6 +677,9 @@ impl Ui {
         }
         if current.flags.contains(MultiSelectFlags::NAV_WRAP_X) {
             self.nav_wrap(MoveFlags::WRAP_X);
+        }
+        if let Some(table) = self.current_table() {
+            self.end_table_row(table);
         }
         self.multi_select.current = Some(current);
     }
@@ -829,13 +837,21 @@ impl Ui {
             list.range_selected = Some(selected);
         }
 
+        // Items reach over the edge of their column by some pixels, but cannot be seen there.
+        let mut boxed = last.rect;
+        if last.clip.is_none()
+            && let Some([left, right]) = self.current_column_range()
+        {
+            boxed.min.x = boxed.min.x.max(left);
+            boxed.max.x = boxed.max.x.min(right);
+        }
         // Items that have come into the box or left it since the last frame.
         if let Some(drag) = &mut self.multi_select.drag
             && Some(drag.id) == current.box_id
             && drag.is_active
         {
-            let is_in = drag.current.overlaps(last.rect);
-            let was_in = drag.previous.overlaps(last.rect);
+            let is_in = drag.current.overlaps(boxed);
+            let was_in = drag.previous.overlaps(boxed);
             if is_in && !was_in && !selected || was_in && !is_in {
                 if current.selected_count == 0 && drag.sets_focus {
                     pressed = true;
@@ -1021,6 +1037,9 @@ impl Ui {
         )
         .filter(|area| !self.windows[window].clip_rect.contains_rect(*area));
         self.multi_select.drag = Some(drag);
+        if let Some(table) = self.current_table() {
+            self.unclip_table_columns(table);
+        }
         clears
     }
 

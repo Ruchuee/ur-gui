@@ -4,6 +4,7 @@
 
 use super::DrawList;
 use super::list::DrawCmd;
+use crate::math::Rect;
 
 #[derive(Debug, Default)]
 struct Channel {
@@ -17,7 +18,7 @@ struct Channel {
 /// The current channel's contents are in the draw list, and its slot here holds buffers
 /// nobody looks at.
 #[derive(Debug, Default)]
-pub(super) struct Splitter {
+pub(crate) struct Splitter {
     current: usize,
     count: usize,
     /// Never shrinks, to keep the buffers for the next use.
@@ -62,11 +63,41 @@ impl Splitter {
         std::mem::swap(&mut channel.indices, &mut list.buffers.indices);
     }
 
+    /// How many channels there are.
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    /// The clip rectangle of everything in a channel, if it all fits into one draw call. The
+    /// channel must not be the current one, and nothing more can be drawn into it after this.
+    pub fn only_clip_rect(&mut self, index: usize) -> Option<Rect> {
+        debug_assert_ne!(index, self.current);
+        let commands = &mut self.channels[index].commands;
+        commands.pop_if(|cmd| cmd.index_count == 0 && cmd.callback.is_none());
+        match commands.as_slice() {
+            [cmd] if cmd.callback.is_none() => Some(cmd.clip_rect),
+            _ => None,
+        }
+    }
+
+    /// Changes the clip rectangle of a channel that has [only one](Self::only_clip_rect).
+    pub fn set_only_clip_rect(&mut self, index: usize, rect: Rect) {
+        if let Some(cmd) = self.channels[index].commands.first_mut() {
+            cmd.clip_rect = rect;
+        }
+    }
+
     /// Appends all channels to channel 0, in order.
     pub fn merge(&mut self, list: &mut DrawList) {
+        self.merge_in_order(list, 1..self.count);
+    }
+
+    /// Appends the channels in `order` to channel 0, which has to be all of the others.
+    pub fn merge_in_order(&mut self, list: &mut DrawList, order: impl IntoIterator<Item = usize>) {
         self.set_current(list, 0);
         list.pop_unused_cmd();
-        for channel in &mut self.channels[1..self.count] {
+        for index in order {
+            let channel = &mut self.channels[index];
             let mut first_index = list.buffers.indices.len() as u32;
             for (i, mut cmd) in channel.commands.drain(..).enumerate() {
                 if cmd.index_count == 0 && cmd.callback.is_none() {

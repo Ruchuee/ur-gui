@@ -719,7 +719,7 @@ impl Ui {
     }
 
     /// Whether the last item was clicked in a way that asks for its popup.
-    fn wants_item_popup(&mut self, button: MouseButton) -> bool {
+    pub(crate) fn wants_item_popup(&mut self, button: MouseButton) -> bool {
         let last = self.items.last;
         let owner = last.id.map_or(Owner::None, Owner::Id);
         if self.input.is_mouse_released(button)

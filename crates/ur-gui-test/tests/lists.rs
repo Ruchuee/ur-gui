@@ -688,3 +688,31 @@ fn a_filter_leaves_lines_out() {
     ui.settle(build);
     assert_eq!(*shown.borrow(), ["Banana"]);
 }
+
+#[test]
+fn the_end_of_a_very_long_list_can_be_reached() {
+    let (last, bottom) = (Cell::new(0), Cell::new(0.0));
+    let build = |ui: &mut Ui| {
+        window(ui, |ui| {
+            let mut clipper = ui.clipper(1_000_000);
+            while let Some(range) = clipper.step(ui) {
+                for i in range {
+                    // Two lines each, so that its height does not follow from that of a line.
+                    ui.text_fmt(format_args!("Item {i}"));
+                    ui.text("More about it");
+                    last.set(i);
+                    bottom.set(ui.item().rect().max.y);
+                }
+            }
+        });
+    };
+    let mut ui = harness();
+    ui.settle(build);
+    ui.move_mouse([100.0, 100.0]);
+    for _ in 0..3 {
+        ui.wheel([0.0, -10_000_000.0]);
+        ui.settle(build);
+    }
+    assert_eq!(last.get(), 999_999);
+    assert!((bottom.get() - 412.0).abs() <= 4.0, "{}", bottom.get());
+}

@@ -60,12 +60,13 @@ ur-gui is **early**. It is not on crates.io yet, and its API will change.
 
 | Works today | Still to come |
 | --- | --- |
-| Windows, child windows, scrolling, layout | Tables |
-| Every widget: sliders, text input, color pickers, trees, tabs, lists, plots | Docking |
-| Popups, modal windows, menus, tooltips, drag and drop | Windows outside of the main window |
-| The keyboard for everything, clipboard, input methods | Color emoji, LCD antialiasing |
-| Text in any language, bold, italic, variable fonts | A look of its own |
-| Custom widgets and drawing | Debug tools |
+| Windows, child windows, scrolling, layout | Docking |
+| Every widget: sliders, text input, color pickers, trees, tabs, lists, plots | Windows outside of the main window |
+| Tables that the user can sort, resize, reorder and scroll | Color emoji, LCD antialiasing |
+| Popups, modal windows, menus, tooltips, drag and drop | A look of its own |
+| The keyboard for everything, clipboard, input methods | Debug tools |
+| Text in any language, bold, italic, variable fonts | |
+| Custom widgets and drawing | |
 | winit with wgpu or Vulkan | |
 
 The goal is everything that Dear ImGui's docking branch can do. The

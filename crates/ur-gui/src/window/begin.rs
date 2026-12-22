@@ -359,6 +359,8 @@ impl Ui {
             self.repaint.now();
         }
 
+        window.frozen_size = Vec2::ZERO;
+
         // Draw the window itself, before its content.
         let wants_focus = window.appearing
             && !window.is_child
@@ -680,7 +682,6 @@ impl Ui {
             cursor_max: start,
             ideal_max: start,
             indent: start.x - window.pos.x,
-            item_width: default_item_width,
             default_item_width,
             children: std::mem::take(&mut layout.children),
             menu_columns: std::mem::take(&mut layout.menu_columns),

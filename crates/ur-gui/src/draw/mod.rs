@@ -53,6 +53,7 @@ pub use painter::{Channels, Painter};
 pub use path::Path;
 pub use shapes::{Image, ImageQuad, Shape};
 pub use shared::DrawShared;
+pub(crate) use splitter::Splitter;
 pub use text::Text;
 
 use crate::math::Color;

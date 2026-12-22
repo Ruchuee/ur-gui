@@ -45,7 +45,12 @@ impl Painter<'_> {
         let thickness = if is_filled {
             0.0
         } else {
-            round((radius * shape.thickness).clamp(1.0 / density, radius * 0.5))
+            // At least a pixel, even if the arrow is hardly larger than that.
+            round(
+                (radius * shape.thickness)
+                    .min(radius * 0.5)
+                    .max(1.0 / density),
+            )
         };
         // Moved a little, so that it looks as if it was in the middle.
         let bias = if is_filled {

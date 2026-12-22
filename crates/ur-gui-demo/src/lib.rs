@@ -15,6 +15,7 @@
 mod layout;
 mod lists;
 mod popups;
+mod tables;
 mod values;
 mod widgets;
 mod windows;
@@ -43,9 +44,12 @@ pub struct Demo {
     copies_text: bool,
     /// The header to open next.
     section: Option<&'static str>,
+    /// The table to open next.
+    table: Option<&'static str>,
     widgets: widgets::Widgets,
     values: values::Values,
     lists: lists::Lists,
+    tables: tables::Tables,
     popups: popups::Popups,
     layout: layout::Layout,
     windows: windows::Windows,
@@ -69,9 +73,11 @@ impl Demo {
             show_main_menu: false,
             copies_text: false,
             section: None,
+            table: None,
             widgets: Default::default(),
             values: Default::default(),
             lists: Default::default(),
+            tables: Default::default(),
             popups: Default::default(),
             layout: Default::default(),
             windows: Default::default(),
@@ -122,11 +128,12 @@ impl Demo {
     }
 
     /// The names of the headers in the demo window.
-    pub const SECTIONS: [&'static str; 6] = [
+    pub const SECTIONS: [&'static str; 7] = [
         "Configuration",
         "Basic widgets",
         "Numbers, text and colors",
         "Lists, trees and tabs",
+        "Tables",
         "Popups and tooltips",
         "Layout and scrolling",
     ];
@@ -134,6 +141,15 @@ impl Demo {
     /// Opens one of the [`SECTIONS`](Self::SECTIONS), as a click on it would.
     pub fn open_section(&mut self, name: &'static str) {
         self.section = Some(name);
+    }
+
+    /// The names of what is in the section "Tables".
+    pub const TABLES: [&'static str; tables::PARTS.len()] = tables::PARTS;
+
+    /// Opens one of the [`TABLES`](Self::TABLES), along with the section.
+    pub fn open_table(&mut self, name: &'static str) {
+        self.section = Some("Tables");
+        self.table = Some(name);
     }
 
     /// Whether "Quit" was chosen in a menu.
@@ -157,11 +173,27 @@ impl Demo {
         if let Some(name) = self.section.take() {
             ui.set_tree_node_open(name, true);
         }
-        let [configuration, widgets, values, lists, popups, layout] = Self::SECTIONS;
+        let [
+            configuration,
+            widgets,
+            values,
+            lists,
+            tables,
+            popups,
+            layout,
+        ] = Self::SECTIONS;
         ui.collapsing_header(configuration, |ui| self.configuration(ui));
         ui.collapsing_header(widgets, |ui| self.widgets.show(ui));
         ui.collapsing_header(values, |ui| self.values.show(ui));
         ui.collapsing_header(lists, |ui| self.lists.show(ui));
+        ui.collapsing_header(tables, |ui| {
+            ui.with_id("tables", |ui| {
+                if let Some(name) = self.table.take() {
+                    ui.set_tree_node_open(name, true);
+                }
+                self.tables.show(ui);
+            });
+        });
         ui.collapsing_header(popups, |ui| self.popups.show(ui));
         ui.collapsing_header(layout, |ui| self.layout.show(ui));
     }

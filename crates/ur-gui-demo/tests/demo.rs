@@ -60,6 +60,14 @@ const TEXTS: [&str; 6] = ["1", "2.5", "-", "word ", "é", "日本"];
 /// Clicks, drags, scrolls and types all over the place. Debug assertions would notice
 /// inconsistencies.
 fn use_at_random(section: Option<&'static str>, seed: u64) {
+    use_at_random_with(seed, 3000, |demo| {
+        if let Some(section) = section {
+            demo.open_section(section);
+        }
+    });
+}
+
+fn use_at_random_with(seed: u64, steps: usize, open: impl Fn(&mut Demo)) {
     let mut demo = Demo::new();
     let mut ui = Harness::new(SIZE, 1.25);
     // A simple generator, so that every run is the same.
@@ -70,11 +78,9 @@ fn use_at_random(section: Option<&'static str>, seed: u64) {
         state ^= state << 17;
         (state >> 33) as u32 % below
     };
-    for step in 0..3000 {
-        if step % 500 == 0
-            && let Some(section) = section
-        {
-            demo.open_section(section);
+    for step in 0..steps {
+        if step % 500 == 0 {
+            open(&mut demo);
         }
         match random(20) {
             0..=6 => ui.move_mouse(vec2(random(950) as f32 - 20.0, random(720) as f32 - 20.0)),
@@ -135,6 +141,36 @@ fn survives_random_use_of_the_rest() {
     use_at_random(Some("Layout and scrolling"), 5);
 }
 
+/// Every kind of table by itself, since there is not enough space for more of them. In parts that
+/// can run at the same time.
+fn use_tables_at_random(part: usize) {
+    for (i, name) in Demo::TABLES.into_iter().enumerate() {
+        if i % 4 == part {
+            use_at_random_with(100 + i as u64, 1500, |demo| demo.open_table(name));
+        }
+    }
+}
+
+#[test]
+fn survives_random_use_of_tables_1() {
+    use_tables_at_random(0);
+}
+
+#[test]
+fn survives_random_use_of_tables_2() {
+    use_tables_at_random(1);
+}
+
+#[test]
+fn survives_random_use_of_tables_3() {
+    use_tables_at_random(2);
+}
+
+#[test]
+fn survives_random_use_of_tables_4() {
+    use_tables_at_random(3);
+}
+
 /// All that is in the demo, as text.
 #[test]
 fn everything_can_be_shown_at_once() {
@@ -143,6 +179,14 @@ fn everything_can_be_shown_at_once() {
     let mut text = String::new();
     for section in Demo::SECTIONS {
         demo.open_section(section);
+        ui.frame(|ui| demo.show(ui));
+    }
+    // All rows of an open table are part of the text, which is too much for a million of them.
+    for table in Demo::TABLES {
+        if table == "Vertical scrolling" {
+            continue;
+        }
+        demo.open_table(table);
         ui.frame(|ui| demo.show(ui));
     }
     ui.settle(|ui| demo.show(ui));

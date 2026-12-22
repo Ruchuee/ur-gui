@@ -124,7 +124,12 @@ impl Ui {
             return;
         }
         let size = self.wrapped_text_size(text, wrap_width);
+        // As far as the layout is concerned, it is at the left. That is how the width of the
+        // column is found out.
+        let align_offset = self.column_align_offset(size.x);
         self.item_size(size, Some(self.font.ascent));
+        self.layout().previous_cursor.x += align_offset;
+        let pos = pos + vec2(align_offset, 0.0);
         if !self.item_add(Rect::from_min_size(pos, size), None) {
             return;
         }

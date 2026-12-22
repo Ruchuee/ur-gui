@@ -33,6 +33,7 @@ use crate::multiselect::MultiSelectState;
 use crate::nav::Nav;
 use crate::popup::Popups;
 use crate::style::Style;
+use crate::tables::Tables;
 use crate::text::{Atlas, FontId, Fonts, TextStyle};
 use crate::widgets::{ColorEditState, Lines, NumberEdit, TabBarState, TextEdit};
 use crate::window::{WindowIdx, Windows};
@@ -113,6 +114,7 @@ impl Context {
                 number_edit: NumberEdit::default(),
                 color_edit: ColorEditState::default(),
                 tree_open: Storage::new(),
+                tables: Tables::default(),
                 tab_bars: Storage::new(),
                 tab_bar_stack: Vec::new(),
                 menus_shown: Vec::new(),
@@ -348,6 +350,7 @@ pub struct Ui {
     pub(crate) color_edit: ColorEditState,
     /// Which tree nodes and headers are open, as far as anyone has changed that.
     pub(crate) tree_open: Storage<bool>,
+    pub(crate) tables: Tables,
     pub(crate) tab_bars: Storage<TabBarState>,
     /// The ones that are being added to.
     pub(crate) tab_bar_stack: Vec<Id>,

@@ -361,6 +361,18 @@ impl<'a> Child<'_, 'a> {
     ///
     /// Ported from `BeginChildEx` and `EndChild`.
     pub fn show<R>(self, content: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+        let id = self.ui.id(self.name);
+        self.show_as(id, false, content)
+    }
+
+    /// The same with another ID than the name has. If `always`, the content is also wanted when it
+    /// cannot be seen, to measure it.
+    pub(crate) fn show_as<R>(
+        self,
+        id: Id,
+        always: bool,
+        content: impl FnOnce(&mut Ui) -> R,
+    ) -> Option<R> {
         let Self {
             ui,
             name,
@@ -369,7 +381,6 @@ impl<'a> Child<'_, 'a> {
             mut window_flags,
             mut request,
         } = self;
-        let id = ui.id(name);
         let parent = ui.current_window();
 
         // What fits the content cannot be resized.
@@ -438,6 +449,8 @@ impl<'a> Child<'_, 'a> {
         };
 
         let child = ui.current_window();
+        let visible = visible || always;
+        ui.windows[child].skip_items &= !always;
         let is_flattened = flags.contains(ChildFlags::NAV_FLATTENED);
         ui.enter_child_by_keyboard(child, id, is_flattened);
 

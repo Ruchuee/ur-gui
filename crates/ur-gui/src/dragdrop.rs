@@ -283,7 +283,7 @@ impl Ui {
     /// [`drop_target`](Self::drop_target) with options.
     pub fn drop_target_with<T: Any + Send>(&mut self, flags: DragDropFlags) -> Option<T> {
         let (rect, id) = self.last_drop_target::<T>()?;
-        let clip = self.clip_rect();
+        let clip = self.items.last.clip.unwrap_or(self.clip_rect());
         self.accept_drop(rect, clip, id, flags)
     }
 

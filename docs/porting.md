@@ -132,7 +132,14 @@ the work is.
 
 | Section | Lines | Destination | Milestone |
 | --- | ---: | --- | --- |
-| Tables (main, accessors, rows, columns, widths, drawing, sorting, headers, context menu, settings, GC, debug) | ~4,250 | `tables` | 8 |
+| Tables: main code, simple accessors | 1,800 | `tables::begin`, `tables::layout`. `TableSetupColumn` became the type `Column`, and the reconciling of columns a function that settings use as well. | 8 |
+| Tables: row changes, columns changes | 380 | `tables::cells` | 8 |
+| Tables: columns width management | 200 | `tables::layout` | 8 |
+| Tables: drawing | 440 | `tables::draw` | 8 |
+| Tables: sorting | 200 | `tables::sort` | 8 |
+| Tables: headers, context menu | 600 | `tables::headers`, `tables::menu` | 8 |
+| Tables: settings, garbage collection | 500 | `tables::settings`, `tables` | 8 |
+| Tables: debugging | 130 | `debug` | 12 |
 | Columns | 445 | Dropped (legacy). | |
 
 ### Other files
@@ -163,7 +170,7 @@ Each milestone ends with something that runs.
 | 5 | Window core | `Context` and the frame lifecycle, the input queue, windows, child windows, scrolling, layout and item submission, IDs, hover and active logic, basic widgets, style scopes, settings, idle mode, animation state. Benchmarks and the allocation test start here. | Done. |
 | 6 | Text II | Text stage 3: shaping and its cache, fallback, variable fonts, synthesized styles, right-to-left text on display. | Done. |
 | 7 | Widgets | Everything in `imgui_widgets.cpp`, popups, tooltips, menus, keyboard navigation, drag and drop, multi-select, the clipper and text filter. | Done. |
-| 8 | Tables | `tables`. | The tables demo works. |
+| 8 | Tables | `tables`. | Done. |
 | 9 | Docking | `docking`. | The dockspace demo works and layouts persist. |
 | 10 | Multi-viewport | `viewport`, and viewport support in winit, wgpu and ash. | Windows can be dragged out of the main window on Windows, X11 and macOS. |
 | 11 | Looks | Text stages 4 and 5 (LCD, color glyphs), shadows, gradients, animated widgets, the default theme. | The demo in the default theme, with LCD text on an opaque window and greyscale on a transparent one. |

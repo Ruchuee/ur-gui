@@ -22,6 +22,22 @@ pub struct Messages {
     pub original_color: Cow<'static, str>,
     /// In the context menu of a color picker.
     pub alpha_bar: Cow<'static, str>,
+    /// In the menu of a table: makes one column as wide as its content.
+    pub size_column: Cow<'static, str>,
+    /// In the menu of a table: makes all columns as wide as their content.
+    pub size_all_columns: Cow<'static, str>,
+    /// In the menu of a table: the same if some columns share the space that is left.
+    pub reset_all_columns: Cow<'static, str>,
+    /// In the menu of a table: opens the menu with the next three.
+    pub reset: Cow<'static, str>,
+    /// In the menu of a table.
+    pub reset_order: Cow<'static, str>,
+    /// In the menu of a table.
+    pub reset_visibility: Cow<'static, str>,
+    /// In the menu of a table.
+    pub reset_sizes: Cow<'static, str>,
+    /// In the menu of a table.
+    pub unnamed_column: Cow<'static, str>,
 }
 
 impl Default for Messages {
@@ -35,6 +51,14 @@ impl Default for Messages {
             current_color: Cow::Borrowed("Current"),
             original_color: Cow::Borrowed("Original"),
             alpha_bar: Cow::Borrowed("Alpha bar"),
+            size_column: Cow::Borrowed("Size column to fit"),
+            size_all_columns: Cow::Borrowed("Size all columns to fit"),
+            reset_all_columns: Cow::Borrowed("Size all columns to default"),
+            reset: Cow::Borrowed("Reset"),
+            reset_order: Cow::Borrowed("Order"),
+            reset_visibility: Cow::Borrowed("Visibility"),
+            reset_sizes: Cow::Borrowed("Sizes"),
+            unnamed_column: Cow::Borrowed("(Unnamed)"),
         }
     }
 }

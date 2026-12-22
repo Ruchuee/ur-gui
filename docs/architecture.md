@@ -167,6 +167,24 @@ upstream:
 Open popups form a stack. `Popups::depth` is how many of them are being added to, so the
 entry at that place is the one that `ui.popup` would show.
 
+## Tables
+
+A table that scrolls has a child window for its rows, any other one adds them to the window
+that it is in. Everything about the columns is known when it begins, so the layout is complete
+before the first row. The height of a row is only known at its end, which is when its
+background is drawn, into a channel of the draw list below the content.
+
+How wide the content of a column is comes from the last frame, like the size of a window that
+fits its content. A table asks for another frame until that has settled.
+
+Each column cuts off its content, but the draw calls do not add up: a column has a channel of
+its own, and those whose content has stayed inside are merged at the end, with one clip
+rectangle for all of them.
+
+What the user has done with a table is kept in its state for as long as the application runs,
+and only written out along with the settings. Columns are recognized by their names, so they
+may be added, removed and moved between two versions of an application, or two frames.
+
 ## Keyboard navigation
 
 A key becomes a request at the start of a frame, such as "the next item to the right".
@@ -198,8 +216,8 @@ application.
 
 ## Settings persistence
 
-The context saves and loads window positions, sizes, collapsed state, and later
-docking layout and table settings, as text in the spirit of `imgui.ini`. The core
+The context saves and loads window positions, sizes, collapsed state, what the user has
+done to the columns of tables, and later the docking layout, as text in the spirit of `imgui.ini`. The core
 produces and consumes a string (`Context::save_settings`, `load_settings`); where
 it is stored is up to the host. `FrameOutput::save_settings` tells when: some
 seconds after the user has changed something. What a window does by itself, such as

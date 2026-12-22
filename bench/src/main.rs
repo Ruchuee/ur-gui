@@ -39,12 +39,13 @@ fn main() {
         "{:<10} {:>32} {:>32} {:>8}",
         "", "Dear ImGui", "ur-gui", "ratio"
     );
-    let scenes: [(&str, Scene); 5] = [
+    let scenes: [(&str, Scene); 6] = [
         ("widgets", widgets),
         ("windows", windows),
         ("clipped", clipped),
         ("text", text),
         ("values", values),
+        ("table", table),
     ];
     // Only the scenes given as arguments, or all.
     let wanted: Vec<String> = std::env::args().skip(1).collect();
@@ -167,6 +168,35 @@ fn text(ui: &mut Ui) {
                  more, just to be sure of it."
             ));
         }
+    });
+}
+
+/// A long table with all the usual features, of which some hundred cells can be seen.
+fn table(ui: &mut Ui) {
+    const NAMES: [&str; 10] = [
+        "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
+    ];
+    let window = ui.window("Table").pos([10.0, 10.0]);
+    window.size([1500.0, 980.0]).show(|ui| {
+        ui.table("table", &NAMES)
+            .borders()
+            .striped()
+            .resizable()
+            .reorderable()
+            .hideable()
+            .scroll_y()
+            .headers()
+            .show(|ui| {
+                let mut clipper = ui.clipper(100_000);
+                while let Some(rows) = clipper.step(ui) {
+                    for row in rows {
+                        for column in 0..10 {
+                            ui.next_column();
+                            ui.text_fmt(format_args!("Cell {column},{row}"));
+                        }
+                    }
+                }
+            });
     });
 }
 

@@ -109,6 +109,34 @@ static void Values()
     ImGui::End();
 }
 
+static void Table()
+{
+    ImGui::SetNextWindowPos(ImVec2(10, 10));
+    ImGui::SetNextWindowSize(ImVec2(1500, 980));
+    ImGui::Begin("Table");
+    const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable
+        | ImGuiTableFlags_Reorderable | ImGuiTableFlags_Hideable | ImGuiTableFlags_ScrollY;
+    if (ImGui::BeginTable("table", 10, flags))
+    {
+        static const char* names[10] = { "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten" };
+        ImGui::TableSetupScrollFreeze(0, 1);
+        for (int i = 0; i < 10; i++)
+            ImGui::TableSetupColumn(names[i]);
+        ImGui::TableHeadersRow();
+        ImGuiListClipper clipper;
+        clipper.Begin(100000);
+        while (clipper.Step())
+            for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; row++)
+                for (int column = 0; column < 10; column++)
+                {
+                    ImGui::TableNextColumn();
+                    ImGui::Text("Cell %d,%d", column, row);
+                }
+        ImGui::EndTable();
+    }
+    ImGui::End();
+}
+
 extern "C" void imgui_frame(int scene, int* vertices, int* commands)
 {
     ImGuiIO& io = ImGui::GetIO();
@@ -121,6 +149,7 @@ extern "C" void imgui_frame(int scene, int* vertices, int* commands)
     case 2: Clipped(); break;
     case 3: Text(); break;
     case 4: Values(); break;
+    case 5: Table(); break;
     }
     ImGui::Render();
     ImDrawData* data = ImGui::GetDrawData();

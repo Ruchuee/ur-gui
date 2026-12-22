@@ -84,6 +84,9 @@ pub struct MenuItem<'a> {
     selected: bool,
     enabled: bool,
     keep_open: bool,
+    /// It stays in use when the mouse leaves it, to be moved somewhere else. Then it is not
+    /// chosen.
+    pub(crate) is_draggable: bool,
 }
 
 impl<'a> MenuItem<'a> {
@@ -96,6 +99,7 @@ impl<'a> MenuItem<'a> {
             selected: false,
             enabled: true,
             keep_open: false,
+            is_draggable: false,
         }
     }
 
@@ -153,7 +157,14 @@ impl<'a> MenuItem<'a> {
             buffer.push_str(self.shortcut_text);
         }
         let mut entry = Selectable::new("");
-        entry.behavior = ButtonFlags::ON_RELEASE | ButtonFlags::SHARE_MOUSE_BUTTON;
+        entry.behavior = ButtonFlags::ON_RELEASE;
+        let mut was_moved = false;
+        if !self.is_draggable {
+            entry.behavior |= ButtonFlags::SHARE_MOUSE_BUTTON;
+        } else if ui.items.active == Some(id.child("")) {
+            entry = entry.flags(SelectableFlags::HIGHLIGHT);
+            was_moved = ui.items.active_was_edited;
+        }
         entry.focus_on_hover = true;
         entry.ignores_popups = ui.is_in_open_menu_set();
         if self.keep_open {
@@ -165,10 +176,12 @@ impl<'a> MenuItem<'a> {
             })
         });
         ui.shortcut_text = buffer;
-        if let Some(id) = ui.items.last.id {
+        if let Some(id) = ui.items.last.id
+            && !self.is_draggable
+        {
             release_when_dragged(ui, id);
         }
-        pressed
+        pressed && !was_moved
     }
 }
 

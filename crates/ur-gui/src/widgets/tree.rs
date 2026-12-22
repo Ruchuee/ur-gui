@@ -1,7 +1,7 @@
 use crate::Ui;
 use crate::id::{Id, visible_label};
 use crate::input::MouseButton;
-use crate::item::{ItemStatus, LastItem};
+use crate::item::{ItemOptions, ItemStatus, LastItem};
 use crate::math::{Dir, Rect, Vec2, vec2};
 use crate::style::{Col, TreeLines};
 use crate::widgets::ButtonFlags;
@@ -34,6 +34,11 @@ bitflags::bitflags! {
         const NO_SCOPE = 1 << 9;
         /// Is not opened for [`Ui::capture_text`]. For content that is long or slow to make.
         const NO_CAPTURE = 1 << 10;
+        /// In a table: all of the row reacts, not only the column that it is in.
+        const SPAN_ALL_COLUMNS = 1 << 11;
+        /// In a table: the text may go beyond the column. For nodes that have nothing in the other
+        /// columns.
+        const LABEL_SPANS_ALL_COLUMNS = 1 << 12;
     }
 }
 
@@ -48,6 +53,8 @@ struct Level {
     /// Where the vertical line is, and how far down.
     line_x: f32,
     line_end: f32,
+    /// The column of a table that the line is in.
+    column: Option<usize>,
 }
 
 /// The nodes around the current item of a window, from the outside in.
@@ -264,12 +271,21 @@ impl<'a> TreeNode<'a> {
 
         let pos = ui.cursor_pos();
         let work = ui.windows[ui.current_window()].work_rect;
-        let left = if has(TreeNodeFlags::SPAN_FULL_WIDTH) {
+        let reaches_over = has(TreeNodeFlags::SPAN_ALL_COLUMNS);
+        let label_reaches_over = has(TreeNodeFlags::LABEL_SPANS_ALL_COLUMNS);
+        let span = ui
+            .table_span()
+            .filter(|_| reaches_over || label_reaches_over);
+        let left = if let Some([left, _]) = span.filter(|_| reaches_over) {
+            left
+        } else if has(TreeNodeFlags::SPAN_FULL_WIDTH) {
             work.min.x
         } else {
             pos.x
         };
-        let right = if has(TreeNodeFlags::SPAN_LABEL_WIDTH) {
+        let right = if let Some([_, right]) = span.filter(|_| reaches_over) {
+            right
+        } else if has(TreeNodeFlags::SPAN_LABEL_WIDTH) {
             pos.x + text_width + padding.x
         } else {
             work.max.x
@@ -283,7 +299,8 @@ impl<'a> TreeNode<'a> {
         let mut hit = frame;
         let spans = TreeNodeFlags::SPAN_AVAILABLE_WIDTH
             | TreeNodeFlags::SPAN_FULL_WIDTH
-            | TreeNodeFlags::SPAN_LABEL_WIDTH;
+            | TreeNodeFlags::SPAN_LABEL_WIDTH
+            | TreeNodeFlags::SPAN_ALL_COLUMNS;
         if !framed && !flags.intersects(spans) {
             let slack = if label_size.x > 0.0 {
                 ui.style.item_spacing.x * 2.0
@@ -298,7 +315,7 @@ impl<'a> TreeNode<'a> {
             ui.items.next_selection = self.selection_index;
         }
         let nav_was_alive = ui.nav.is_alive;
-        let is_visible = ui.item_add(hit, Some(id));
+        let is_visible = ui.item_add_spanning(hit, id, ItemOptions::default(), span);
         ui.items.last.display_rect = Some(frame);
 
         let lines = self.lines.unwrap_or(ui.style.tree_lines);
@@ -312,6 +329,7 @@ impl<'a> TreeNode<'a> {
             lines: if has_lines { lines } else { TreeLines::None },
             line_x: pos.x + line_height * 0.5 + frame_padding.x,
             line_end: f32::NEG_INFINITY,
+            column: ui.column_index(),
         };
         let is_multi_select = ui.is_multi_select_item();
         if !is_visible && !(is_multi_select && ui.multi_select.box_covers(hit)) {
@@ -324,6 +342,8 @@ impl<'a> TreeNode<'a> {
             }
             return (is_open, level);
         }
+
+        let mut outside = span.and_then(|_| ui.enter_table_background());
 
         let touch = ui.style.touch_extra_padding.x;
         let over_arrow = ui.input.mouse_pos().is_some_and(|mouse| {
@@ -406,6 +426,9 @@ impl<'a> TreeNode<'a> {
         let status = &mut ui.items.last.status;
         status.set(ItemStatus::TOGGLED_SELECTION, selected != was_selected);
         if !is_visible {
+            if let Some(outside) = outside {
+                ui.leave_table_background(outside);
+            }
             return (is_open, level);
         }
 
@@ -421,6 +444,9 @@ impl<'a> TreeNode<'a> {
             ui.draw_nav_cursor_always(frame, id, rounding);
         } else {
             ui.draw_nav_cursor_with(frame, id, rounding, true);
+        }
+        if !label_reaches_over && let Some(outside) = outside.take() {
+            ui.leave_table_background(outside);
         }
         if flags.contains(TreeNodeFlags::BULLET) {
             let color = ui.color(Col::Text);
@@ -448,6 +474,9 @@ impl<'a> TreeNode<'a> {
             ui.note_text(text_pos, label);
             let color = ui.color(Col::Text);
             ui.draw_list().text(text_pos, label).fill(color);
+        }
+        if let Some(outside) = outside {
+            ui.leave_table_background(outside);
         }
         if let Some(visible) = self.visible {
             let last: LastItem = ui.items.last;
@@ -549,7 +578,7 @@ impl Ui {
         let Some(level) = window.layout.tree.levels.pop() else {
             return;
         };
-        let cursor = window.layout.cursor;
+        let cursor_y = window.layout.cursor.y;
         let clip = window.clip_rect;
 
         // From an item without anything to its left, the left arrow key goes to the parent. In
@@ -563,14 +592,18 @@ impl Ui {
             self.nav_resolve_with(level.id, level.nav_rect);
         }
 
-        if level.lines == TreeLines::None || cursor.y < clip.min.y {
+        // The next row of a table has not begun.
+        let cursor_y = self
+            .table_row_bottom()
+            .map_or(cursor_y, |bottom| cursor_y.max(bottom));
+        if level.lines == TreeLines::None || cursor_y < clip.min.y {
             return;
         }
         let (size, rounding) = (self.style.tree_lines_size, self.style.tree_lines_rounding);
         let top = level.nav_rect.max.y.max(clip.min.y);
         let mut bottom = level.line_end;
         if level.lines == TreeLines::Full {
-            let full = self.grid.floor1(cursor.y - spacing - line_height * 0.5);
+            let full = self.grid.floor1(cursor_y - spacing - line_height * 0.5);
             // If the last node is nearly there, the line ends with it.
             if bottom + spacing + rounding < full {
                 bottom = full;
@@ -582,8 +615,10 @@ impl Ui {
         }
         let x = self.grid.floor1(level.line_x - size * 0.5);
         let color = self.color(Col::TreeLines);
-        self.draw_list()
-            .rect(Rect::new([x, top], [x + size, bottom]))
-            .fill(color);
+        self.with_table_column_channel(level.column, |ui| {
+            ui.draw_list()
+                .rect(Rect::new([x, top], [x + size, bottom]))
+                .fill(color);
+        });
     }
 }

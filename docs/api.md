@@ -1,7 +1,7 @@
 # Public API conventions
 
 These rules apply to every widget, so the API stays predictable as the port
-grows. Per-feature APIs (tables, docking, multi-select) are specified when their
+grows. Per-feature APIs, such as docking, are specified when their
 milestone starts, within these rules.
 
 ## Scopes are closures
@@ -193,6 +193,54 @@ ui.multi_select(files.len()).box_select().show(&mut selection, |ui, selection| {
 
 Unlike in ImGui there are no requests to apply before and after the loop.
 
+## Tables
+
+The columns are an argument: a number, a list of names, or a list of `Column` with options.
+The content goes from cell to cell, and a new row starts by itself after the last column.
+
+```rust
+ui.table("Files", &[
+    Column::new("Name").stretch(1.0),
+    Column::new("Size").fixed(80.0).align_right().default_sort(),
+    Column::new("Kind").hidden(),
+])
+.resizable()
+.reorderable()
+.hideable()
+.sortable()
+.borders()
+.headers()
+.show(|ui| {
+    if let Some(sort) = ui.table_sort_changed() {
+        files.sort_by(|a, b| sort.compare(|column| match column {
+            0 => a.name.cmp(&b.name),
+            1 => a.size.cmp(&b.size),
+            _ => a.kind.cmp(&b.kind),
+        }));
+    }
+    for file in &files {
+        ui.next_column();
+        ui.text(&file.name);
+        ui.next_column();
+        ui.text_fmt(format_args!("{}", file.size));
+        ui.next_column();
+        ui.text(file.kind.name());
+    }
+});
+```
+
+- The table only says what to sort by. `table_sort_changed` returns that when it is time to
+  sort, `table_sort` at any time.
+- Without scrolling, a table is as high as its rows. With `scroll_y` it has a height, and the
+  header stays at the top. `freeze_columns` and `freeze_rows` keep more in place.
+- Columns share the width equally, unless they say something else or
+  `Table::sizing` does. What the user can change starts out with that.
+- A [`clipper`](#lists) in a table goes by rows.
+- `SelectableFlags::SPAN_ALL_COLUMNS` and `TreeNodeFlags::SPAN_ALL_COLUMNS` make all of a row
+  react. Along with `multi_select`, that is a list with columns.
+- `next_header_row` and `table_header` are for a header with other widgets in it, and
+  `Table::context_menu` adds to the menu that the right mouse button opens there.
+
 ## Querying the last item
 
 `ui.item()` returns the state of the most recently submitted item: hovered,
@@ -272,6 +320,11 @@ after the thing they open.
 | `BeginDragDropSource`, `SetDragDropPayload` | `ui.drag_source(...)` |
 | `BeginDragDropTarget`, `AcceptDragDropPayload` | `ui.drop_target::<T>()` |
 | `BeginMultiSelect` | `ui.multi_select(count).show(...)` |
+| `BeginTable`, `TableSetupColumn`, `TableSetupScrollFreeze`, `TableHeadersRow` | `ui.table(name, columns)` with `Column`, `.freeze_columns(..)`, `.headers()`, and `.show(...)` |
+| `TableNextRow`, `TableNextColumn`, `TableSetColumnIndex` | `ui.next_row()`, `ui.next_column()`, `ui.set_column(i)` |
+| `TableGetSortSpecs` | `ui.table_sort_changed()`, `ui.table_sort()` |
+| `TableSetBgColor` | `ui.set_row_color(..)`, `ui.tint_row(..)`, `ui.set_cell_color(..)` |
+| `TableGetColumnFlags`, `TableGetHoveredColumn` | `ui.table_column(i)`, `ui.hovered_table_column()` |
 | `ImGuiListClipper`, `ImGuiTextFilter` | `ui.clipper(count)`, `TextFilter` |
 | `SetKeyboardFocusHere`, `SetItemDefaultFocus` | `ui.focus_next_item()`, `ui.set_default_focus()` |
 | `SetItemTooltip`, `SetTooltip` | `ui.item_tooltip(text)`, `ui.tooltip(...)` |
