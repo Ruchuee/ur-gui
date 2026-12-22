@@ -1,393 +1,343 @@
-# Text
+# Text pipeline
 
-Text is the part of ur-gui that departs furthest from Dear ImGui. Upstream
-places one glyph per codepoint, has no gamma handling and no LCD antialiasing,
-and offers a choice between blurry fractional positioning and pixel snapping.
-ur-gui replaces the font code almost entirely and keeps only the shape of
-ImGui 1.92's dynamic atlas: glyphs are rasterized on demand at whatever size is
-asked for, and the atlas texture grows and updates incrementally.
+Text rendering is where ur-gui diverges most from Dear ImGui. Upstream maps one glyph per
+codepoint, lacks gamma correction and LCD subpixel antialiasing, and forces a trade-off between
+blurry fractional positioning and coarse integer snapping. ur-gui replaces the font subsystem with
+a pure-Rust text stack while keeping the dynamic atlas model introduced in ImGui 1.92: glyphs are
+rasterized on demand at any requested size, and atlas textures grow and update incrementally.
 
-## How it differs from upstream
+## Comparison with Dear ImGui
 
 | Dear ImGui | ur-gui |
 | --- | --- |
-| stb_truetype, or FreeType as a plug-in | One built-in rasterizer in pure Rust (skrifa and zeno). skrifa's hinting is a port of FreeType's. There is no loader plug-in interface. |
-| Embeds the Proggy fonts | No font data in the crate. The default is the system UI font. |
-| Sizes and advances are floats | Both are 26.6 fixed point, in steps of 1/64 px. A per-font option rounds them to whole pixels. |
-| No gamma handling | Luminance-aware coverage correction with `gamma` and `contrast` controls. |
-| Blurry fractional positions or pixel snapping | Horizontal subpixel positioning, cached per offset bin. |
-| Greyscale antialiasing | LCD rendering on opaque targets, greyscale otherwise, chosen automatically. |
-| One glyph per codepoint | Text shaping, with color emoji and variable fonts. |
-| Fonts and glyph ranges set up by hand | System font lookup and fallback. |
+| `stb_truetype` or optional FreeType plugin | Built-in pure-Rust rasterizer (`skrifa` + `zeno`, including a Rust port of FreeType's hinting). No loader plugin interface. |
+| Embeds `ProggyClean` / `ProggyForever` | No embedded font binaries; defaults to the system UI font. |
+| Float sizes and advances | 26.6 fixed point (1/64 px), with per-font integer-rounding options. |
+| No gamma handling | Luminance-aware coverage correction in the fragment shader (`gamma`, `contrast`). |
+| Blurry fractional positioning or whole-pixel snapping | Horizontal subpixel offset bins cached in the atlas. |
+| Greyscale antialiasing only | Automatic LCD subpixel AA on opaque targets, greyscale otherwise. |
+| One glyph per codepoint | Full OpenType shaping, color emoji, and variable fonts. |
+| Manual font merging and glyph ranges | Family stacks, system font lookup, and automatic per-script fallback. |
 
 ## Dependencies
 
-All pure Rust. These versions were resolved and built together on 2026-12-21;
-skrifa, harfrust and fontique share `read-fonts` 0.47 and must be bumped
-together.
+The entire text stack is pure Rust. `skrifa`, `harfrust`, and `fontique` share `read-fonts` 0.47
+and must be upgraded together.
 
-| Crate | Version | Used for |
+| Crate | Version | Role |
 | --- | --- | --- |
-| `skrifa` | 0.50 | Font parsing, metrics, charmaps, outline scaling, hinting (TrueType and PostScript interpreters, autohinter), variable font instances, color glyph and bitmap strike access |
-| `zeno` | 0.3 | Scanline rasterizing of outlines into coverage masks |
-| `harfrust` | 0.16 | Text shaping (a Rust port of HarfBuzz) |
-| `fontique` | 0.14 | System font enumeration, family lookup, per-script fallback. Built with `fontconfig-dlopen` so Linux builds need no system library. Sets the minimum Rust version (1.96). |
-| `unicode-bidi` | 0.3 | The direction of each part of a text |
-| `unicode-linebreak` | 0.1 | Where lines may end |
-| `unicode-segmentation` | 1.13 | What readers see as one character |
-| `sys-locale` | 0.3 | The language of the user |
-| `unicode-properties` | 0.1 | Which characters are emoji |
-| `png` | 0.18 | The images of emoji |
-
-Scripts of characters come from harfrust.
+| `skrifa` | 0.50 | Font parsing, metrics, charmaps, outline scaling, TrueType/PostScript hinting, autohinting, variable instances, color glyph and bitmap strike access |
+| `zeno` | 0.3 | Scanline outline rasterization into coverage masks |
+| `harfrust` | 0.16 | OpenType shaping and script properties (Rust port of HarfBuzz) |
+| `fontique` | 0.14 | System font enumeration, family lookup, and per-script fallback. Uses `fontconfig-dlopen` on Linux so no system `-dev` library is needed at build time. Sets the 1.96 MSRV. |
+| `unicode-bidi` | 0.3 | Bidirectional text analysis (UAX #9) |
+| `unicode-linebreak` | 0.1 | Line break opportunities (UAX #14) |
+| `unicode-segmentation` | 1.13 | Grapheme cluster boundaries |
+| `sys-locale` | 0.3 | System locale detection for CJK variant selection |
+| `unicode-properties` | 0.1 | Emoji presentation properties |
+| `png` | 0.18 | Decoding PNG-based color emoji strikes |
 
 ## Pipeline
 
 ```
 string ─► itemize ─► shape ─► position ─► rasterize ─► atlas ─► quads
-          (font       (glyph   (26.6 pen,   (outline,    (pack,    (draw
-          fallback,   ids,     subpixel     hint,        upload)   list)
-          direction)  advances) bin)        coverage)
+          (fallback,  (glyph   (26.6 pen,   (outline,    (pack,    (draw
+          direction)  ids,     subpixel     hint,        upload)   list)
+                      advances) bin)        coverage)
 ```
 
-Shaping results, the positions of glyphs and their images are all cached, so a string
-that is shown every frame costs a hash lookup and a quad per glyph.
+Shaping results, glyph positions, and rasterized bitmaps are cached across frames, reducing steady
+text rendering to a cache lookup and quad emission.
 
 ## Fonts
 
-A font is requested as a **family stack** plus style: an ordered list of
-families, a weight, a width, a slant and a size. Families come from three
-places:
+Fonts are specified as a **family stack** plus style attributes (weight, width, slant, and size).
+Families can reference:
 
-- font data the application provides (bytes or a file),
-- the system, by family name (`"Segoe UI"`, `"Noto Sans"`),
-- generic families (`SystemUi`, `Monospace`, `Emoji`).
+- application-provided font bytes or files,
+- system font families by name (e.g., `"Segoe UI"`, `"Noto Sans"`),
+- generic families (`Family::SystemUi`, `Family::Monospace`, `Family::Emoji`).
 
-If the application sets no font, the stack is `[SystemUi]`.
+When no font is configured, the default stack is `[Family::SystemUi]`.
 
-**Fallback.** When no family in the stack has a glyph for a cluster, the fonts of the
-system are searched, one after the other:
+### Fallback
 
-- On Windows and macOS, first the one that the system recommends for the script of the
-  cluster, then families known for their symbols, then what the interface of the system
-  uses.
-- With fontconfig, the families in the order that the user prefers them for
-  `sans-serif`, then for `serif`. Asking it for a script is of little use: it answers
-  with the font that has the most of its characters, which can be a bitmap font.
-  Families that are known to have a bit of everything (GNU FreeFont, Unifont) come last.
-- Chinese characters are looked up by language in both cases.
+If no family in the stack covers a grapheme cluster, ur-gui falls back to system fonts:
 
-This replaces ImGui's merge mode and hand-written glyph ranges: other scripts and symbols
-work without configuration. The search happens once per character. The first one can take
-some 70 ms if there are hundreds of fonts, because each has to be opened.
-`Fonts::use_system_fonts(false)` keeps an application to the fonts it brings.
+- **Windows and macOS:** queries the OS-recommended fallback for the cluster's script, followed by
+  symbol families and the system UI font.
+- **Linux (fontconfig):** walks the user's configured `sans-serif` preference list, then `serif`,
+  with broad catch-all fonts (GNU FreeFont, Unifont) last. Querying fontconfig directly by script
+  often returns bitmap fonts with the largest codepoint coverage, so preference order produces
+  better results.
+- **CJK characters:** resolved using the active language locale on all platforms.
 
-**Emoji.** What Unicode wants to be shown as an emoji comes from the first family of the stack
-that has it in color, or else from the system's font for emoji. Some characters are both a symbol
-and an emoji, such as ❤. They are symbols, unless U+FE0F comes after them. Symbols are taken from a
-font that has them as outlines, and in color only if there is no such font. A space after an
-emoji is from the font of the text, because in some fonts for emoji it is as wide as those.
+Fallback replaces ImGui's merge mode and manual glyph ranges: multilingual text and symbols work out
+of the box. Uncached characters trigger a one-time fallback scan (the initial scan can take ~70 ms
+on systems with hundreds of installed fonts because faces are inspected lazily). Call
+`Fonts::use_system_fonts(false)` to restrict font resolution strictly to application-bundled fonts.
 
-**Options per entry.** An entry of the stack (`FontEntry`) can be restricted to ranges of
-characters, which is how icon fonts are mixed in, and can scale, move and space its
-glyphs.
+### Emoji and symbols
 
-**Styles.** Bold and italic are not fonts to be added up front, but asked for when text is
-drawn: `ui.with_bold`, `ui.with_italic`, `ui.with_font_weight(600, ..)`, or `.weight(..)`
-and `.italic(..)` on `Painter::text`. A `Font` can have another weight as its normal one.
-For each style, the best match of the family is used. Lines are as high as in the normal
-style, whatever is in them.
+Characters with default emoji presentation resolve from the first stack family providing a color
+glyph, falling back to the system emoji font. Dual-presentation characters (such as `❤`) render as
+monochrome outline symbols unless followed by the emoji variation selector (`U+FE0F`), falling back
+to color only if no outline glyph exists. Spaces immediately following an emoji use the surrounding
+text font rather than the emoji font's wide space.
 
-**Variable fonts.** Weight, width and slant map onto variation axes when the font has them;
-other axes can be set by tag. The optical size follows the font size in whole logical
-pixels.
+### Per-entry options
 
-**Synthesized styles.** When a family has neither a matching static face nor an axis, bold
-is made by moving the edges of the outline apart, and italic by slanting it. Both happen
-after hinting. Bold letters only grow by whole pixels vertically if they are hinted, so
-their horizontal edges stay sharp, and they take up more space unless the font is
-monospaced.
+Each `FontEntry` in a stack can be restricted to specific Unicode codepoint ranges (useful for icon
+fonts) and can apply per-entry scaling, positional offset, min/max advance clamping, and letter
+spacing.
 
-**Language.** Some characters look different depending on the language, above all Chinese
-ones in Chinese, Japanese and Korean. By default it is the language of the system, and
-`Fonts::set_language` changes it. If that is none of these three, kana or hangul in the
-same paragraph decide, and otherwise it is simplified Chinese.
+### Styles, variable fonts, and synthesis
 
-The system font is the one of the user interface on Windows and macOS. On other
-systems it is fontconfig's `sans-serif`, which is what users configure.
-fontconfig also knows a `system-ui`, but few systems set it up, and without that
-it returns a font for an arbitrary script.
+Bold, italic, and arbitrary weights are scoped attributes rather than separately registered font
+handles: use `ui.with_bold`, `ui.with_italic`, `ui.with_font_weight(Weight::SEMI_BOLD, ...)`, or
+`.weight(...)` / `.italic(...)` on `Painter::text`. Each request resolves the best-matching face in
+the family while keeping line height consistent with the font's regular style.
 
-System fonts are looked up when a font first needs them, which takes some 20 ms,
-so an application that brings its own fonts does not pay for it. Their files are
-memory-mapped.
+- **Variable fonts:** weight, width, and slant map automatically to standard variation axes when
+  present; custom axes can be set via `Font::axis`. Optical size tracks the requested logical pixel
+  size (rounded to whole pixels).
+- **Synthetic styles:** if a family lacks a matching static face or variation axis, bold is
+  synthesized by dilating outlines and italic by slanting them, both applied after hinting. Hinted
+  synthetic bold expands vertically only by whole pixels to keep horizontal stems crisp, and widens
+  advances except on monospace faces.
 
-If none of the families exist, the system font is used.
+### CJK locale and system font loading
 
-## Sizes
+Han characters vary across Chinese, Japanese, and Korean. By default, ur-gui uses the system locale
+(overridable via `Fonts::set_language`). If the system locale is not CJK, the presence of kana or
+hangul in the same paragraph selects Japanese or Korean, defaulting to Simplified Chinese otherwise.
 
-A size is the em size of the font, as in CSS and in design tools. In ImGui it is
-the height of a line; here that comes from the font and is larger, about 17 px
-for Inter at 14. The default is 14 px.
+On Windows and macOS, `Family::SystemUi` resolves to the OS UI font. On Linux, it resolves to
+fontconfig's `sans-serif` (because `system-ui` is rarely configured in fontconfig and often falls
+back to an arbitrary script font). System font discovery is deferred until first use (~20 ms, with
+memory-mapped font files), so applications using only bundled fonts pay no discovery cost. If none
+of a stack's requested families exist, ur-gui falls back to the system UI font.
 
-Sizes are 26.6 fixed point: units of 1/64 px.
+## Sizes and metrics
 
-- The requested logical size is multiplied by the viewport scale factor, then
-  quantized to 1/64 px. Two requests that land on the same value share one set
-  of rasterized glyphs.
-- `round_size` rounds the physical size to whole pixels instead. Hinted fonts
-  are designed for integer sizes, so this is the crispest option.
-- Metrics (ascent, descent, line height) derive from the quantized size and are
-  rounded to whole physical pixels, so baselines never sit between pixels.
-- Glyphs are rasterized at up to 512 physical pixels and stretched beyond that,
-  so that huge text does not fill the atlas.
+Font sizes specify the **em size** in logical pixels (matching CSS and design tools), rather than
+Dear ImGui's line-height convention. The default is 14 px (for Inter at 14 px, line height is
+~17 px).
 
-## Shaping
+Sizes are stored in 26.6 fixed point (1/64 px):
 
-Every run is shaped with harfrust: kerning, ligatures, mark positioning,
-contextual forms, complex scripts. `Font::feature` turns OpenType features on and off.
+- Requested logical sizes are multiplied by the viewport scale factor and quantized to 1/64 px;
+  requests quantizing to the same value share a single set of rasterized glyphs.
+- Enabling `Font::round_size(true)` rounds physical sizes to whole pixels, which yields the sharpest
+  results for fonts with TrueType hinting instructions.
+- Line metrics (`ascent`, `descent`, `line_height`) are derived from the quantized size and rounded
+  to whole physical pixels so baselines always align with the pixel grid.
+- Glyphs are rasterized up to 512 physical pixels and upscaled beyond that to avoid exhausting atlas
+  space on oversized display text.
 
-- **Itemizing** splits a paragraph into runs of one font, one direction and one
-  script, applying fallback per grapheme cluster. A space stays in the run before it.
-- **Cache.** A paragraph, which is the text between two line breaks, is cached by its text,
-  font, style, size and pixel density, along with its lines and the images of its glyphs.
-  Measuring and drawing it shapes it once. Entries unused for 8 frames are dropped, and
-  their memory goes to the next ones. Another wrapping width only breaks the lines anew.
-- **Clusters** are kept alongside the glyphs so hit testing, selection and the
-  text cursor work on what the user sees as characters. Text input moves by
-  grapheme cluster.
-- **Wrapping** uses the shaped advances and breaks where Unicode allows it (UAX #14):
-  after spaces and hyphens, between Chinese characters, but not inside of "file.txt".
-  Upstream breaks after any punctuation. A word that is too long for a line is cut between
-  clusters. Letters keep the shape they have in the whole word then, as in CSS. Thai and
-  other scripts without spaces would need a dictionary to break between words, and are cut
-  like a long word.
-- **Bidirectional text** (Arabic, Hebrew) is reordered line by line (UAX #9). The first
-  letter with a direction decides about that of a paragraph. One that runs from right to
-  left is aligned to the right edge of the text.
+## Shaping and layout
 
-## The cursor
+Text runs are shaped with `harfrust` (kerning, ligatures, mark positioning, contextual forms, and
+complex scripts). OpenType features can be toggled via `Font::feature`.
 
-In text that runs in one direction, a place in the text is one on the screen. Where the direction
-changes it is two: behind the last Latin letter, and next to the first Hebrew one, which is at the
-right end of the Hebrew letters. A `Caret` is a place in the text and which of its two neighbors it is
-at (`text::caret`).
+- **Itemization:** splits paragraphs into runs of uniform font, script, and bidi direction, applying
+  fallback per grapheme cluster. Spaces remain attached to the preceding run.
+- **Paragraph cache:** paragraphs (delimited by hard line breaks) are cached by text, font, style,
+  size, scale density, and direction, storing shaped runs, line breaks, and glyph placements.
+  Measuring and drawing the same string shapes it once. Changing only the wrap width re-breaks lines
+  without reshaping. Entries unused for 8 frames are evicted and their backing buffers reused.
+- **Clusters:** cluster indices are preserved alongside shaped glyphs so hit testing, selection, and
+  caret movement operate on grapheme clusters.
+- **Line breaking:** wraps using shaped advances at UAX #14 break opportunities (spaces, hyphens,
+  between CJK characters, but not inside tokens like `"file.txt"`). Overlong words break at cluster
+  boundaries while preserving contextual shaping across the break (as in CSS). Scripts without word
+  spaces (such as Thai) fall back to cluster-level breaking rather than bundling a dictionary.
+- **Bidirectional text:** Arabic and Hebrew runs are reordered visually per line (UAX #9). Base
+  paragraph direction follows the first strong directional character; right-to-left paragraphs align
+  to the right edge.
 
-- The **left and right arrow keys** go where they point, also through text whose direction changes. In
-  Hebrew and Arabic, the left one goes on in the text. With Ctrl they do the same word by word.
-- When something is typed, the cursor is next to that. So it is where the next letter will be.
-- A click goes to the character that is under the mouse, and its nearer side.
-- Home and End are the start and the end of the text, which is the right and the left edge of a Hebrew
-  line.
-- A selection is a part of the text. On the screen that can be several pieces.
-- Up and down keep to the same place horizontally.
+## Caret and RTL editing
 
-A text input shows a paragraph that runs from right to left at its right edge. If it is too long, one
-sees its start, as with any other. Lines of a wrapped paragraph are laid out one by one in a text
-input, each in the direction of the paragraph. A punctuation mark at the end of such a line, between
-two directions, can be on another side than it is when the paragraph is displayed as a whole.
+In unidirectional text, a byte offset corresponds to a single screen position. At a bidirectional
+run boundary, one logical offset maps to two visual positions (the trailing edge of the preceding
+run and the leading edge of the next). `text::caret::Caret` tracks both the byte offset and its
+neighbor affinity:
 
-## Positioning
+- **Left / Right arrows** move visually across the line, including across bidi boundaries (in Arabic
+  or Hebrew, Left advances logically through the text). Holding Ctrl moves visually by word.
+- **Typing** places the caret adjacent to the newly inserted character, matching where the next
+  character will appear.
+- **Mouse clicks** land on the nearer edge of the clicked grapheme cluster.
+- **Home / End** jump to the logical start and end of the line (right and left edges in RTL lines).
+- **Selections** represent a single logical byte range, which may highlight as multiple disjoint
+  visual spans in mixed-direction text.
+- **Up / Down arrows** preserve the target horizontal x-coordinate across lines.
 
-- Advances and pen positions are 26.6. A glyph is drawn at the pen position
-  split into a whole pixel and a fraction.
-- The fraction selects a **subpixel bin**: 4 horizontal bins for greyscale, 3 for LCD, and
-  a single one without antialiasing. Each bin is its own rasterization with the outline
-  shifted by that amount, so glyphs keep their true spacing and stay sharp. Glyphs in color
-  only sit on whole pixels.
-- Vertically, glyphs always sit on whole pixels. Hinting assumes a
-  pixel-aligned baseline.
-- `round_advances` rounds every advance to whole pixels and uses a single bin.
-  This is the classic pixel-snapped look and the cheapest in atlas space.
+RTL paragraphs in text inputs align to the right edge and scroll from their logical start when they
+overflow. In wrapped multiline text inputs, lines are laid out individually in the paragraph's base
+direction; neutral punctuation at the end of a wrapped line between opposing runs can therefore
+resolve differently than in a single-pass wrapped display paragraph.
 
-## Rasterizing
+## Subpixel positioning
 
-1. **Scale and hint.** skrifa scales the outline to the quantized size and
-   applies hinting.
-2. **Coverage.** zeno rasterizes the outline to an 8-bit coverage mask at the
-   bin's subpixel offset.
-3. **Store.** The mask is packed into the atlas.
+Advances and pen coordinates are accumulated in 26.6 fixed point. Before emitting each glyph, the
+pen's horizontal position splits into an integer pixel coordinate and a fractional offset:
 
-How the edges are smoothed is an `Antialiasing`: `Auto`, `Greyscale` or `None`. It can be set for
-a font, in the style, for a part of the interface (`ui.with_text_antialiasing`) and for a single
-text, and the least smoothing wins. Without any, a pixel is either covered or not, and a font that
-is never smoothed is hinted for that.
+- The fractional part selects a **horizontal subpixel bin**: 4 bins for greyscale, 3 for LCD, and 1
+  when antialiasing is disabled (color glyphs also use 1 whole-pixel bin). Each bin rasterizes the
+  outline shifted by that subpixel offset, keeping inter-glyph spacing accurate without linear
+  texture-filtering blur.
+- Vertically, glyphs always snap to whole physical pixels so horizontal stems and baselines align
+  with the pixel grid.
+- Enabling `Font::round_advances(true)` rounds all glyph advances to integer pixels and uses a
+  single bin, producing a classic pixel-snapped look with lower atlas usage.
 
-### Hinting
+## Rasterization and hinting
 
-| Mode | Effect | Pairs with |
+1. **Scale and hint:** `skrifa` scales outlines to the quantized 26.6 size and runs hinting.
+2. **Rasterize:** `zeno` scan-converts the hinted outline into an 8-bit coverage mask at the bin's
+   subpixel offset.
+3. **Pack:** the mask is packed into the atlas.
+
+Antialiasing is controlled by `Antialiasing` (`Auto`, `Greyscale`, `None`), configurable per font,
+in `Style`, via `ui.with_text_antialiasing`, or per draw call; the most restrictive setting in scope
+wins. With `Antialiasing::None`, masks are binary (0 or 1) and fonts hint in monochrome mode.
+
+### Hinting modes
+
+| Mode | Behavior | Recommended pairing |
 | --- | --- | --- |
-| `Vertical` (default) | Snaps stems and heights to the pixel grid vertically only. Horizontal shapes and advances are untouched. | Subpixel positioning |
-| `Full` | Also snaps horizontally. Advances change, so it implies `round_advances`. | Whole-pixel sizes |
-| `None` | Outlines as designed. | Large sizes, high-density displays |
+| `Vertical` (default) | Snaps vertical stems and heights to the pixel grid; leaves horizontal contours and advances untouched. | Subpixel positioning |
+| `Full` | Snaps both axes to the pixel grid (implies `round_advances`). | Whole-pixel sizes (`round_size`) |
+| `None` | Unhinted outlines. | Large sizes, high-DPI displays |
 
-The font's own instructions are used when it has them, the autohinter
-otherwise, following FreeType's selection rule. Either can be forced. One
-exception: many fonts can only be hinted at whole sizes. At other sizes their
-glyphs would come out larger or smaller than the space they have, so there the
-autohinter takes over.
+By default, ur-gui follows FreeType's engine selection: native font instructions when present,
+falling back to the autohinter otherwise (either engine can be forced via `Font::hint_engine`).
+Because many hinted TrueType fonts only behave accurately at integer sizes, the autohinter
+automatically takes over at non-integer physical sizes.
 
-Two presets cover most uses: **Smooth** (vertical hinting, subpixel
-positioning) and **Crisp** (full hinting, whole-pixel size and advances).
+Two convenience configurations cover common cases: default **smooth** (`Vertical` hinting with
+subpixel positioning) and `Font::crisp()` (`Full` hinting with `round_size` and `round_advances`).
 
-### LCD antialiasing
+### LCD subpixel antialiasing
 
-LCD rendering triples the horizontal resolution by addressing the red, green
-and blue stripes of each pixel separately.
+LCD rendering triples effective horizontal resolution by addressing RGB (or BGR) subpixel stripes
+independently:
 
-- The outline is rasterized at 3× horizontal resolution and run through a
-  5-tap filter that spreads each sample over its neighbours, which is what
-  keeps color fringes down. It is the default filter of FreeType. The result is one coverage
-  value per color channel.
-  (zeno has a subpixel mask format of its own, but it rasterizes three offset
-  copies with no filter, so it is not used.)
-- Blending a per-channel mask needs the renderer to blend each channel with its
-  own factor. Backends do this with dual-source blending
-  ([rendering.md](rendering.md)).
-- A BGR panel uses the same masks with red and blue swapped at draw time, by the shader.
+- Outlines are rasterized at 3× horizontal width and convolved with FreeType's default 5-tap FIR
+  filter to suppress color fringing, producing per-channel RGB coverage. (`zeno`'s built-in subpixel
+  format is bypassed because it emits unfiltered offsets.)
+- Per-channel coverage requires **dual-source blending** ([rendering.md](rendering.md)).
+- BGR panels reuse the same atlas glyphs, swapping R and B in the fragment shader via
+  `DrawData::subpixels`.
 
-**When LCD is used.** Per-channel coverage only makes sense when the pixels
-being drawn are the pixels that reach the screen. It cannot be stored in a
-single alpha channel, so it is wrong for any surface that is composited later.
-The mode is therefore chosen per viewport, automatically:
+Per-channel coverage is only valid when blending directly against opaque framebuffer pixels; it
+cannot be stored in a single alpha channel for later compositing. LCD mode is therefore selected
+automatically per viewport:
 
-| Condition | Mode |
+| Condition | Result |
 | --- | --- |
-| Renderer supports dual-source blending, the target is opaque, and the display has a known horizontal RGB or BGR layout | LCD |
-| The target has alpha that is composited afterwards (a transparent OS window, an offscreen texture) | Greyscale |
-| The renderer lacks dual-source blending | Greyscale |
-| The subpixel layout is unknown or not striped (macOS, most OLED panels) | Greyscale |
+| Dual-source blending supported, target is opaque, and monitor has known horizontal RGB or BGR subpixels | LCD |
+| Transparent target or offscreen alpha-composited surface (`Context::set_opaque(false)`) | Greyscale |
+| Renderer lacks dual-source blending | Greyscale |
+| Subpixel geometry unknown or non-striped (macOS, PenTile/most OLED panels) | Greyscale |
 
-Text that is turned (`Painter::with_transform`), and text that is larger than glyphs are
-rasterized, is greyscale as well.
+Transformed text (`Painter::with_transform`) and glyphs scaled above the 512 px raster cap also fall
+back to greyscale.
 
-**Who knows the layout.** The platform backend asks the system. What the user has chosen there
-goes first: ClearType on Windows, `Xft.rgba` on X11, and `rgba` in the configuration of fontconfig.
-Without a choice, the screen is asked, by RandR or `wl_output`. Many systems do not know, and then
-text is greyscale: colored edges on a screen without stripes are worse than text that could be a
-little sharper. `Config::subpixels` overrides all of it, for an application with a setting. A
-renderer cannot find out by itself whether its target is transparent, so the application says so
-with `Context::set_opaque(false)`.
+Subpixel layout is queried by the platform backend in priority order: user preference first
+(ClearType on Windows, `Xft.rgba` on X11, fontconfig `rgba`), then display metadata (RandR or
+`wl_output`). When neither identifies a horizontal stripe layout, ur-gui defaults to greyscale
+rather than risking color fringing. Applications can override detection globally via
+`Config::subpixels`. Translucent ur-gui windows drawn onto an opaque render target still receive
+LCD text because blending reads the actual pixels beneath them.
 
-Translucent ur-gui windows on an opaque target still get LCD text: the blend
-reads the real pixels underneath.
+### Gamma-aware coverage correction
 
-### Gamma
+Standard UI framebuffers blend directly in sRGB-encoded color rather than linear light. Blending raw
+coverage linearly in sRGB darkens half-covered pixels, making light text on dark backgrounds appear
+too thin and dark text on light backgrounds appear too heavy. Switching the entire framebuffer to
+linear blending would alter how all translucent UI colors compose, and host render loops often
+control the target format anyway.
 
-Coverage says how much of a pixel a glyph covers. Blending that linearly in
-sRGB-encoded color, which is what a UI does when it draws into an ordinary
-framebuffer, gives pixels that are half covered too little light. Light text on
-a dark background comes out too thin, and dark text on a light one heavier than
-it was designed. Blending in linear light would be correct, but changes how every
-translucent color in the UI composes, and a host application does not always let
-us choose the framebuffer format.
+Following Skia, DirectWrite, and WebRender, ur-gui keeps framebuffer-space blending and remaps text
+coverage in the fragment shader as a function of foreground luminance so text weight matches across
+light and dark backgrounds. Two parameters in `DrawData::text_gamma` (`Context::set_text_gamma`)
+tune the curve:
 
-ur-gui keeps blending in the framebuffer's own encoding and corrects coverage
-instead, the way Skia, DirectWrite and WebRender do: coverage is remapped as a
-function of the text color's luminance so the result approximates a linear-light
-blend. Two controls shape the curve:
+- `gamma`: display gamma exponent to compensate for (`1.0` disables correction; `2.2` is full
+  physical compensation).
+- `contrast`: extra boost for dark text to keep small body text legible and solid.
 
-- `gamma`: the exponent of the display that is corrected for. 1 is no
-  correction, 2.2 all of it.
-- `contrast`: extra weight for dark text, which is what makes small text read
-  as solid.
-
-For text of luminance *t*, the background is taken to be its opposite,
-*b* = 1 − *t*. With coverage *c*:
+For text luminance *t*, assuming contrasting background *b* = 1 − *t* and coverage *c*:
 
 ```
-c'   = c + c (1 - c) * contrast * b^gamma
+c'   = c + c * (1 - c) * contrast * b^gamma
 out  = (b^gamma + (t^gamma - b^gamma) * c') ^ (1 / gamma)
 mask = (out - b) / (t - b)
 ```
 
-The defaults are a gamma of 1.4 and a contrast of 0.5. Measured on Inter at 10
-and 12 px, white text gets 15 to 16% more coverage from that and black text
-stays within 1% of what it had. The full correction would thin black text by 35
-to 40%, which is right for the light but bad for reading. The values are in
-`DrawData::text_gamma`.
+Defaults are `gamma = 1.4` and `contrast = 0.5`. On Inter at 10–12 px, this adds ~15–16% coverage to
+white text while keeping black text within ~1% of uncorrected weight (whereas full 2.2 correction
+thins dark text by 35–40%).
 
-The correction runs in the fragment shader on atlas coverage, not at
-rasterization time. A glyph is rasterized once and looks right in any color,
-including while a color animates, and the atlas does not need a copy per
-color. The cost is that every renderer backend carries the same small shader
-function, which the backend contract provides.
-
-Only text is corrected. The smooth edges of shapes come partly from the atlas and
-partly from vertex colors, which the shader cannot tell from translucency, and
-the two have to look the same.
+Running the correction in the fragment shader lets each glyph live once in the atlas and render
+accurately in any color, including animated text colors. Only text (identified by negative UVs)
+receives this correction; shape edges combine atlas and vertex-alpha fringes and remain uncorrected
+so both stay consistent.
 
 ### Color glyphs
 
-Color glyphs go to a separate atlas page that holds color rather than coverage
-and are drawn without tinting (text alpha still applies, and gradients do not). The formats, in the
-order in which they are preferred:
+Color glyphs live on dedicated premultiplied-RGBA atlas pages and render without color tinting
+(vertex alpha still applies; gradients do not). Format priority:
 
-1. COLR v1 and v0: layers, gradients, transforms and compositing. skrifa walks through the
-   painting, and a small compositor over the coverage rasterizer (`text::color`) draws it, with all
-   modes that the format has.
-2. Bitmap strikes (sbix, CBDT): decoded, and averaged down to the size of the text.
+1. **COLR v1 / v0:** layers, gradients, transforms, and blend modes walked via `skrifa` and
+   composited by a small CPU compositor in `text::color`.
+2. **Bitmap strikes (`sbix`, `CBDT`):** decoded and box-downsampled to the requested size.
 
-Images without color (EBDT) are only used for glyphs that have no outline. SVG is not supported.
-
-Parts of a COLR glyph can be in the color of the text. They are gray here: a glyph is rasterized
-once and not for each color, and the shader could not tell these parts from the others.
+Monochrome bitmap strikes (`EBDT`) are used only when a glyph has no vector outline. SVG glyphs are
+not supported. COLR layers that reference the foreground text color are rasterized as neutral grey
+because each color glyph is cached independently of text color.
 
 ## Atlas
 
-- **Texel coordinates.** Vertices refer to the atlas in texels, not in fractions
-  of its size, and nothing in it moves while a frame is built. So it can grow in
-  the middle of a frame without invalidating what has been drawn before. Upstream
-  moves everything and keeps the old texture for another frame.
-- **On demand.** Glyphs are rasterized the first time they are drawn. Nothing
-  is built up front and there are no glyph ranges to declare.
-- **Key.** A cached glyph is identified by face, glyph id, size (26.6), subpixel
-  bin, hinting and antialiasing. A face includes variation coordinates
-  and synthesis. Glyph ids, not codepoints, because shaping produces glyph ids.
-- **Pages.** Coverage pages hold greyscale and LCD masks. They are R8 to begin with, and
-  become RGBA8 with the first LCD glyph. Like growing, that leaves what was drawn before valid.
-  Color pages hold color glyphs, and only exist if there are any. A page grows until it
-  reaches the renderer's maximum texture size, then another is added.
-- **Packing.** A skyline packer written for the atlas replaces stb_rect_pack.
-- **Eviction.** When the atlas is three quarters full at the start of a frame,
-  sizes and faces that were not used in the last one are dropped, if that frees
-  at least a fifth of it, and the rest is packed anew.
-- **Uploads.** Changed rectangles are sent to the renderer as texture updates,
-  never the whole texture ([backends.md](backends.md)). Only growing and
-  repacking, which are rare, make a new one.
-- **Other content.** The atlas also holds the white pixel, antialiased line
-  textures, the shadow falloff ramp, and rectangles the application reserves
-  (`Atlas::insert`, or `Atlas::insert_color` for something with colors of its own).
+- **Texel UVs:** vertices address atlas entries in texels rather than normalized `[0, 1]`
+  coordinates, and packed rectangles never relocate mid-frame. Growing a page mid-frame therefore
+  never invalidates earlier draw commands (unlike upstream, which reallocates and keeps the previous
+  texture alive for a frame).
+- **On-demand rasterization:** glyphs are rasterized on first draw with no upfront glyph-range
+  declaration.
+- **Cache key:** `(face, glyph_id, 26.6 size, subpixel_bin, hinting, antialiasing)`, where `face`
+  encodes variation coordinates and synthesis parameters. Keying by glyph ID rather than codepoint
+  is required for shaped text.
+- **Pages:** coverage pages start as `R8` and promote to `RGBA8` when the first LCD glyph is
+  inserted (also without invalidating earlier geometry). Color pages are allocated lazily when color
+  glyphs appear. Each page grows up to `RendererCapabilities::max_texture_size` (capped at 8192)
+  before allocating an additional page.
+- **Packing:** uses a custom skyline packer (`text::skyline`) instead of `stb_rect_pack`.
+- **Eviction:** at frame start, if a texture kind exceeds 75% capacity and dropping unused strikes
+  (plus dead space) frees more than 20% of used area, unused entries are removed and remaining pages
+  are repacked.
+- **Incremental uploads:** new glyphs generate partial rectangle updates ([backends.md](backends.md));
+  full uploads occur only on initial creation, growth, or repack.
+- **Auxiliary contents:** the first coverage page also stores the white pixel, prebaked antialiased
+  line and corner textures, the shadow falloff ramp, and custom user rectangles reserved via
+  `Atlas::insert` / `Atlas::insert_color`.
 
-## What became of `ImFontConfig`
+## `ImFontConfig` mapping
 
-| Upstream | ur-gui |
+| Dear ImGui | ur-gui |
 | --- | --- |
-| `FontData`, `FontNo` | Font data added to the collection; face index. |
-| `MergeMode`, `GlyphRanges`, `GlyphExcludeRanges` | Family stacks, automatic fallback, optional codepoint range per stack entry. |
-| `SizePixels` | Size is chosen at use time. |
-| `PixelSnapH` | `round_advances`. |
-| `OversampleH`, `OversampleV` | Gone. Subpixel bins do this properly. |
-| `GlyphOffset`, `GlyphMinAdvanceX`, `GlyphMaxAdvanceX`, `GlyphExtraAdvanceX` | Kept per stack entry (offset, advance clamp for icon fonts, letter spacing). |
-| `RasterizerMultiply` | `gamma` and `contrast`. |
-| `RasterizerDensity` | The viewport scale factor, applied automatically. |
-| `EllipsisChar` | Kept. |
-| FreeType flags: `NoHinting`, `LightHinting`, `MonoHinting`, `NoAutoHint`, `ForceAutoHint` | `Hinting` mode and hint engine choice. |
-| FreeType flags: `Bold`, `Oblique` | Font style, with synthesis when needed. |
-| FreeType flag: `Monochrome` | `Antialiasing::None`. |
-| FreeType flags: `LoadColor`, `Bitmap` | Always on. |
-
-## Stages
-
-Text lands in this order. Each stage leaves text usable.
-
-1. *Done.* Fonts from data, from the system by name, and the system UI default;
-   greyscale rasterizing with vertical hinting; 26.6 sizes; subpixel bins; the
-   atlas and texture updates; layout and wrapping with one glyph per codepoint.
-2. *Done.* Gamma correction; full hinting; whole-pixel size and advance options.
-3. *Done.* Shaping and its cache; fallback for scripts that no family in the stack has;
-   weight, width and slant, with variable fonts and synthesized styles; the
-   options per stack entry; Unicode line breaking; right-to-left text on display.
-4. *Done.* LCD antialiasing; antialiasing off.
-5. *Done.* Color glyphs.
-6. *Done.* The cursor and selection in right-to-left text, and grapheme-aware editing.
+| `FontData`, `FontNo` | `Fonts::load` / face index |
+| `MergeMode`, `GlyphRanges`, `GlyphExcludeRanges` | Family stacks, automatic fallback, `FontEntry::range` |
+| `SizePixels` | Specified at draw/scope time |
+| `PixelSnapH` | `Font::round_advances` |
+| `OversampleH`, `OversampleV` | Replaced by horizontal subpixel bins |
+| `GlyphOffset`, `GlyphMinAdvanceX`, `GlyphMaxAdvanceX`, `GlyphExtraAdvanceX` | `FontEntry` methods (`offset`, `min_advance`, `max_advance`, `letter_spacing`) |
+| `RasterizerMultiply` | `TextGamma` (`gamma`, `contrast`) |
+| `RasterizerDensity` | Applied automatically from viewport scale factor |
+| `EllipsisChar` | Preserved |
+| FreeType flags (`NoHinting`, `LightHinting`, `MonoHinting`, `NoAutoHint`, `ForceAutoHint`) | `Hinting` and `HintEngine` |
+| FreeType flags (`Bold`, `Oblique`) | Style scopes / `Font` weight & italic, with synthesis fallback |
+| FreeType flag `Monochrome` | `Antialiasing::None` |
+| FreeType flags (`LoadColor`, `Bitmap`) | Always enabled |

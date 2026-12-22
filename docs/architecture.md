@@ -1,6 +1,6 @@
 # Architecture
 
-## Layers
+## Layering
 
 ```
 application UI code
@@ -14,53 +14,53 @@ application UI code
  (ur-gui-winit)                (ur-gui-wgpu, ur-gui-ash)
 ```
 
-The core never opens a window, never touches a GPU and never owns the event
-loop. That is what lets it run inside someone else's render loop. Everything
-that crosses the boundary is plain data, described in [backends.md](backends.md).
+The core crate never creates windows, owns an event loop, or talks to a GPU. That separation makes
+it straightforward to embed ur-gui inside an existing game or engine render loop. Everything
+crossing the boundary is plain data; see [backends.md](backends.md) for the full contract.
 
 ## Core modules
 
-Lower entries may use higher ones, never the reverse. The exception is `debug::Entry`: with it, each
-part of the crate describes its own state for the debug window, so that its fields can stay private.
+Dependencies flow strictly downward in this table: lower modules may depend on higher ones, never
+the reverse. The single exception is `debug::Entry`, which allows each subsystem to format its own
+state for the debug window while keeping its fields private.
 
-| Module | Contents | Upstream origin |
+| Module | Contents | Upstream equivalent |
 | --- | --- | --- |
-| `math` | `Vec2`, `Rect`, `Color`, `Dir`, geometry, 26.6 fixed point | `ImVec2`, `ImRect`, `ImColor`, helpers |
-| `id` | `Id`, hashing, `Storage`, the ID stack | ID STACK |
-| `texture` | `TextureId`, texture data and update requests | Texture API |
-| `text` | Fonts, shaping, rasterizing, atlas, text layout ([text.md](text.md)) | `ImFont*`, replaced almost entirely |
+| `math` | `Vec2`, `Rect`, `Color`, `Dir`, geometry helpers, 26.6 fixed point | `ImVec2`, `ImRect`, `ImColor`, math helpers |
+| `id` | `Id`, hashing, `Storage`, ID stack | ID stack |
+| `texture` | `TextureId`, pixel buffers, texture update requests | Texture API |
+| `text` | Fonts, shaping, rasterization, atlas, text layout ([text.md](text.md)) | `ImFont*` (rewritten) |
 | `draw` | `Painter`, `DrawList`, tessellation, shadows, gradients, `DrawData` ([rendering.md](rendering.md)) | `imgui_draw.cpp` |
-| `style` | `Style`, colors, style variables, themes | STYLING |
-| `input` | Events, mouse and key state, shortcut routing | INPUTS |
-| `anim` | Per-ID animation state | new |
-| `context` | `Context`, `Ui`, configuration, frame lifecycle, repaint requests, settings persistence | MAIN CODE, SETTINGS |
-| `scopes` | IDs, colors, style and fonts for the content of a closure | ID STACK, STYLING |
-| `item` | Submitting items, the hovered, active and focused item | ITEM SUBMISSION, MAIN CODE |
-| `window` | Windows, child windows, focus, z-order, scrolling | MAIN CODE, WINDOW FOCUS, SCROLLING |
-| `layout` | Cursor, lines, groups, item sizes | LAYOUT |
+| `style` | `Style`, colors, `StyleVar`, theme presets | Styling |
+| `input` | Input events, mouse/keyboard state, shortcut routing | Inputs |
+| `anim` | Per-ID animation state | New |
+| `context` | `Context`, `Ui`, `Config`, frame lifecycle, repaint hints, settings persistence | Main code, settings |
+| `scopes` | Closure-scoped IDs, colors, style vars, fonts, and clip rects | ID stack, styling |
+| `item` | Item submission and hover/active/focus tracking | Item submission, main code |
+| `window` | Windows, child windows, focus, z-order, scrolling | Main code, window focus, scrolling |
+| `layout` | Layout cursor, lines, groups, item sizing | Layout |
 | `widgets` | One submodule per widget family | `imgui_widgets.cpp` |
 | `tables` | Tables | `imgui_tables.cpp` |
-| `popup`, `nav`, `dragdrop`, `multiselect` | As named | matching sections |
-| `docking` | Dock nodes, dock spaces | DOCKING |
-| `viewport` | Viewports, monitors, platform window requests | VIEWPORTS |
-| `debug` | The debug window, the log, where IDs and widgets come from, the interface as text | METRICS, DEBUG LOG, OTHER DEBUG TOOLS, LOGGING |
+| `popup`, `nav`, `dragdrop`, `multiselect` | Popups, keyboard navigation, drag and drop, multi-select | Matching sections |
+| `docking` | Dock nodes and dock spaces | Docking |
+| `viewport` | Viewports, monitors, platform window requests | Viewports |
+| `debug` | Debug window, event log, ID origin tracking, widget picker, text capture | Metrics, debug log, debug tools, logging |
 
-`math`, `id`, `texture`, `text` and `draw` do not depend on `Context`. They are
-usable and testable on their own: a test can build a `DrawList` or rasterize a
-string without creating a UI.
+`math`, `id`, `texture`, `text`, and `draw` have no dependency on `Context`. They can be used and
+tested standalone (for example, building a `DrawList` or rasterizing text without initializing a UI).
 
-The full section-by-section map is in [porting.md](porting.md).
+See [porting.md](porting.md) for the complete section-by-section mapping to Dear ImGui.
 
 ## Context and frame lifecycle
 
-There is no global state. A `Context` owns everything: input state, style,
-fonts, windows, settings. Several contexts can coexist. A context is `Send` but
-used from one thread at a time.
+There is no global state. A `Context` owns all UI state: input, style, fonts, windows, and
+persisted settings. Multiple contexts can coexist independently. `Context` is `Send`, though each
+instance is driven from one thread at a time.
 
 ```rust
 let mut ctx = Context::new();
 
-// Platform backend, as events arrive:
+// Feed events from the platform backend as they arrive:
 ctx.push_event(Event::MouseMove { pos });
 
 // Once per frame:
@@ -68,224 +68,213 @@ ctx.set_display(size, scale);
 let output: &FrameOutput = ctx.frame(|ui| build_ui(ui));
 ```
 
-`Context::frame` does what `NewFrame`, `EndFrame` and `Render` do upstream:
+`Context::frame` combines upstream's `NewFrame`, `EndFrame`, and `Render` into a single scoped call:
 
-1. **Begin.** Drain the input event queue, advance timers and animations,
-   resolve the hovered window and item, update keyboard navigation, docking and
-   viewports, and release font atlas entries that went unused.
-2. **Build.** Run the application closure. Widgets lay themselves out, respond
-   to input and append to draw lists.
-3. **End.** Close open scopes, order windows, assemble draw data per viewport,
-   collect texture requests and platform requests, and compute the repaint
-   hint.
+1. **Begin:** Drain the input event queue, advance timers and animations, resolve hovered windows
+   and items, update keyboard navigation, docking, and viewports, and evict unused atlas entries if
+   needed.
+2. **Build:** Invoke the application closure. Widgets lay themselves out, handle input, and emit
+   geometry into draw lists.
+3. **End:** Finalize state, sort windows by z-order, assemble `DrawData` per viewport, collect
+   texture and platform requests, and compute the repaint hint.
 
-`FrameOutput` carries:
+`FrameOutput` contains:
 
-- draw data for the main viewport, and a list of the other viewports, each with its own,
-- texture create, update and destroy requests,
-- platform requests: the cursor shape, where text is being typed, a link to open, and
-  whether it is time to save the settings,
-- whether the UI wants mouse and keyboard input (so a host can route the rest
-  to its own code),
-- a repaint hint: now, after a delay, or only on the next input
-  ([performance.md](performance.md)).
+- `draw_data` for the main viewport and `viewports` for any external OS viewports,
+- ordered `texture_requests` (create, partial update, destroy),
+- platform requests (`cursor`, `text_input`, `open_url`, `set_mouse_pos`, `save_settings`),
+- `wants_mouse` and `wants_keyboard` flags so the host knows when to ignore UI-consumed input,
+- `repaint`: `Now`, `After(Duration)`, or `Idle` ([performance.md](performance.md)).
 
-It belongs to the context, which reuses its buffers for the next frame. A renderer
-on another thread gets a clone.
+`FrameOutput` is owned by the `Context`, which reuses its backing buffers across frames. A renderer
+running on another thread can clone it.
 
-Hosts that cannot wrap a frame in one closure, such as an engine whose systems
-each draw their own windows, use the split form: `ctx.begin_frame()`, then
-`ctx.ui()` wherever something is added, then `ctx.end_frame()`, which returns the
-`FrameOutput`. `Context::frame` is that wrapped in a call.
+For applications that cannot enclose an entire frame in one closure (such as an engine whose
+subsystems submit UI separately), `Context` also provides `begin_frame()`, `ui()`, and
+`end_frame()`. `Context::frame` is a thin wrapper around those three calls.
 
-Time comes from the system's clock unless the host sets it with `ctx.set_time`.
-Animations have a time of their own, which does not include the time spent asleep:
-something that starts to move after an hour without a frame does not jump to its
-end.
+Timestamps default to the system clock unless overridden with `Context::set_time`. Animations
+advance on a separate animation clock that excludes idle sleep time, so an animation starting after
+a long idle period does not jump straight to completion.
 
 ## The `Ui` handle
 
-`Ui` holds the state of the interface: input, style, windows, items. The `Context`
-owns it and only gives it out inside a frame, so with `Context::frame`, calling a
-widget outside of one does not compile. (In the split form, `ctx.ui()` panics.)
-Every scope closure receives the same `&mut Ui`. Builders such as `ui.window("x")`
-borrow the `Ui` until they are shown. The conventions are in [api.md](api.md).
+`Ui` holds the mutable per-frame and persistent subsystem state (input, style, windows, items,
+tables, docking, etc.). `Context` only hands out `&mut Ui` during a frame. With `Context::frame`,
+submitting widgets outside a frame is a compile-time error; with the split API, calling `ctx.ui()`
+outside `begin_frame`/`end_frame` panics.
+
+Scope closures all receive `&mut Ui`. Widget and container builders (such as `ui.window("...")`)
+borrow `Ui` mutably until `.show(...)` consumes them. See [api.md](api.md) for API conventions.
 
 ## Translating ImGui's data structures
 
-ImGui's internals are a graph of raw pointers hanging off one large context
-struct. The port keeps the algorithms and changes the shape of the data:
+Dear ImGui's internals rely heavily on raw pointers into a monolithic context struct. ur-gui keeps
+the underlying algorithms while restructuring the data for safe Rust:
 
-| Upstream | ur-gui |
+| Dear ImGui | ur-gui |
 | --- | --- |
-| Pointers between windows, dock nodes, tables, viewports, tab bars | Typed indices (`WindowIdx`, `TableIdx`, ...) into arenas owned by the context. Dock nodes and tab bars come and go, and are referred to by ID. Windows are never freed, but one that is not shown for a minute gives back its buffers. |
-| `ImGuiContext`, one struct with several hundred fields | `Ui` composed of per-subsystem state structs (`Input`, `Items`, `Windows`, `Animations`, ...). Internal functions take the pieces they need, so the borrow checker can see that they are disjoint. |
-| `ImGuiWindowTempData` (`window->DC`) | `LayoutState`, per window. |
-| Push/pop stacks (style, font, clip rect, item flags) | Local variables of the functions that take closures. Only IDs and windows need a stack: `Vec`s that keep their capacity across frames. |
-| `ImGuiNextWindowData`, `ImGuiNextItemData` | Builders, which pass on what was set as an argument. |
-| `ImGuiStorage` | `Storage`, a typed map from `Id` to a value. |
-| `ImGuiDataType` plus `void*` | A sealed `Scalar` trait implemented for the integer and float types. |
-| C callbacks with `void* user_data` | Closures. |
-| Settings handlers (function pointer tables) | A `SettingsHandler` trait. |
-| `ImVector`, `ImPool`, `ImChunkStream`, `ImSpan` | `Vec`, slabs, slices. |
+| Raw pointers between windows, dock nodes, tables, viewports, tab bars | Typed arena indices (`WindowIdx`, `TableIdx`, ...) owned by `Ui`. Transient structures (dock nodes, tab bars) are addressed by `Id`. Windows stay allocated in the arena, but reclaim their buffers after being hidden for `Config::memory_compact_delay` (default 60 s). |
+| Monolithic `ImGuiContext` with hundreds of fields | `Ui` composed of per-subsystem structs (`Input`, `Items`, `Windows`, `Animations`, ...). Internal functions borrow only the subsystems they need so disjoint borrows check cleanly. |
+| `ImGuiWindowTempData` (`window->DC`) | Per-window `LayoutState`. |
+| Push/pop stacks (style, font, clip rect, item flags) | Saved in local variables inside closure-scoped helpers. Only IDs and active windows require explicit `Vec` stacks (whose capacity is reused across frames). |
+| `ImGuiNextWindowData`, `ImGuiNextItemData` | Builder structs passed directly to the window or widget. |
+| `ImGuiStorage` | `Storage`, a type-erased map from `Id` to arbitrary `Send + 'static` values. |
+| `ImGuiDataType` + `void*` | Sealed `Scalar` / `ScalarValue` traits implemented for integer, float, and fixed-size array types. |
+| C callbacks with `void* user_data` | Borrowed Rust closures. |
+| Settings handler function-pointer tables | `SettingsHandler` trait. |
+| `ImVector`, `ImPool`, `ImChunkStream`, `ImSpan` | `Vec`, arenas/slabs, and standard slices. |
 
-Rules that hold throughout the core:
+Core invariants enforced across `crates/ur-gui`:
 
-- No `unsafe` (`#![forbid(unsafe_code)]`).
-- No `Rc`, no `RefCell`. Shared access is solved by indices and by splitting
-  state, not by runtime borrow checks.
-  One `Mutex` is there for the debug window: `ui.id` changes nothing, and writes down where an ID comes
-  from if somebody wants to know.
-- No heap allocation in a steady frame. Buffers live in the context and are
-  reused. See [performance.md](performance.md).
+- **No `unsafe`** (`#![forbid(unsafe_code)]`).
+- **No `Rc` or `RefCell`.** Shared state is managed through indices and disjoint struct borrows
+  rather than runtime borrow checking. The lone `Mutex` in the crate is in the debug module so
+  `ui.id` (which takes `&self`) can optionally record ID origins when the debug inspector is open.
+- **Zero steady-state heap allocations.** Buffers live in the `Context` and retain their capacity
+  across frames ([performance.md](performance.md)).
 
 ## Coordinates and DPI
 
-All API coordinates and sizes are in logical pixels, and positions count from the upper left
-corner of the main viewport. Each viewport has a scale
-factor. Layout happens in logical pixels; glyphs are rasterized at physical
-size, and glyph quads and antialiasing fringes are aligned to the physical
-pixel grid. A window dragged to a monitor with a different scale is laid out
-the same and rasterized again at the new density.
+All API coordinates and sizes use logical pixels, measured from the top-left corner of the main
+viewport. Each viewport carries its own scale factor (physical pixels per logical pixel).
 
-Everything a layout consists of is a whole number of physical pixels: sizes from
-the style are rounded at the start of a frame, and positions when they are
-computed (`math::PixelGrid`). Upstream rounds to logical pixels, which puts edges
-between two physical ones at a scale of, say, 1.25.
+Layout runs in logical pixels while glyphs rasterize at physical size, with glyph quads and
+antialiasing fringes aligned to the physical pixel grid. Dragging a window onto a monitor with a
+different DPI keeps its logical layout intact and re-rasterizes its text at the new density.
 
-This replaces ImGui's mix of per-platform coordinate conventions,
-`FontScaleDpi` and `ConfigDpiScaleFonts`.
+To keep borders and controls crisp at fractional scales (such as 1.25× or 1.5×), `math::PixelGrid`
+rounds style dimensions at the start of each frame and snaps computed layout coordinates to whole
+physical pixels. Upstream rounds to logical pixels, which can leave edges straddling physical pixels
+at fractional scales.
 
-## Windows of all kinds
+This model replaces ImGui's platform-specific coordinate conventions, `FontScaleDpi`, and
+`ConfigDpiScaleFonts`.
 
-Popups, menus, tooltips and child windows are windows like any other, with a `Role` that
-says what is different about them. Three relations are kept apart, which are one or two in
-upstream:
+## Windows, popups, and hierarchies
 
-- the *parent*, together with which a window is drawn and brought to the front,
-- the *opener*, inside of whose content it was begun; a click there does not close it,
-- the *root*, the window at the top that it is a part of. A docked window is one by itself,
-  since it has the focus and its shortcuts on its own. The *dock root* is the one that it is
-  docked in, which is what is moved and brought to the front.
+Popups, menus, tooltips, and child windows share the same underlying window type, differentiated by
+a `Role`. ur-gui tracks three distinct window relationships that upstream partly conflates:
 
-Open popups form a stack. `Popups::depth` is how many of them are being added to, so the
-entry at that place is the one that `ui.popup` would show.
+- **Parent:** the window a child or popup is drawn with and brought to front alongside.
+- **Opener:** the window whose content opened a popup; clicks inside it do not dismiss the popup.
+- **Root:** the top-level window for focus and shortcut routing. Each docked window is its own root
+  so it owns its own focus and shortcuts, while its **dock root** is the enclosing host window that
+  is dragged and raised as a unit.
+
+Active popups live on a stack; `Popups::depth` tracks the current nesting level while submitting
+popup content.
 
 ## Docking
 
-A *node* is a place for windows. It has either windows, which are its tabs, or two other nodes
-next to each other. The outermost node of such a tree is a dock space, or it is floating. A
-floating node has a window of its own around it, except if there is only one window in it: that
-one looks as if it was not docked at all.
+Docking is built from a binary tree of **dock nodes**. Each node either holds a tab bar of docked
+windows or splits space between two child nodes. A root node is either anchored inside a dock space
+or floating; floating nodes get a host window unless they contain only a single window (in which
+case that window renders normally as an undocked floating window).
 
-Nodes are updated before the windows in them begin, at the start of the frame or where the dock
-space is. This is also when the tabs are drawn. A window then finds out where it is: it takes
-the place of its node, and leaves out its title bar. Since the node was there first, its
-decorations and the backgrounds of the windows are drawn into two channels of the draw list of
-the window around it, which are merged at the end of the frame.
+Dock nodes are updated (and their tab bars drawn) before their docked windows run, either at frame
+start or where `ui.dock_space` is called. When each docked window runs, it adopts its node's
+bounds and suppresses its own title bar. Because node chrome is emitted before window contents, the
+host draw list uses channels to layer backgrounds and decorations properly before merging them at
+frame end.
 
-Docking and undocking are requests that take effect at the start of the next frame, because the
-nodes have to stay the same while windows are being added.
+Dock and undock operations are queued and applied at the start of the next frame so the node tree
+remains stable throughout frame submission. Closed windows remember their node ID, and empty nodes
+remain alive during a session so reopened windows return to their previous slot. Unreferenced empty
+nodes are pruned when saving settings. Debug builds validate dock tree invariants after every frame.
 
-A window remembers its node by its ID when it is closed, and nodes stay when there is no window
-in them, so that everything comes back to its place. Only when they are saved are those left out
-that no window remembers. In debug builds, the nodes are checked after each frame.
+## Multi-viewport
 
-## Viewports
+Each viewport corresponds to an OS window. A ur-gui window either renders into the main viewport or
+gets its own external viewport (shared with its children, docked siblings, and any popups that fit
+inside it). Viewport assignment runs in two passes: an initial decision before layout based on the
+previous frame, followed by a refinement once the window's final size is known.
 
-A viewport is a window of the operating system. A window of ur-gui either is in the main one, or
-in one that is there for it, along with its child windows, what is docked in it, and popups that
-fit into it. Which one is decided when it begins, in two steps: before the layout, going by the last
-frame, and once the size is known, since only then can it turn out not to fit.
+Because coordinates remain relative to the main viewport's origin, most core code is unaware of
+which OS window a widget lives in. The main viewport-dependent property is scale factor: when a
+window enters a viewport with a different DPI, the style grid and font density switch to that
+viewport's scale and restore on exit. Viewport scale factors only update between frames.
 
-Everything keeps counting from the main viewport, so hardly any code has to know about viewports.
-What does depend on the viewport is the scale. A window in one with another scale has the style and
-the font put on the pixels of that when it begins, and gets back the ones from before when it ends.
-The scale of a viewport only changes between frames.
-
-Viewports have IDs of their own. Upstream uses that of the window, and changes it when another
-window takes over. That happens when windows are docked together or all but one are pulled out: the
-window of the system stays, and with it the mouse button that is held in it.
-
-What a platform has to do is in [backends.md](backends.md).
+Viewports have stable `ViewportId`s independent of window IDs. When docking or undocking transfers
+ownership of an OS window from one ur-gui window to another, the underlying OS window (and any active
+mouse capture on it) stays intact. See [backends.md](backends.md) for the platform integration details.
 
 ## Tables
 
-A table that scrolls has a child window for its rows, any other one adds them to the window
-that it is in. Everything about the columns is known when it begins, so the layout is complete
-before the first row. The height of a row is only known at its end, which is when its
-background is drawn, into a channel of the draw list below the content.
+Scrollable tables wrap their rows in a child window; non-scrolling tables emit rows directly into
+the enclosing window. Column definitions are passed up front, so horizontal column layout is fully
+resolved before the first row begins. Row heights are determined at the end of each row, at which
+point row backgrounds are emitted into a draw channel beneath the cell content.
 
-How wide the content of a column is comes from the last frame, like the size of a window that
-fits its content. A table asks for another frame until that has settled.
+Auto-sized column widths lag by one frame (like auto-sizing windows), and the table requests an
+additional frame until widths settle.
 
-Each column cuts off its content, but the draw calls do not add up: a column has a channel of
-its own, and those whose content has stayed inside are merged at the end, with one clip
-rectangle for all of them.
+Each column clips its contents into its own draw-list channel. At the end of the table, columns whose
+geometry stayed within their column bounds are merged under a single shared clip rectangle to
+minimize draw calls.
 
-What the user has done with a table is kept in its state for as long as the application runs,
-and only written out along with the settings. Columns are recognized by their names, so they
-may be added, removed and moved between two versions of an application, or two frames.
+User customizations (column order, visibility, widths, and sort state) persist in memory for the
+lifetime of the context and serialize into settings. Columns are matched by name so applications can
+add, remove, or reorder columns cleanly across versions or frames.
 
 ## Keyboard navigation
 
-A key becomes a request at the start of a frame, such as "the next item to the right".
-While items are submitted, each one compares itself with the best answer so far, and the
-start of the next frame moves the focus there. That takes a frame longer than the mouse, but
-nothing has to remember where all the items are.
+Navigation keys generate a directional request at the start of a frame (e.g., move focus right).
+During frame submission, each focusable item scores itself against the best candidate so far, and
+focus moves to the winner at the start of the next frame. This adds one frame of latency compared to
+mouse hover, but avoids storing a retained widget tree.
 
-Items that take part in a selection share a *focus scope*. It tells whether a move stayed
-within the list, which is what makes Shift with an arrow key select a range.
+Items participating in a multi-select list share a focus scope, allowing Shift+Arrow navigation to
+extend range selections reliably within the list.
 
 ## Clipboard
 
-The core asks a `Clipboard` that the application passes in with `Context::set_clipboard`,
-because pasting needs the answer at once. Without one, copying works within the
-application.
+Clipboard reads must return synchronously during a frame (for paste handling), so the core calls a
+user-supplied `Clipboard` trait object registered via `Context::set_clipboard`. When no platform
+clipboard is registered, copy and paste fall back to an in-memory buffer internal to the context.
 
-## Errors
+## Error handling
 
-- Programmer mistakes that depend on nothing but the code (an empty label at the
-  root of a window, a table column call outside a table) panic in debug builds with
-  a message that names the mistake. In release builds they are recovered from.
-- Several widgets with the same ID may only happen with certain data, so they do not
-  end the program. When the mouse is over one, all of them are outlined and a
-  message says what to do. `Config::highlight_id_conflicts` controls this. It is on
-  in debug builds.
-- Operations that can fail for outside reasons, such as loading a font file,
-  return `Result`.
-- Widget calls never return `Result`.
+- **Programmer errors** that depend purely on code structure (such as an empty label at the root of
+  a window or calling table-cell methods outside a table) panic in debug builds with a descriptive
+  message and recover gracefully in release builds.
+- **Duplicate widget IDs** can depend on runtime data and therefore never panic. When
+  `Config::highlight_id_conflicts` is enabled (the default in debug builds), hovering a colliding
+  widget outlines all conflicting items and displays a diagnostic tooltip.
+- **Fallible external operations** (such as loading font data) return `Result`.
+- **Widget calls** never return `Result`.
 
-## Finding out what is going on
+## Debug inspection
 
-`ui.debug_window(&mut open)` shows the state of everything. What it does not cost while it is closed
-is what decided how it works:
+`ui.debug_window(&mut open)` opens a tabbed inspector designed to incur zero overhead when closed:
 
-- **State** is described when a tab is visible: each module turns its own into lines of text
-  (`Entry`), which do not borrow anything, so the window can be drawn while looking at it.
-- **Where a widget comes from.** An ID is a hash, and does not tell what it was made of. While the tab
-  about items is visible, all IDs of a frame are written down along with their scope and the label or
-  key. For the place in the source code, `ui.pick_item()` lets the user click a widget. In the next
-  frame, the call stack is captured when that ID comes along, and what is not code of the application
-  is left out. For all other items this takes one comparison, and only while something is wanted.
-- **The log** has a line for what ur-gui decides: which window gets the focus, which item is in use,
-  what is docked. `Context::set_log` chooses the kinds of events, and nothing is formatted for others.
-- **What was drawn** is a copy of the last frame, made only while somebody looks at it.
+- **Subsystem inspection:** Only the currently visible tab collects data; each module builds owned
+  `debug::Entry` lines so the debug window can render live state without borrow conflicts.
+- **ID and source lookup:** When the Items tab is open, the context records every ID generated in
+  the frame alongside its scope and label. Triggering `ui.pick_item()` lets you click any widget; on
+  the following frame, matching that ID captures a backtrace filtered to application frames. For
+  every non-matching item, the check is a single ID comparison, active only while picking.
+- **Event log:** `Context::set_log` filters which internal events (focus changes, activation,
+  docking, etc.) are recorded; disabled categories perform no string formatting.
+- **Draw-list inspector:** Copies the previous frame's draw data only while the draw inspector tab
+  is open.
 
 ## Settings persistence
 
-The context saves and loads window positions, sizes, collapsed state, what the user has
-done to the columns of tables, and how windows are docked, as text in the spirit of `imgui.ini`. The core
-produces and consumes a string (`Context::save_settings`, `load_settings`); where
-it is stored is up to the host. `FrameOutput::save_settings` tells when: some
-seconds after the user has changed something. What a window does by itself, such as
-fitting its content, is no reason to save. With `Config::settings_kept_days`, windows and tables that
-have not been shown for so long are forgotten, which is for names that never come again.
+`Context::save_settings` and `Context::load_settings` serialize and restore window geometry,
+collapsed state, table customizations, and dock layouts using an INI-like text format similar to
+`imgui.ini`. The core only deals in strings; reading and writing files is up to the host.
 
-The application adds sections of its own with a `SettingsHandler`.
+`FrameOutput::save_settings` becomes `true` once after a short debounce window following user edits
+(`Config::settings_save_delay`, default 5 s). Automatic layout adjustments (such as content fitting)
+do not trigger a save. Setting `Config::settings_kept_days` automatically expires entries for
+windows and tables that have not appeared within the configured window (useful for dynamic
+document-named windows).
+
+Applications can persist custom sections by registering a `SettingsHandler`.
 
 ## Threading
 
-Building the UI is single-threaded. `FrameOutput` is `Send` and can be cloned,
-so rendering may run on another thread. Requesting a
-repaint from another thread goes through a clonable `RepaintHandle`.
+UI submission is single-threaded. `FrameOutput` is `Send` and `Clone`, allowing rendering to run on
+a dedicated render thread. Background threads can wake an idle event loop via a clonable
+`RepaintHandle` obtained from `Context::repaint_handle()`.

@@ -1,191 +1,172 @@
 # Performance
 
-Three goals, in the order they constrain the design:
+Performance design is guided by three priorities:
 
-1. **Low CPU per frame.** Building a frame costs no more than C++ Dear ImGui
-   for the same UI, and a steady frame allocates nothing.
-2. **Lean GPU output.** Few draw calls, few vertices, no redundant uploads.
-3. **Idle when nothing changes.** The application can sleep until there is
-   something to draw.
+1. **Low CPU cost per frame:** match or beat C++ Dear ImGui for equivalent UIs, with zero heap
+   allocations in steady-state frames.
+2. **Lean GPU submission:** minimal draw calls, compact vertex/index buffers, and incremental
+   texture uploads.
+3. **True idle sleeping:** tell the host when the next frame is needed so inactive tools burn no CPU
+   or GPU cycles.
 
-Not drawing what has not [changed](#dirty-region-rendering) is a fourth step, which an application
-can turn on. Build time and binary size are not goals; dependencies are still expected to earn
-their place.
+Applications can also opt into [dirty-region rendering](#dirty-region-rendering) to skip redrawing
+unchanged frames or repaint only modified regions. Compile times and binary size are not primary
+targets, though dependencies are kept lean.
 
 ## CPU per frame
 
-An immediate-mode UI rebuilds everything every frame, so the per-item cost is
-what matters.
+Because an immediate-mode UI traverses its widgets every frame, per-widget overhead dominates:
 
-- **No allocation in a steady frame.** Vertex and index buffers, the stacks,
-  window state, the text scratch buffer and the caches all live in the context
-  and keep their capacity. A frame that shows the same UI as the last one does
-  not touch the allocator. A test with a counting allocator enforces this.
-- **Skip what is not visible.** As upstream, an item outside the clip rectangle
-  is sized and then skipped, and the list clipper avoids submitting off-screen
-  rows at all.
-- **Cache text.** Shaping is the one thing ur-gui does per string that ImGui
-  does not. The cache of paragraphs makes a repeated string a hash lookup and a copy
-  of its vertices, and measuring and drawing share the entry ([text.md](text.md)).
-  Labels are at the same address in every frame, so not even the hash is needed to find them.
-- **Do not compute the same shape twice.** Rounded corners are in the atlas. Circles, arrows, check
-  marks, resize grips and small shadows are kept as triangles once they were drawn twice, and so is
-  the shadow around windows. What is left is to move them.
-- **Skip whole groups.** Several numbers next to each other that are out of sight take their space as
-  one, unless the keyboard is about to go there. That is most of a long list of properties.
-- **Write once.** Vertices go right into the buffer. An array of them on the stack looks as if it was
-  faster, but the processor cannot copy it before it is complete, which takes longer than all the rest.
-- **Compact, index-linked state.** Windows and tables sit in arenas
-  and refer to each other by index. Per-frame layout state is kept apart from
-  rarely touched fields.
-- **Cheap IDs.** Hashing a label is on the path of every widget; the hash is
-  chosen for speed on short strings.
+- **Zero steady-state allocations:** vertex/index buffers, stacks, window state, text scratch
+  buffers, and caches live in `Context` and retain capacity across frames. A counting-allocator
+  test verifies that steady frames perform zero allocations.
+- **Visibility culling:** items outside the active clip rectangle are sized and skipped early, and
+  `ui.clipper` skips off-screen list and table rows completely.
+- **Text caching:** shaping is the major per-string step ur-gui performs that ImGui does not. A
+  paragraph cache reduces repeated text to a cache lookup and quad emission, shared between
+  measurement and drawing ([text.md](text.md)). Static labels at consistent pointer addresses also
+  hit a small address-indexed fast path, skipping string hashing altogether.
+- **Cached primitive geometry:** small rounded corners are prebaked in the atlas. Repeated shapes
+  (circles, arrows, checkmarks, resize grips, and shadows) cache their triangulated vertices after
+  their second use and simply translate on subsequent frames.
+- **Grouped culling:** off-screen multi-component widgets (such as 3-component drags/inputs in long
+  property lists) advance layout as a single unit when keyboard navigation isn't targeting them.
+- **Direct vertex writes:** geometry writes straight into the draw list's vertex buffer without
+  intermediate stack arrays.
+- **Arena-indexed state:** windows and tables live in arenas addressed by typed indices, with hot
+  per-frame layout state separated from cold fields.
+- **Fast ID hashing:** widget IDs use a hash function tuned for short strings.
 
 ## GPU output
 
-- **Batching.** Draw commands merge when clip rectangle and texture match.
-  Shapes, text, lines and shadows share one coverage atlas page, so they do
-  not break batches. Only color glyphs, application images and callbacks do.
-- **No extra pipelines.** Shadows and gradients are meshes on the same pipeline
-  ([rendering.md](rendering.md)).
-- **Small buffers.** 20-byte vertices and 16-bit indices with a base vertex.
-- **Partial texture updates.** New glyphs upload as rectangles. The atlas is
-  only uploaded whole when it grows or is repacked.
+- **Aggressive batching:** consecutive draw commands sharing the same clip rectangle and texture
+  merge automatically. Shapes, lines, shadows, and monochrome/LCD text all sample the same coverage
+  atlas page; only color glyphs, application textures, and draw callbacks break batches.
+- **Single pipeline:** shadows and gradients tessellate on the CPU and render through the same
+  pipeline as everything else ([rendering.md](rendering.md)).
+- **Compact buffers:** 20-byte vertices and 16-bit indices with per-command base vertices.
+- **Incremental texture updates:** newly rasterized glyphs upload as dirty sub-rectangles; full
+  atlas uploads happen only on growth or repack.
 
-## Idle
+## Idle mode
 
-Dear ImGui expects to be redrawn every frame forever. For a tool that mostly
-sits there, that is wasted power. ur-gui tells the host when the next frame is
-needed.
+Dear ImGui assumes a continuous render loop. For desktop tools and editors that spend most of their
+time waiting for user input, continuous redraws waste power.
 
-Each `FrameOutput` carries a repaint hint:
+Every `FrameOutput` reports a `Repaint` hint:
 
-| Hint | Meaning |
+| Variant | Meaning |
 | --- | --- |
-| `Now` | Draw another frame immediately. |
-| `After(duration)` | Nothing changes until then. Wake at the deadline or on input, whichever is first. |
-| `Idle` | Nothing changes until the next input event. |
+| `Repaint::Now` | Render another frame immediately. |
+| `Repaint::After(Duration)` | Nothing changes until the deadline; wake then or on input, whichever comes first. |
+| `Repaint::Idle` | Nothing changes until the next input event. |
 
 What keeps the UI awake:
 
-- **Input.** Any event schedules a frame, and one more after it. Immediate-mode
-  code reacts a frame late in places (a window sizes itself to content it has
-  just measured; hover state follows layout), so two frames are needed for
-  the picture to settle.
-- **Animation.** A running animation asks for `Now` until it finishes.
-- **Timers.** The text cursor blink, hover delays, buttons that repeat while held
-  and the settings that are about to be saved ask for `After` with their deadline.
-  Keys are repeated by the operating system, whose events come as input.
-- **Unsettled layout.** At the end of a frame, the size of what was added to each
-  window is compared with what the window was laid out for. If they differ, or if a
-  window appeared, disappeared or is about to scroll, there is one more frame.
-- **The application.** `ui.request_repaint()` from UI code, or
-  `RepaintHandle::request()` from any thread, when data changes with no input
-  involved. This is the one obligation idle mode puts on the application.
+- **Input events:** any event schedules a frame plus one follow-up frame so deferred immediate-mode
+  state (auto-sizing windows, hover updates) settles cleanly.
+- **Animations:** active transitions request `Repaint::Now` until complete.
+- **Timers:** text cursor blinking, tooltip hover delays, repeating buttons, and debounced settings
+  saves schedule `Repaint::After` deadlines. (OS key repeats arrive as regular input events.)
+- **Unsettled layout:** if a window's content size changed from the layout size used during the
+  frame, or a window appeared, disappeared, or scrolled, another frame is scheduled.
+- **Application data updates:** when external state changes without user input, call
+  `ui.request_repaint()` from UI code or `RepaintHandle::request()` from any thread.
 
-The test `an_untouched_interface_sleeps`, the one of the same kind for the demo, and
-those for each timer run frames only when asked to, so a deadline that is not
-registered makes them fail.
+Automated tests (`an_untouched_interface_sleeps`, the demo idle test, and per-timer tests) drive
+frames strictly according to `Repaint`, catching any feature that forgets to register a deadline.
 
-A host that renders continuously anyway, such as a game, ignores the hint and
-loses nothing.
-
-Idle mode has to be right from the first widget, because every feature that
-introduces time (a delay, a blink, a transition) must register its deadline.
-It is part of the window-core milestone, not a later add-on.
+Hosts that already render every frame (such as games) can simply ignore `FrameOutput::repaint`.
 
 ## Dirty-region rendering
 
-Idle mode avoids frames that nobody asked for. Many that were asked for are no different from the
-last one all the same: while the mouse moves over the demo, 96 % of them. Others differ in a button
-or a text cursor. With `Config::track_changes`, `DrawData::changes` says what is different.
+Idle mode eliminates unnecessary wakeups, while dirty-region tracking handles frames where input
+arrives without changing the rendered output (for example, moving the mouse over empty areas of the
+demo leaves ~96% of frames visually identical) or where only a single button or text cursor changes.
+Enabling `Config::track_changes` populates `FrameOutput::is_unchanged` and `DrawData::changes`.
 
-An immediate-mode UI has no retained scene to compare, but it does have draw lists:
+Since an immediate-mode UI has no retained scene tree, ur-gui diffs draw lists directly:
 
-1. **Compare.** The buffers of a list and those of the same list in the last frame take turns, so the
-   old ones are still there when a list is complete. Vertices are the same at the start and at the end,
-   or have changed in place, as a color does. What is between is looked at triangle by triangle: one is
-   the same if its indices, its vertices and its clip rectangle are.
-2. **Collect areas.** A changed triangle counts in its old and in its new place. Areas are joined if
-   that does not add much, and at most four remain, which never overlap. A window that has come, gone
-   or changed places with another counts as a whole.
-3. **Fall back to everything** when the viewport, the scale or a texture of ur-gui has changed. New
-   glyphs are such a change, but come only once.
+1. **Buffer comparison:** each draw list double-buffers its geometry across frames. Unchanged
+   prefixes/suffixes and in-place vertex edits (like color changes) are detected quickly; the middle
+   span is compared triangle by triangle (indices, vertices, and clip rectangle).
+2. **Region coalescing:** every changed triangle contributes both its previous and new bounding
+   boxes. Adjacent boxes merge when the extra area is small, capping the output at 4 non-overlapping
+   rectangles. Appearing, disappearing, or reordered windows dirty their entire bounds.
+3. **Full-frame fallback:** viewport resizes, scale changes, or atlas modifications mark the entire
+   viewport dirty (new glyphs trigger this once on first appearance).
 
-What the core cannot know about counts as changed each time: callbacks, and textures of the application
-unless `Context::set_texture_still` was called for them.
+Draw callbacks and application textures are assumed dirty every frame unless marked static via
+`Context::set_texture_still`.
 
-There are two uses for it:
+Dirty tracking enables two optimizations:
 
-- **Not drawing at all.** If `FrameOutput::is_unchanged`, there is nothing to draw and nothing to show.
-  That works with every renderer. It saves the whole way through the driver, the GPU and the
-  compositor, and at least 60 µs of CPU time, which is more than building the frame has taken.
-- **Drawing only the areas.** The renderer for Vulkan can do that with `Renderer::render_changes`, as an
-  image of a swapchain still has what was drawn to it some frames ago. The result is the same to the
-  last bit, which a test checks on every GPU.
+- **Skipping unchanged frames:** when `FrameOutput::is_unchanged` is `true`, no swapchain image
+  needs to be acquired, drawn, or presented. This works with every renderer and saves at least
+  ~60 µs of CPU/driver/compositor work (more than building the frame took).
+- **Partial redraws:** `ur-gui-ash` exposes `Renderer::render_changes` to re-render only the
+  accumulated dirty rects on retained swapchain images, verified bit-exact against full renders on
+  tested GPUs.
 
-It is off by default, because comparing takes time as well, about 5 µs for the 9000 vertices of the
-demo. That is wasted where everything is drawn in each frame anyway, as in a game.
+`Config::track_changes` is disabled by default because diffing adds ~5 µs per frame on the ~9,000
+vertices of the demo, which is wasted for hosts that redraw every frame unconditionally.
 
-What it is worth, for the demo with its style editor, measured with wgpu in microseconds of GPU time:
+GPU frame times (in microseconds) measured via `wgpu` for the demo window plus style editor:
 
-| | NVIDIA RTX 4080 | Intel UHD 770 |
+| Operation | NVIDIA RTX 4080 | Intel UHD 770 |
 | --- | ---: | ---: |
-| All of it, 1920 × 1080 | 18 | 460 |
-| All of it, 3840 × 2160 | 54 | 1160 |
-| An area of 300 × 40 | 5 | 60 to 100 |
-| Copying a picture, 1920 × 1080 | 12 | 430 |
-| Copying a picture, 3840 × 2160 | 35 | 1320 |
+| Full redraw, 1920 × 1080 | 18 | 460 |
+| Full redraw, 3840 × 2160 | 54 | 1160 |
+| Dirty rect (300 × 40) | 5 | 60–100 |
+| Full-frame texture copy, 1920 × 1080 | 12 | 430 |
+| Full-frame texture copy, 3840 × 2160 | 35 | 1320 |
 
-The last two rows are why the renderer for wgpu always draws everything: wgpu clears the images of a
-swapchain, so the picture would have to be kept in a texture and copied, which takes about as long as
-drawing it.
+The final two rows explain why `ur-gui-wgpu` always draws the full frame when changes occur: `wgpu`
+clears swapchain surfaces on acquire, so preserving prior frames would require rendering to an
+offscreen texture and blitting it, costing nearly as much as redrawing directly.
 
 ## Measuring
 
-- **Benchmarks** build frames of representative UIs: many visible widgets, many
-  small windows, a long list of which most is out of sight, a window full of
-  text, many widgets with a value, a long table through the clipper, docked windows, and a long list
-  of properties. The same UIs are built with C++
-  Dear ImGui from `reference/imgui`, which is the baseline for goal 1. All this is
-  in `bench`, a package outside of the workspace, because it needs a C++ compiler:
+- **CPU benchmarks:** `bench/` compares representative UI scenes head-to-head against C++ Dear ImGui
+  from `reference/imgui`. It lives outside the Cargo workspace so normal builds do not require a C++
+  compiler:
 
   ```sh
+  ./scripts/fetch-upstream.sh
   cargo run --release --manifest-path bench/Cargo.toml
   ```
 
-  On a processor with fast and slow cores, keep it on one of them, for example with
-  `taskset -c 2`. Names of scenes as arguments run only those.
-- **Allocation test**: a counting allocator asserts zero allocations across
-  steady frames, without input and while a window is dragged or scrolled, a slider is
-  dragged, a text is edited, a table is scrolled or sorted, windows are docked or outside of the main window, a menu is
-  open or the keyboard moves around. The first time a glyph is drawn is not a steady frame.
-- **Counters**: the time to build a frame, draw calls, vertices, texture uploads and how many texts
-  had to be shaped are shown in the debug window.
-- **Profiles**: `PROFILE=plain` or `PROFILE=default` draws a scene of the benchmark over and over with
-  ur-gui only, for a profiler.
+  On hybrid P/E-core CPUs, pin to a single core (e.g., `taskset -c 2`). Pass scene names as CLI
+  arguments to run a subset.
+- **Profiling:** set `PROFILE=plain` (ImGui style) or `PROFILE=default` (Graphite theme) to loop a
+  ur-gui benchmark scene continuously for a profiler such as `perf`.
+- **Allocation tests:** `crates/ur-gui-test/tests/allocations.rs` uses a counting allocator to
+  assert zero allocations across steady frames, both idle and during active interactions (window
+  drag/scroll, slider drag, text editing, table scroll/sort, docking, multi-viewport, menus, and
+  keyboard navigation).
+- **Runtime counters:** the debug window reports frame build time, draw call counts, vertex counts,
+  texture uploads, and how many paragraphs required shaping.
 
 ### Results
 
-In microseconds per frame on one core of a desktop processor. The first two columns are in the style of
-Dear ImGui, which draws the same with both. The last one is in the default style, which has round
-corners, borders and shadows:
+Median CPU time per frame in microseconds on a single desktop core. `Dear ImGui` and `ur-gui` both
+render using Dear ImGui's style (matching geometry); `Default style` shows ur-gui with its default
+Graphite theme (rounded corners, borders, and drop shadows):
 
-| Scene | Dear ImGui | ur-gui | Ratio | Before | Default style | Before |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 240 visible widgets | 31 | 25 | 0.8 | 1.0 | 45 | 53 |
-| 100 windows | 80 | 66 | 0.8 | 1.0 | 122 | 160 |
-| 5000 buttons, most out of sight | 150 | 152 | 1.0 | 1.1 | 155 | 170 |
-| 4800 characters of text | 26 | 15 | 0.6 | 0.7 | 15 | 17 |
-| 210 sliders, inputs, combo boxes and the like | 54 | 52 | 0.9 | 1.2 | 75 | 91 |
-| 450 visible cells of a table with 100,000 rows | 72 | 57 | 0.8 | 0.8 | 53 | 57 |
-| 48 docked windows, three to a place | 34 | 34 | 1.0 | 1.2 | 34 | 42 |
-| 500 times three numbers, most out of sight | 82 | 59 | 0.7 | | 66 | |
+| Scene | Dear ImGui (µs) | ur-gui (µs) | Ratio | Default style (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| 240 visible widgets | 31 | 25 | 0.8 | 45 |
+| 100 windows | 80 | 66 | 0.8 | 122 |
+| 5,000 buttons (mostly clipped) | 150 | 152 | 1.0 | 155 |
+| 4,800 characters of text | 26 | 15 | 0.6 | 15 |
+| 210 value widgets (sliders, inputs, combos) | 54 | 52 | 0.9 | 75 |
+| 450 visible table cells (100,000-row clipper) | 72 | 57 | 0.8 | 53 |
+| 48 docked windows (16 groups of 3 tabs) | 34 | 34 | 1.0 | 34 |
+| 500 3-component property rows (mostly clipped) | 82 | 59 | 0.7 | 66 |
 
-"Before" is after milestone 12. The demo with its style editor takes 57 µs, and took 84 µs then. Goal 1
-is reached.
+Additional reference numbers:
 
-A shadow takes about 0.15 µs per window.
-
-Text that was not there in the last frames has to be shaped first. That takes about 0.1 µs
-per character for Latin letters and 0.4 µs for Arabic ones.
+- Full demo window with the style editor open: ~57 µs per frame.
+- Window drop shadow: ~0.15 µs per window.
+- Uncached text shaping (first frame a string appears): ~0.1 µs/char for Latin, ~0.4 µs/char for
+  Arabic.

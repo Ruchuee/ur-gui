@@ -1,14 +1,11 @@
-# Public API conventions
+# Public API guide
 
-These rules apply to every widget, so the API stays predictable as the port
-grows. Per-feature APIs are specified when their
-milestone starts, within these rules.
+An overview of ur-gui's API conventions, widget patterns, and how Dear ImGui calls map to ur-gui.
 
-## Scopes are closures
+## Scoped closures
 
-Anything ImGui opens with `Begin*`/`Push*` and closes with `End*`/`Pop*` takes a
-closure. The closing call cannot be forgotten, misordered or skipped by an early
-return.
+Every Dear ImGui `Begin*`/`End*` and `Push*`/`Pop*` pair is a closure-scoped call in ur-gui.
+Scopes cannot be left open, closed out of order, or skipped by an early `return`.
 
 ```rust
 ui.window("Settings").default_size([400.0, 300.0]).show(|ui| {
@@ -18,124 +15,135 @@ ui.window("Settings").default_size([400.0, 300.0]).show(|ui| {
 });
 ```
 
-- Scopes that usually need options return a builder that ends in
-  `.show(|ui| ...)`: `window`, `child`, `table`, `popup`, `modal`, `combo`,
-  `menu`, `tab_bar`, `tab`, `list_box`.
-- Scopes with nothing to configure take the closure directly: `tree_node`,
-  `collapsing_header`, `group`, `tooltip`, `menu_bar`, `disabled`. `TreeNode` is the
-  builder behind the first two.
-- `show` returns `Option<R>` where `R` is the closure's return value. It is
-  `None` when the content was skipped: a collapsed window, a closed tree node, a
-  tab that is not selected. Unlike ImGui there is nothing to call afterwards
-  either way.
-- Push/pop pairs become `with_*`: `ui.with_id(key, |ui| ...)`,
-  `ui.with_color(Col::Text, color, |ui| ...)`,
-  `ui.with_style(StyleVar::FramePadding(p), |ui| ...)`,
-  `ui.with_font(font, size, |ui| ...)`, `ui.with_bold(|ui| ...)`,
-  `ui.with_item_width(w, |ui| ...)`.
+- Containers that commonly take configuration return a builder finalized with `.show(|ui| ...)`:
+  `window`, `child`, `table`, `popup`, `modal`, `combo`, `menu`, `tab_bar`, `tab`, `list_box`.
+- Simpler scopes take the closure directly: `tree_node`, `collapsing_header`, `group`, `tooltip`,
+  `menu_bar`, `disabled`. (`TreeNode` is available as a builder when extra flags are needed.)
+- `.show(...)` returns `Option<R>`, where `R` is the closure's return value. It returns `None` when
+  the body was skipped (a collapsed window, closed tree node, or inactive tab). Unlike ImGui, there
+  is no cleanup call required either way.
+- Temporary state pushes use `with_*`: `ui.with_id(key, |ui| ...)`,
+  `ui.with_color(Col::Text, color, |ui| ...)`, `ui.with_style(StyleVar::FramePadding(p), |ui| ...)`,
+  `ui.with_font(font, size, |ui| ...)`, `ui.with_bold(|ui| ...)`, `ui.with_item_width(w, |ui| ...)`.
 
 ## Window options
 
-What the user can change has two setters:
+User-modifiable window properties have separate default, unconditional, and conditional setters:
 
 ```rust
-// Starts at 400x300. After that, what the user did and what was saved counts.
+// Initial size on first appearance; user resizing and saved settings take precedence afterwards.
 ui.window("Settings").default_size([400.0, 300.0]).show(|ui| ...);
-// Always 400x300.
+
+// Forced to 400x300 every frame.
 ui.window("HUD").size([400.0, 300.0]).show(|ui| ...);
-// Under another condition, here each time the window opens.
+
+// Applied under a specific condition (here, whenever the window appears).
 ui.window("Dialog").size_when(Cond::Appearing, [400.0, 300.0]).show(|ui| ...);
 ```
 
-`default_pos`, `pos` and `pos_when` work the same way, as do `default_collapsed` and
-`collapsed_when`.
+`default_pos` / `pos` / `pos_when` and `default_collapsed` / `collapsed_when` follow the same
+pattern.
 
-How the interface as a whole behaves is in `Config`. Its defaults differ from
-ImGui's in two places: windows are only moved by their title bar
-(`move_windows_from_anywhere`), and the mouse wheel scrolls smoothly
-(`smooth_scrolling`). Touchpads move the content exactly as far as the fingers.
+Global UI behavior lives in `Config`. Two defaults intentionally differ from Dear ImGui: windows
+drag only by their title bar (`move_windows_from_anywhere = false`), and mouse-wheel scrolling is
+smoothed (`smooth_scrolling = true`; touchpad pixel scrolling always tracks fingers 1:1).
 
 ## Leaf widgets
 
-A widget with no children is one call that returns what ImGui returns: `true`
-when it was clicked or its value changed.
+Widgets without children are single method calls returning `true` when activated or changed:
 
 ```rust
-if ui.button("Save") { save(); }
+if ui.button("Save") {
+    save();
+}
 ui.checkbox("Enabled", &mut enabled);
 ui.slider("Scale", &mut scale, 0.5..=2.0);
 ui.input_text("Name", &mut name);
 ```
 
-Options go through the widget's builder type; the short method is the builder
-with defaults.
+For additional options, use the widget's builder type directly; the convenience method on `Ui` simply
+calls the builder with defaults:
 
 ```rust
 Button::new("Save").size([80.0, 0.0]).show(ui);
-Slider::new("Scale", &mut scale, 0.5..=2.0).format("%.2f").logarithmic().show(ui);
+Slider::new("Scale", &mut scale, 0.5..=2.0)
+    .format("%.2f")
+    .logarithmic()
+    .show(ui);
 ```
 
-Builders are `#[must_use]`, so one that is never shown is a compiler warning.
+Builders are marked `#[must_use]`, so constructing one without calling `.show(...)` triggers a
+compiler warning.
 
-State lives in the application and is passed by `&mut`, as in ImGui. Open/close
-state is an option on the builder: `.open(&mut show_settings)` adds a close button,
-and does not show the window while the value is false.
+Application state is passed by `&mut`, as in ImGui. Closeable windows take `.open(&mut show_window)`:
+when `false`, the window is skipped; clicking its close button sets it to `false`.
 
-## Values and text
+## Values and text input
 
 ```rust
 ui.slider("Scale", &mut scale, 0.5..=2.0);
 ui.drag("Position", &mut [x, y, z]);
-ui.input_number("Count", &mut count);          // `ui.input()` is the mouse and the keyboard
-ui.input_text("Name", &mut name);              // true when the text has changed
+ui.input_number("Count", &mut count);     // `ui.input()` accesses mouse/keyboard state
+ui.input_text("Name", &mut name);         // returns true when edited
 
 let search = InputText::new("Search", &mut query).hint("Type here").show(ui);
-if search.submitted { find(&query); }          // Enter
+if search.submitted {
+    find(&query);
+}
 ```
 
-`input_text` changes the `String` while the user is typing, and `input_number` changes the
-number when they are done, unless `ItemFlags::NO_LIVE_EDIT` or `LIVE_EDIT_NUMBERS` say
-otherwise. Callbacks are closures that get a `TextEditor`:
+By default, `input_text` mutates the `String` live on every keystroke, while `input_number` commits
+changes on deactivation or Enter (configurable via `ItemFlags::NO_LIVE_EDIT` and
+`ItemFlags::LIVE_EDIT_NUMBERS`). Text-editing callbacks are borrowed closures receiving a
+`TextEditor`:
 
 ```rust
 InputText::new("Command", &mut command)
     .on_tab(&mut |edit| complete(edit))
-    .on_history(&mut |edit, dir| go_through_history(edit, dir))
+    .on_history(&mut |edit, dir| browse_history(edit, dir))
     .filter(&|c| (c != ' ').then_some(c))
     .show(ui);
 ```
 
-## Choosing
+## Combo boxes and list boxes
 
 ```rust
-// Any value, with a closure that shows the choices.
+// Arbitrary value type via a closure:
 ui.combo("Quality", quality.name()).show(|ui| {
     for option in Quality::ALL {
         ui.selectable_value(option.name(), &mut quality, option);
     }
 });
-// An index into a list.
+
+// Slice-backed index selection:
 ui.combo_index("Mode", &mut index, &["Fill", "Fit", "Stretch"]);
 ui.list_box_index("Fruit", &mut index, &fruits, 5);
 ```
 
-## Popups, menus and tooltips
+## Popups, menus, and tooltips
 
-A popup is opened by name and shown for as long as it is open. The name is part of the ID
-stack, so both have to happen in the same place.
+Popups are opened by name and submitted while open. Because popup names are scoped by the active ID
+stack, `open_popup` and `popup`/`modal` must share the same ID scope.
 
 ```rust
-if ui.button("Delete") { ui.open_popup("Sure?"); }
-ui.modal("Sure?").auto_resize().show(|ui| {
+if ui.button("Delete") {
+    ui.open_popup("Confirm delete");
+}
+ui.modal("Confirm delete").auto_resize().show(|ui| {
     ui.text("This cannot be undone.");
-    if ui.button("OK") { delete(); ui.close_popup(); }
+    if ui.button("OK") {
+        delete();
+        ui.close_popup();
+    }
     ui.same_line();
-    if ui.button("Cancel") { ui.close_popup(); }
+    if ui.button("Cancel") {
+        ui.close_popup();
+    }
     ui.set_default_focus();
 });
 
 ui.selectable(&file.name, false);
-ui.item_tooltip("Right-click for more");
+ui.item_tooltip("Right-click for options");
 ui.item_context_menu(|ui| {
     if ui.menu_item("Rename") { /* ... */ }
 });
@@ -150,32 +158,35 @@ ui.window("Editor").menu_bar().show(|ui| {
 });
 ```
 
-The shortcut of a menu item is only shown. `ui.shortcut` reacts to it, since the menu is
-not open most of the time.
+Setting `.shortcut(...)` on a `MenuItem` only displays the shortcut label. Handle the actual key
+chord with `ui.shortcut(...)` so it triggers even when the menu is closed.
 
 ## Drag and drop
 
-What is dragged is a value of any type. A target takes the type it asks for:
+Drag payloads are strongly typed Rust values (`T: Any + Send`). Drop targets match by concrete type:
 
 ```rust
 for i in 0..tasks.len() {
     ui.button(&tasks[i].name);
     ui.drag_source(|ui| {
-        ui.text(&tasks[i].name); // what is seen next to the mouse
+        ui.text(&tasks[i].name); // preview tooltip drawn next to the cursor
         Dragged(i)
     });
-    if let Some(Dragged(from)) = ui.drop_target() { tasks.swap(from, i); }
+    if let Some(Dragged(from)) = ui.drop_target() {
+        tasks.swap(from, i);
+    }
 }
 ```
 
-`external_drag_source` is for something that comes from another application.
+Use `ui.external_drag_source` to start drags originating from outside ur-gui (for example, OS file
+drops).
 
 ## Lists
 
-`ui.clipper(count)` says which of many items of equal height are in sight.
-`ui.multi_select(count)` lets the user choose several, with clicks, a box, or the keyboard.
-Items are told apart by their index. The choice is kept in a `Selection`, a `Vec<bool>`, or
-anything else that implements `SelectionStorage`.
+`ui.clipper(count)` computes the visible row range for large lists of uniform-height items.
+`ui.multi_select(count)` manages multi-item selection via clicks, box selection, and keyboard
+navigation. Selection state can be stored in `Selection`, `Vec<bool>`, or any custom
+`SelectionStorage`.
 
 ```rust
 ui.multi_select(files.len()).box_select().show(&mut selection, |ui, selection| {
@@ -191,12 +202,13 @@ ui.multi_select(files.len()).box_select().show(&mut selection, |ui, selection| {
 });
 ```
 
-Unlike in ImGui there are no requests to apply before and after the loop.
+Unlike Dear ImGui's multi-select API, selection updates are applied directly to `selection`; there
+are no pre- or post-loop request batches to process manually.
 
 ## Tables
 
-The columns are an argument: a number, a list of names, or a list of `Column` with options.
-The content goes from cell to cell, and a new row starts by itself after the last column.
+Columns are specified up front as a count, slice of names, or slice of `Column` builders. Cell
+submission advances across columns and wraps automatically to a new row after the last column:
 
 ```rust
 ui.table("Files", &[
@@ -229,80 +241,81 @@ ui.table("Files", &[
 });
 ```
 
-- The table only says what to sort by. `table_sort_changed` returns that when it is time to
-  sort, `table_sort` at any time.
-- Without scrolling, a table is as high as its rows. With `scroll_y` it has a height, and the
-  header stays at the top. `freeze_columns` and `freeze_rows` keep more in place.
-- Columns share the width equally, unless they say something else or
-  `Table::sizing` does. What the user can change starts out with that.
-- A [`clipper`](#lists) in a table goes by rows.
-- `SelectableFlags::SPAN_ALL_COLUMNS` and `TreeNodeFlags::SPAN_ALL_COLUMNS` make all of a row
-  react. Along with `multi_select`, that is a list with columns.
-- `next_header_row` and `table_header` are for a header with other widgets in it, and
-  `Table::context_menu` adds to the menu that the right mouse button opens there.
+- Sorting is application-driven: `ui.table_sort_changed()` returns the active sort spec only when it
+  changes; `ui.table_sort()` returns it unconditionally.
+- Non-scrolling tables grow to fit their rows. Calling `.scroll_y(...)` gives the table a scrollable
+  body with a frozen header row by default; `.freeze_columns(...)` and `.freeze_rows(...)` freeze
+  additional columns or rows.
+- Columns divide available width equally unless configured individually or via `Table::sizing`.
+- A [`clipper`](#lists) inside a table operates on rows.
+- `SelectableFlags::SPAN_ALL_COLUMNS` and `TreeNodeFlags::SPAN_ALL_COLUMNS` make full rows
+  interactive, and combine cleanly with `multi_select`.
+- Use `next_header_row` and `table_header` for custom header widgets, and `Table::context_menu` to
+  add items to the header's right-click menu.
 
 ## Docking
 
-Any window can be dropped on another one, to share its place as a tab or to lie next to it.
-That needs no code. `.dockable(false)` excludes a window, and `Config::docking` turns it off
-for all.
+Any window can be dragged onto another to dock as a tab or split, with no extra application code.
+Opt individual windows out with `.dockable(false)`, or disable docking globally via
+`Config::docking`.
 
-A *dock space* is a place for windows that the application provides:
+To provide a dedicated layout region, create a dock space:
 
 ```rust
-ui.main_dock_space()                 // behind all windows, below the main menu bar
+ui.main_dock_space() // fills the viewport behind windows, below any main menu bar
     .default_layout(|dock| {
         let left = dock.split(Dir::Left, 0.2);
         let bottom = dock.split(Dir::Down, 0.3);
         dock.add(left, "Files");
         dock.add(bottom, "Log");
-        dock.add(bottom, "Console"); // a second tab
+        dock.add(bottom, "Console"); // added as a second tab
         dock.add(dock.center(), "Editor");
     })
-    .reset(reset_was_chosen)
+    .reset(reset_requested)
     .show();
 
-ui.window("Files").show(|ui| ...);   // shown as always, wherever it is docked
+ui.window("Files").show(|ui| ...); // submitted normally regardless of dock location
 ```
 
-- `ui.dock_space(name)` is the same as a part of a window. It has to come before the windows
-  that are docked in it.
-- The layout is only for the first time. After that it is what the user has made of it, which
-  is part of the settings.
-- The *center* is there even if it is empty, and is what gets larger with the dock space.
-  With `pass_through_center` one can see and click through it, to what the application draws
-  itself.
-- A dock space whose window is collapsed keeps its windows. In a tab that is not selected,
-  call `keep` instead of `show`.
-- `show` returns an ID. `.default_dock(id)` puts a window there the first time it is shown,
-  and `.dock(id)` always. `ui.window_dock_id()` tells where a window is, to open another one
-  next to it.
-- Windows of different `WindowClass`es do not go together.
-- `DockFlags` limit what the user can do.
-- `ui.dock_tab_bar(id, ...)` adds buttons to the tabs.
+- `ui.dock_space(name)` embeds a dock space inside an existing window. Submit it before the windows
+  that dock into it.
+- `.default_layout(...)` applies only once (or when `.reset(true)` is passed); subsequent user
+  arrangements persist in settings.
+- The center node remains even when empty and absorbs resize changes. Enabling
+  `.pass_through_center()` makes an empty center transparent to both rendering and mouse input so
+  underlying scene content remains visible and interactive.
+- A dock space inside a collapsed window retains its docked children. When a dock space lives inside
+  an inactive tab, call `.keep()` instead of `.show()` to preserve its layout.
+- `.show()` returns the dock space `Id`. Use `.default_dock(id)` or `.dock(id)` on a window builder
+  to assign a window programmatically, and `ui.window_dock_id()` to query the current window's dock
+  node.
+- Windows with different `WindowClass` values will not dock together.
+- `DockFlags` restrict splits, tabs, or user changes on a dock space.
+- `ui.dock_tab_bar(id, ...)` appends custom widgets to a dock node's tab bar.
 
-## Windows outside of the application's window
+## Multi-viewport
 
-Where the platform and the application support it, a window that is dragged out of the
-application's window gets one of the system. No code for the windows has to change, and
-`Config::viewports` turns it off. With `ur-gui-winit`, the application calls
-`Platform::enable_viewports` once and `Platform::show_viewports` in each frame, and draws
-`FrameOutput::viewports` with what its renderer has for that.
+When supported by the platform backend and application, dragging a window outside the main OS window
+automatically promotes it into its own OS window. No changes to widget or window code are needed.
+Disable it globally with `Config::viewports = false`.
 
-- Positions always count from the upper left corner of the application's window. Outside of it, they
-  are negative or larger than `ui.display_size()`.
-- `.viewport(ViewportId::MAIN)` keeps a window inside.
-- `WindowClass::own_viewport()` gives a window one of the system even if it is inside.
-- `ui.viewport()` describes the one that the current window is in, `ui.main_viewport()` the
-  application's, and `ui.viewports()` all of them.
+With `ur-gui-winit`, call `Platform::enable_viewports` once during initialization, call
+`Platform::show_viewports` each frame, and render `FrameOutput::viewports` using the renderer
+backend's viewport helper (`ViewportSurfaces` or `ViewportSwapchains`).
+
+- Coordinates are always relative to the main viewport's top-left corner; windows outside the main
+  viewport simply have negative coordinates or coordinates beyond `ui.display_size()`.
+- `.viewport(ViewportId::MAIN)` pins a window inside the main viewport.
+- `WindowClass::own_viewport()` gives a window its own OS viewport even while positioned over the
+  main window.
+- Query viewports with `ui.viewport()` (current window), `ui.main_viewport()`, and `ui.viewports()`.
 
 ## Querying the last item
 
-`ui.item()` returns the state of the most recently submitted item: hovered,
-active, focused, clicked, edited, deactivated, its rectangle. It replaces the
-`IsItem*` and `GetItemRect*` families. The result is a copy, so it can be kept while
-other widgets are added. Whether the mouse is over an item for long enough, or
-even though something is in the way, is a question for `ui.item_hovered(flags)`.
+`ui.item()` returns a copy of the state for the most recently submitted item (hovered, active,
+focused, clicked, edited, deactivated, bounding rect), replacing ImGui's `IsItem*` and
+`GetItemRect*` functions. For hover checks with flags (delays, blocked-by-popup overrides, etc.),
+use `ui.item_hovered(flags)`.
 
 ```rust
 ui.button("Delete");
@@ -311,77 +324,80 @@ if ui.item().hovered() {
 }
 ```
 
-## Values are generic
+## Generic numeric widgets
 
-One `slider`, `drag` and `input_number` each, generic over a sealed `Scalar` trait
-(`i8` to `u64`, `f32`, `f64`) and over fixed-size arrays of scalars. This
-replaces `SliderFloat`, `SliderInt`, `SliderFloat3`, `SliderScalarN` and the
-rest of that family. Ranges are Rust ranges.
+`ui.slider`, `ui.drag`, and `ui.input_number` are each a single generic method over `ScalarValue`,
+which covers all sealed `Scalar` primitives (`i8`..`u64`, `f32`, `f64`) as well as fixed-size arrays
+of scalars. This replaces ImGui's `SliderFloat`, `SliderInt`, `SliderFloat3`, `SliderScalarN`, and
+related families. Value bounds use standard Rust ranges (`0.0..=1.0`).
 
 ## IDs
 
-IDs work as in ImGui: each widget hashes its label together with the ID stack
-of the scopes around it.
+Widget IDs follow Dear ImGui's hashing conventions: each widget combines its label with the active
+ID stack.
 
-- `"Label##suffix"` shows `Label` and hashes the whole string.
-- `"Label###stable"` shows `Label` and hashes only `stable`, so the label can
-  change without the widget losing its state.
-- `ui.with_id(key, |ui| ...)` pushes any `Hash` value. Use it in loops.
-- `ui.id(label)` tells what ID a widget would have.
+- `"Label##suffix"` displays `Label` and hashes the full string.
+- `"Label###stable"` displays `Label` and hashes only `stable`, letting the visible text change
+  without losing widget state.
+- `ui.with_id(key, |ui| ...)` pushes any `Hash` value onto the ID stack (essential inside loops).
+- `ui.id(label)` computes the `Id` a widget would receive in the current scope.
 
-`Id` is a 32-bit value. The hash function is ur-gui's own, so ID values do not
-match C++ ImGui's. In debug builds, items that end up with the same ID are
-outlined when the mouse is over one of them, along with a message.
+`Id` is a 32-bit value using ur-gui's own hash function (numeric ID values do not match C++ ImGui).
+In debug builds, hovering over a widget involved in an ID collision outlines all colliding widgets
+and shows a diagnostic overlay.
 
-## Strings
+## Strings and formatting
 
-- Labels and text are `&str`. Nothing needs to be NUL-terminated.
-- `ui.text("literal")` for plain strings. `ui.text_fmt(format_args!("{n} items"))`
-  formats into a buffer owned by the context, so formatting text every frame
-  does not allocate.
-- Numeric display formats on sliders, drags and inputs keep ImGui's `printf`
-  subset (`"%.3f"`, `"%d ms"`), parsed by ur-gui. It is compact, well known,
-  and is what parsing typed-in values depends on.
+- Labels and text take `&str`; no NUL termination is required.
+- Use `ui.text("...")` for plain strings and `ui.text_fmt(format_args!("{n} items"))` for dynamic
+  formatting. `text_fmt` writes into a reusable scratch buffer on `Context`, avoiding per-frame heap
+  allocations.
+- Numeric display formats on sliders, drags, and number inputs keep ImGui's `printf` subset
+  (`"%.3f"`, `"%d ms"`), parsed by ur-gui. It is concise, familiar, and integrates with typed-value
+  parsing.
 
-## Finding mistakes
+## Debugging and inspection
 
 ```rust
-if ui.input().is_key_pressed(Key::F12) { shows_debug = !shows_debug; }
-ui.debug_window(&mut shows_debug);
+if ui.input().is_key_pressed(Key::F12) {
+    show_debug = !show_debug;
+}
+ui.debug_window(&mut show_debug);
 ```
 
-- `ui.pick_item()` lets the next click choose a widget. The debug window then shows the lines of code
-  that make it.
-- `ui.flash_color(col)` lets a color of the style blink where it is used.
-- `ui.explain_text(text)` shows the characters, bytes, glyphs and fonts of a text.
-- `ctx.set_log(LogEvents::USUAL, true)` writes what happens to the terminal.
-- `ur_gui_demo::StyleEditor` changes a style and writes it down as code.
+- `ui.pick_item()` enters picker mode so the next click inspects that widget's ID stack and source
+  location in the debug window.
+- `ui.flash_color(col)` briefly flashes a `Col` entry everywhere it is rendered.
+- `ui.explain_text(text)` displays codepoints, UTF-8 bytes, shaped glyphs, and resolved fonts for a
+  string.
+- `ctx.set_log(LogEvents::USUAL, true)` logs internal UI events to stderr.
+- `ur_gui_demo::StyleEditor` provides an interactive theme editor with Rust code export.
 
-## Changing other windows
+## Controlling windows by name
 
-Options of a window are part of its builder. From somewhere else, it is found by its name:
-`ui.focus_window(name)`, `ui.move_window`, `ui.resize_window`, `ui.collapse_window`. `ui.clear_focus()`
-gives the keyboard back to the application.
+Most window properties live on the window builder, but you can also manipulate another window by
+name from elsewhere: `ui.focus_window(name)`, `ui.move_window(name, pos)`,
+`ui.resize_window(name, size)`, and `ui.collapse_window(name, collapsed)`. Call `ui.clear_focus()`
+to return keyboard focus to the host application.
 
-## Types
+## Common types
 
-- Flags are `bitflags` types: `WindowFlags::NO_RESIZE | WindowFlags::NO_MOVE`.
-  Common flags also have builder methods (`.resizable(false)`).
-- Closed sets are enums: `Col`, `Key`, `MouseButton`, `Dir`, `Cond`,
-  `MouseCursor`.
-- `StyleVar` carries its value, so a variable cannot be pushed with the wrong
-  type: `StyleVar::WindowPadding(Vec2)`, `StyleVar::Alpha(f32)`.
-- `Color` is four `f32`, with straight alpha, for style and drawing alike. It
-  becomes 8 bits per channel when a vertex is written.
-- `Vec2`, `Rect` and `Color` are ur-gui's own. Parameters accept
-  `impl Into<Vec2>`, implemented for `[f32; 2]` and `(f32, f32)`. An optional
-  `mint` feature adds conversions for math libraries.
-- Callbacks are borrowed closures: `InputText::new(..).on_edit(&mut |edit| ...)`.
+- **Flags** use `bitflags` (e.g., `WindowFlags::NO_RESIZE | WindowFlags::NO_MOVE`). Frequently used
+  flags also have builder methods (e.g., `.resizable(false)`).
+- **Closed enumerations** are Rust enums: `Col`, `Key`, `MouseButton`, `Dir`, `Cond`, `MouseCursor`.
+- **`StyleVar`** is a data-carrying enum (`StyleVar::WindowPadding(Vec2)`, `StyleVar::Alpha(f32)`),
+  preventing type mismatches at compile time.
+- **`Color`** stores four `f32` channels with straight alpha for both styling and drawing, packed to
+  8 bits per channel when writing vertices.
+- **`Vec2`, `Rect`, and `Color`** are ur-gui's own types. APIs accept `impl Into<Vec2>` (implemented
+  for `[f32; 2]` and `(f32, f32)`). Enable the optional `mint` feature for interop with external
+  math crates (`glam`, `nalgebra`, `cgmath`, etc.).
+- **Callbacks** are borrowed closures (`InputText::new(...).on_edit(&mut |edit| ...)`).
 
-## Naming
+## Dear ImGui to ur-gui mapping
 
-Names are ImGui's in `snake_case`, without prefixes, with scope pairs named
-after the thing they open.
+Names generally match Dear ImGui in `snake_case` without prefixes, and `SetNext*` functions become
+builder methods on the item or window they configure.
 
 | Dear ImGui | ur-gui |
 | --- | --- |
@@ -395,10 +411,10 @@ after the thing they open.
 | `BeginDragDropSource`, `SetDragDropPayload` | `ui.drag_source(...)` |
 | `BeginDragDropTarget`, `AcceptDragDropPayload` | `ui.drop_target::<T>()` |
 | `BeginMultiSelect` | `ui.multi_select(count).show(...)` |
-| `BeginTable`, `TableSetupColumn`, `TableSetupScrollFreeze`, `TableHeadersRow` | `ui.table(name, columns)` with `Column`, `.freeze_columns(..)`, `.headers()`, and `.show(...)` |
+| `BeginTable`, `TableSetupColumn`, `TableSetupScrollFreeze`, `TableHeadersRow` | `ui.table(name, columns)` with `Column`, `.freeze_columns(...)`, `.headers()`, `.show(...)` |
 | `TableNextRow`, `TableNextColumn`, `TableSetColumnIndex` | `ui.next_row()`, `ui.next_column()`, `ui.set_column(i)` |
 | `TableGetSortSpecs` | `ui.table_sort_changed()`, `ui.table_sort()` |
-| `TableSetBgColor` | `ui.set_row_color(..)`, `ui.tint_row(..)`, `ui.set_cell_color(..)` |
+| `TableSetBgColor` | `ui.set_row_color(...)`, `ui.tint_row(...)`, `ui.set_cell_color(...)` |
 | `TableGetColumnFlags`, `TableGetHoveredColumn` | `ui.table_column(i)`, `ui.hovered_table_column()` |
 | `ImGuiListClipper`, `ImGuiTextFilter` | `ui.clipper(count)`, `TextFilter` |
 | `DockSpaceOverViewport`, `DockSpace` | `ui.main_dock_space()`, `ui.dock_space(name)` |
@@ -408,12 +424,12 @@ after the thing they open.
 | `GetMainViewport`, `GetWindowViewport` | `ui.main_viewport()`, `ui.viewport()` |
 | `SetNextWindowViewport` | `.viewport(id)` |
 | `ConfigViewportsNoAutoMerge`, `ImGuiViewportFlags_NoAutoMerge` | `Config::viewports_merge`, `WindowClass::own_viewport()` |
-| `UpdatePlatformWindows`, `RenderPlatformWindowsDefault` | `FrameOutput::viewports`, applied by the backends |
+| `UpdatePlatformWindows`, `RenderPlatformWindowsDefault` | `FrameOutput::viewports`, handled by backends |
 | `SetNextWindowClass` | `.class(WindowClass::new(name))` |
 | `ImGuiDockNodeFlags_KeepAliveOnly` | `ui.dock_space(name).keep()` |
 | `SetKeyboardFocusHere`, `SetItemDefaultFocus` | `ui.focus_next_item()`, `ui.set_default_focus()` |
 | `SetItemTooltip`, `SetTooltip` | `ui.item_tooltip(text)`, `ui.tooltip(...)` |
-| `LogToClipboard` and the like | `ui.capture_text(wanted, ...)` |
+| `LogToClipboard` and related | `ui.capture_text(enabled, ...)` |
 | `TreeNode` / `TreePop` | `ui.tree_node(label, ...)` |
 | `PushID` / `PopID` | `ui.with_id(key, ...)` |
 | `PushItemWidth`, `PushTextWrapPos`, `PushItemFlag`, `BeginDisabled` | `ui.with_item_width`, `ui.with_text_wrap`, `ui.with_item_flags`, `ui.disabled` |
@@ -421,9 +437,9 @@ after the thing they open.
 | `SliderFloat`, `DragInt`, `InputDouble` | `ui.slider`, `ui.drag`, `ui.input_number` |
 | `IsItemHovered` | `ui.item().hovered()` |
 | `IsWindowHovered`, `IsWindowFocused` | `ui.is_window_hovered()`, `ui.is_window_focused()` |
-| `SetNextWindowPos`, `SetNextWindowSize` | `.default_pos(..)`, `.pos(..)`, `.default_size(..)`, `.size(..)` on the window builder |
+| `SetNextWindowPos`, `SetNextWindowSize` | `.default_pos(...)`, `.pos(...)`, `.default_size(...)`, `.size(...)` |
 | `GetCursorScreenPos`, `GetContentRegionAvail` | `ui.cursor_pos()`, `ui.available_size()` |
-| `IsMouseClicked`, `IsKeyPressed`, ... | methods of `ui.input()` |
+| `IsMouseClicked`, `IsKeyPressed`, ... | methods on `ui.input()` |
 | `Shortcut` | `ui.shortcut(Modifiers::COMMAND + Key::S)` |
 | `SetItemKeyOwner` | `ui.claim_key(key)` |
 | `GetItemClickedCountWithSingleClickDelay` | `ui.delayed_click_count(button)` |
@@ -437,36 +453,37 @@ after the thing they open.
 | `ShowStyleEditor`, `ShowUserGuide` | `ur_gui_demo::StyleEditor`, `ur_gui_demo::user_guide` |
 | `GetWindowDrawList` | `ui.draw_list()` |
 
-`SetNext*` functions become builder options, since the builder is where the
-next item is described.
-
 ## Custom widgets
 
-The building blocks that built-in widgets use are public and documented: item
-submission, sizing, hit testing, button behavior, the draw list. A custom widget
-is written the same way a built-in one is. This is the supported counterpart of
-`imgui_internal.h`. The documentation of `Ui::button_behavior` has a complete
-example.
+The primitives used by built-in widgets (item sizing, submission, hit testing, button behavior, and
+draw lists) are public and documented, serving as a supported equivalent to `imgui_internal.h`. See
+the rustdoc on `Ui::button_behavior` for a complete custom widget example.
 
-A widget returns early if `ui.is_skipping()`, computes its rectangle from
-`ui.cursor_pos()`, calls `ui.item_size` and `ui.item_add`, and draws if the latter
-says that it can be seen. What it has to remember, such as how far it is scrolled, can be in
-`ui.state::<T>(id)`, unless it is of interest to the application.
+The standard pattern is:
 
-Text on a line shares a baseline. A widget tells `item_size` how far below its top
-its baseline is. Upstream aligns the upper edges of text, which only looks right if
-all of it has the same size.
+1. Return early if `ui.is_skipping()`.
+2. Compute the bounding rectangle from `ui.cursor_pos()`.
+3. Call `ui.item_size(...)` and `ui.item_add(...)`.
+4. Emit geometry only when `item_add` reports the item is visible.
+
+Internal widget state that the caller does not need to own (such as scroll offsets) can be stored
+via `ui.state::<T>(id)`.
+
+Items on the same horizontal line align by **text baseline**: pass the baseline offset from the top
+of the widget to `item_size`. Upstream aligns top edges instead, which misaligns mixed font sizes.
 
 ## Animation
 
-`ui.animate(id, target, 0.2)` returns a value that follows `target` smoothly, within 0.2
-seconds. It requests the frames that it needs. The first value is the target itself, so nothing
-moves when a window opens. Instead of a number, a `Transition` can also say how it speeds up and
-slows down. `ui.button_color` picks the color of something that is used like a button, and lets it
-change gradually. What built-in widgets animate is listed in [rendering.md](rendering.md).
+`ui.animate(id, target, 0.2)` smoothly interpolates toward `target` over 0.2 seconds and
+automatically schedules repaint frames until it settles. On the first frame an ID is seen, it
+returns `target` immediately so newly opened windows do not animate in from zero. Pass a
+`Transition` instead of a bare duration to specify easing.
+
+`ui.button_color` selects and smoothly interpolates hover/active colors for button-like custom
+widgets. See [rendering.md](rendering.md) for the animations used by built-in widgets.
 
 ## Custom drawing
 
-`ui.draw_list()` gives a `Painter` for the current window's draw list.
-`ui.background_draw_list()` and `ui.foreground_draw_list()` draw behind and in
-front of all windows in the same viewport. The drawing API is in [rendering.md](rendering.md).
+`ui.draw_list()` returns a `Painter` for the current window. `ui.background_draw_list()` and
+`ui.foreground_draw_list()` draw behind and in front of all windows in the active viewport. See
+[rendering.md](rendering.md) for the drawing API.

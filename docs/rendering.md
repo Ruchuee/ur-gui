@@ -1,39 +1,36 @@
-# Rendering and looks
+# Rendering and styling
 
 ## Draw model
 
-ur-gui keeps Dear ImGui's draw model because it is what makes backends small:
-the core tessellates everything on the CPU and hands the renderer indexed
-triangles.
+ur-gui preserves Dear ImGui's CPU-tessellated draw model to keep renderer backends small and
+portable: the core emits indexed 2D triangle meshes that any graphics API can submit with a single
+pipeline.
 
-- **`DrawList`**: one per window, plus background and foreground lists. Holds a
-  vertex buffer, an index buffer and a list of draw commands.
-- **Vertex**: position (2 × `f32`), UV (2 × `f32`), color (RGBA8). 20 bytes. UVs
-  into the atlas are in texels, and negative for text; UVs into the application's
-  textures go from 0 to 1.
-- **Index**: `u16`, with a base vertex per command so a list can exceed 65k
+- **`DrawList`:** one per window, plus background and foreground lists. Holds vertex buffers, index
+  buffers, and draw commands.
+- **`Vertex`:** 20 bytes (position `2 × f32`, UV `2 × f32`, and packed RGBA8 color). UVs into
+  atlas textures are in texels (negated for text glyphs); UVs into user textures are normalized
+  `[0, 1]`.
+- **Indices:** `u16`, paired with a per-command base vertex so a single draw list can exceed 65,535
   vertices.
-- **`DrawCmd`**: an index range, a clip rectangle, a texture, or a callback. Consecutive
-  commands with the same clip rectangle and texture are merged as they are
-  appended.
-- **`DrawData`**: the draw lists of one viewport in back-to-front order, plus
-  the display size, scale factor and per-viewport settings. It owns the
-  geometry: adding a list swaps buffers with the previous frame's instead of
-  copying or allocating.
+- **`DrawCmd`:** either an indexed draw range (with clip rectangle, texture ID, and base vertex) or
+  a user callback. Adjacent commands sharing the same clip rectangle and texture merge
+  automatically.
+- **`DrawData`:** the ordered list of draw buffers for one viewport, along with display bounds,
+  scale factor, and shader parameters. `add_list` swaps buffers with the previous frame rather than
+  copying or reallocating.
 
-There is one pipeline and one vertex format. Shapes, text, lines and shadows
-all sample the same atlas page, so a typical window is a single draw call.
+Because shapes, lines, shadows, and monochrome/LCD text all sample the same coverage atlas page, a
+typical window renders in a single draw call.
 
 ## Drawing API
 
-A `DrawList` is only data. Drawing goes through a `Painter`, a short-lived
-handle that borrows one draw list and the state all lists share (`DrawShared`:
-lookup tables, tolerances, the atlas). Upstream's list has a pointer to that
-state; here the borrow is explicit, and drawing text can update the glyph cache
-without locks or copies.
+`DrawList` stores pure geometry data; drawing happens through `Painter`, a short-lived handle
+borrowing a `DrawList` and shared rendering state (`DrawShared`: lookup tables, tessellation
+tolerances, fonts, and the atlas). Making the borrow explicit lets text calls update the glyph cache
+in place without locks or interior mutability.
 
-Naming a shape returns a builder. Options are methods on it, and `stroke` or
-`fill` draws it:
+Shape methods return builders finalized with `.stroke(...)` or `.fill(...)`:
 
 ```rust
 p.rect(rect).rounding(4.0).fill(color);
@@ -44,105 +41,96 @@ p.text(pos, "Title").font(font).size(20.0).wrap_width(200.0).fill(color);
 let size = p.text(pos, "Title").measure();
 ```
 
-Everything `ImDrawList` offers is ported: lines, rectangles (rounded, per
-corner), circles, n-gons, ellipses, triangles, quads, Bézier curves, polylines,
-convex and concave fills, images, text, the path builder, clip rectangles,
-textures, raw geometry (`mesh`), and the channel splitter used by tables. Pairs
-of push and pop are closures: `with_clip_rect`, `with_texture`, `with_flags`,
-`with_channels`, and `with_gradient` and `with_transform` for upstream's
-`ShadeVerts*` helpers.
+All `ImDrawList` primitives are supported: lines, rounded rectangles (with per-corner flags),
+circles, n-gons, ellipses, triangles, quads, Bézier curves, polylines, convex and concave fills,
+images, text, the path builder, clip rectangles, texture overrides, raw meshes (`mesh`), and draw
+channels. Push/pop pairs use closure scopes: `with_clip_rect`, `with_texture`, `with_flags`,
+`with_channels`, plus `with_gradient` and `with_transform` (replacing upstream's `ShadeVerts*`
+helpers).
 
-Antialiasing is upstream's. Filled shapes have a one-pixel fringe whose outer
-vertices have zero alpha. Strokes are strips textured with prebaked lines, and
-small rounded corners are prebaked as well. The fringe is one physical pixel
-wide at any scale factor.
+Antialiasing follows Dear ImGui's approach: filled shapes add a 1-physical-pixel alpha fringe,
+strokes sample prebaked antialiased line textures, and small rounded corners use prebaked corner
+quads.
 
-Differences from upstream:
+Notable improvements over upstream `ImDrawList`:
 
-- **Alignment is tested in physical pixels.** Rectangles and lines on the pixel
-  grid are drawn without a fringe, sharp and with few triangles. Upstream only
-  does this at whole-number scales. Drawing never moves geometry onto the grid;
-  layout does.
-- **Winding order does not matter.** Upstream needs clockwise polygons, and
-  smooths or strokes the others on the wrong side.
-- **Fully rounded rectangles are round.** Upstream keeps a pixel of straight
-  edge.
-- **What is inside of a border follows it around the corners.** Resize grips,
-  progress bars and scrollbar tracks end below the middle of the border, which
-  is drawn over them. Upstream gives them the outer radius, which leaves a gap
-  in the corners.
-- **Points in the same place are merged,** lines that turn back on themselves
-  keep their width, and lines may have any number of points.
-- **`ImDrawFlags_StrokeLegacy` is gone,** and with it the half-pixel offsets of
-  versions before 1.93.
+- **Physical-pixel alignment tests:** axis-aligned rectangles and lines that fall on physical pixel
+  boundaries omit antialiasing fringes for sharp edges and fewer triangles, even at fractional DPI
+  scales (upstream only checks logical-pixel alignment). Drawing never snaps geometry; layout does.
+- **Winding-order independent:** polygons and strokes orient fringes correctly regardless of
+  clockwise vs. counter-clockwise winding.
+- **True full rounding:** pill/capsule rectangles round cleanly without upstream's 1 px flat seam.
+- **Border-matched inner geometry:** resize grips, progress bars, and scrollbar tracks align flush
+  under the stroke centerline so rounded borders leave no corner gaps.
+- **Robust polylines:** coincident vertices merge cleanly, 180° path reversals preserve stroke width,
+  and paths have no fixed point-count cap.
+- **No legacy stroke mode:** `ImDrawFlags_StrokeLegacy` and its pre-1.93 half-pixel offsets were
+  dropped.
 
 ## Textures and blending
 
-Each texture is one of two kinds, and the kind decides how a draw command using
-it is blended.
+Every texture has a `TextureKind` that determines how the fragment shader computes source color and
+blend mask:
 
-**Coverage textures** hold how much of each pixel is covered: the font atlas,
-with its glyphs, line textures, shadow ramp and white pixel. RGB carries
-per-channel coverage. For greyscale content the three channels are equal; for
-LCD glyphs they differ.
+- **Coverage textures:** the font/shape atlas (glyphs, line strips, shadow ramp, white pixel). RGB
+  stores per-channel coverage (`R = G = B` for greyscale; distinct channels for LCD glyphs).
+- **Color textures:** premultiplied RGBA (color emoji pages and application-registered images).
 
-**Color textures** hold premultiplied RGBA: color glyph pages and images the
-application registers.
-
-For a vertex color `V` (straight alpha) and texel `T`:
+Given straight-alpha vertex color `V` and sampled texel `T`:
 
 ```
-coverage:  c    = T.rgb, and for text correct(T.rgb, luminance(V.rgb))
-                                                       // gamma, see text.md
+coverage:  c    = T.rgb, with correct(T.rgb, luminance(V.rgb)) applied for text
+                                                       // gamma correction, see text.md
            src  = V.rgb * V.a * c
-           mask = V.a * c                              // one factor per channel
+           mask = V.a * c                              // per-channel blend factor
 
 color:     src  = T.rgb * V.rgb * V.a
-           mask = T.a * V.a                            // same for all channels
+           mask = T.a * V.a                            // uniform across RGB
 
 blend:     dst.rgb = src + dst.rgb * (1 - mask)
 ```
 
-`mask` has three components, which is why the blend needs **dual-source
-blending**: the shader outputs `src` and `mask` as two colors and the blend
-state uses the second as the destination factor. One pipeline state then covers
-shapes, greyscale text, LCD text and images: the shader reads a texture's kind
-from a constant that is set together with it.
+Because `mask` has independent R, G, and B components for LCD text, backends use **dual-source
+blending**: the fragment shader outputs `src` and `mask`, and the pipeline blends destination color
+by `1 - mask`. A single pipeline handles shapes, greyscale text, LCD text, and images, switching
+behavior via a per-texture uniform/push-constant flag.
 
-`correct` leaves 0 and 1 unchanged and only applies to text, which has negative
-UVs. That way shapes and text can still share a draw call.
+Because `correct(...)` leaves `0` and `1` unchanged and only runs on negative UVs (text), shapes and
+text continue to batch in the same draw call.
 
-Where dual-source blending is unavailable the backend uses ordinary
-premultiplied blending with `mask.g` as alpha, and the core rasterizes
-greyscale glyphs only. The data and the vertex format are identical; only the
-blend state and the last line of the shader differ.
+On devices without dual-source blending, backends fall back to standard premultiplied alpha blending
+using `mask.g`, and the core emits greyscale glyphs only. Vertex layout and draw commands are
+identical.
 
-Blending happens in the framebuffer's own encoding, as in ImGui and on the web,
-so translucent colors compose the way theme authors expect. Text gets its
-gamma correction through `correct`. On a screen whose stripes are blue, green and red,
-`T.r` and `T.b` are swapped before that (`DrawData::subpixels`).
+Blending runs in framebuffer encoding (sRGB) rather than linear light, matching Dear ImGui and web
+browsers so translucent colors compose intuitively. Text compensates for sRGB blending via
+`correct(...)`. For BGR monitors (`DrawData::subpixels == Subpixels::Bgr`), the shader swaps `T.r`
+and `T.b` before coverage correction.
 
 ## Gradients
 
-Fills take a `Fill`: a solid color, or a `Gradient`, which is linear or radial and has any number
-of stops.
+Any `.fill(...)` accepts a `Fill`: either a solid `Color` or a multi-stop linear or radial
+`Gradient`:
 
 ```rust
 p.rect(rect).fill(Gradient::linear(rect.min, rect.max, [top, bottom]));
-p.circle(center, 20.0).fill(Gradient::radial(center, 20.0, &[(0.0, a), (0.7, b), (1.0, c)]));
+p.circle(center, 20.0).fill(Gradient::radial(
+    center,
+    20.0,
+    &[(0.0, a), (0.7, b), (1.0, c)],
+));
 ```
 
-Gradients are produced by tessellation: the shape is drawn in white, its triangles are cut along
-the stop lines, and the colors go into the vertices. A radial gradient is a linear one in each of
-some directions around its center, between which a circle is almost straight. No shader support is
-needed, and every shape and text can be filled that way. This generalizes
-`AddRectFilledMultiColor`. Colors are blended in the framebuffer's encoding. If two stops are in the
-same place, the edge between them is hard and not smoothed.
+Gradients are evaluated during CPU tessellation: the shape is emitted white, its triangles are
+subdivided along stop boundaries, and interpolated colors are written to vertex colors (radial
+gradients subdivide angularly around the center). This requires no extra shader paths, works on
+every shape and text primitive, and generalizes `AddRectFilledMultiColor`. Colors interpolate in
+framebuffer space; coincident stop positions create hard edges.
 
 ## Shadows
 
-Rectangles (with rounding), circles and convex shapes can have a soft shadow, which is drawn before
-the shape:
+Rectangles (rounded or square), circles, and convex polygons support soft drop shadows emitted
+behind the shape:
 
 ```rust
 let mut card = p.rect(rect).rounding(6.0);
@@ -150,82 +138,74 @@ card.shadow(Shadow::new(Color::BLACK.with_alpha(0.4), 16.0).offset([0.0, 6.0]));
 card.fill(Color::WHITE);
 ```
 
-The parameters are those of `box-shadow` in CSS: offset, blur, spread and color. As there, nothing
-is drawn where the shape is, so that translucent shapes do not get darker.
+`Shadow` follows CSS `box-shadow` semantics (color, blur radius, spread, offset) and excludes the
+shape interior so translucent fills are not darkened by the shadow beneath them.
 
-A shadow is a mesh around the shape whose UVs sample a falloff ramp baked into
-the atlas. The ramp is the profile of a Gaussian blur, so a handful of
-vertices is enough, and because it lives in the atlas, shadows batch with everything
-else. For a rectangle that is larger than the blur, the mesh goes from its edge outward, along rays
-from the center of each corner. In all other cases, the shape is cut out of the
-whole shadow, which costs some ten times as much.
+Shadows tessellate as a lightweight fringe mesh sampling a Gaussian falloff ramp baked into the
+coverage atlas, so they batch alongside regular UI geometry. When a rectangle is larger than its
+blur radius, vertices extrude cleanly outward from corner centers; smaller or concave cases fall
+back to subtracting the shape interior from the full shadow footprint (~10× more geometry).
 
-The style has a shadow for windows (`window_shadow`) and one for popups, menus and tooltips
-(`popup_shadow`). A window outside of the application's window has none, since there is no place for
-it.
+`Style::window_shadow` and `Style::popup_shadow` configure default drop shadows for windows,
+popups, menus, and tooltips. External OS viewports omit ur-gui shadows because there is no backing
+surface outside the OS window bounds.
 
 ## Animation
 
-Animation is state per ID, advanced by frame time.
+Animations track per-ID state updated by the context's animation clock:
 
-- `ui.animate(id, target, transition)` returns a value that moves toward
-  `target` over the transition's duration and easing. Custom widgets use it
-  directly. `ui.button_color(id, button, ..)` does it for the colors of something that is used like a
-  button.
-- Built-in widgets animate:
+- `ui.animate(id, target, transition)` interpolates smoothly toward `target` with a configurable
+  duration and easing curve (`Transition`). `ui.button_color(...)` wraps this pattern for button-like
+  hover/active color transitions.
+- Built-in widgets animate four categories:
 
-  | What | Duration in `Style` | Default |
-  | --- | --- | ---: |
-  | Colors that change when the mouse comes, presses or goes | `hover_duration` | 0.1 s |
-  | Check marks, radio buttons, switches, the line below the selected tab | `toggle_duration` | 0.15 s |
-  | Tree nodes and collapsing headers, whose content unfolds, and their arrows | `open_duration` | 0.2 s |
-  | Popups, menus and windows, which fade in and grow a little from where they were opened | `popup_duration` | 0.15 s |
+| Animation | `Style` field | Default |
+| --- | --- | ---: |
+| Hover and active color transitions | `hover_duration` | 0.10 s |
+| Checkboxes, radio buttons, switches, active tab underline | `toggle_duration` | 0.15 s |
+| Tree node and collapsing header foldout + disclosure arrow | `open_duration` | 0.20 s |
+| Popup, menu, and window fade/scale entrance | `popup_duration` | 0.15 s |
 
-- Setting a duration to zero disables the animation, which is also what most tests do, and what the
-  styles of Dear ImGui have.
-- Nobody has to wait for an animation. A popup can be used from its first frame on, and only looks as
-  if it was still coming. What is folded away cannot be clicked.
-- The content of a node is still asked for while it folds up. In tables nothing unfolds, because rows
-  are drawn separately, and what is closed is gone at once.
-- A running animation asks for the next frame; a finished one releases its
-  state. An idle UI has no animation state and requests no frames
-  ([performance.md](performance.md)). What is known about a widget is only that it is on its way: one
-  that is not known is at rest.
+- Setting any duration to `0.0` disables that category (Dear ImGui presets and most tests do this).
+- Animations never block interaction: popups accept clicks immediately on frame 1, while folded-away
+  tree content cannot be clicked.
+- Collapsing a tree node continues running its body briefly while the fold animation finishes
+  (disabled inside tables, where rows emit separately).
+- Active animations request `Repaint::Now` and clean up their state upon completion, leaving zero
+  per-frame state or CPU overhead at rest ([performance.md](performance.md)).
 
-## Style and theme
+## Style and themes
 
-`Style` is ImGui's style ported: every color and every size variable, and the
-`with_color` and `with_style` scopes. Existing ImGui themes translate field by field, starting from
-`Style::imgui_with_colors`. ImGui's own looks are `Style::imgui_dark()`, `imgui_light()` and
-`imgui_classic()`.
+`Style` carries over Dear ImGui's color palette (`Col`) and spacing/sizing variables (`StyleVar`),
+along with `ui.with_color` and `ui.with_style` scopes. Existing ImGui themes port field-by-field
+starting from `Style::imgui_with_colors`. Dear ImGui's classic presets are available as
+`Style::imgui_dark()`, `Style::imgui_light()`, and `Style::imgui_classic()`.
 
-The default look is ur-gui's own, "Graphite": `Style::dark()`, which is what a `Context` starts
-with, and `Style::light()`. Surfaces are neutral gray. One accent color marks what is chosen,
-switched on or in use, and nothing else; `Style::dark_with_accent` and `light_with_accent` replace
-it. Shadows lift what is in front of something else. A test makes sure that text can be read on
-everything it can be on, with the contrast that the W3C recommends.
+The default theme, **Graphite**, provides `Style::dark()` (the initial `Context` style) and
+`Style::light()`, plus `Style::dark_with_accent` and `Style::light_with_accent` to swap the accent
+hue. Graphite uses neutral grey surfaces, reserves the accent color strictly for active/selected
+controls, and uses soft shadows to separate overlapping surfaces. A unit test checks WCAG 2 contrast
+ratios across all text/surface combinations in both dark and light variants.
 
-Some things that it needs are not in ImGui's style:
+Style extensions beyond Dear ImGui:
 
-| Field or color | What it does |
+| Field / `Col` | Purpose |
 | --- | --- |
-| `slider_filled` | Sliders are filled up to the value instead of having a grab. |
-| `tab_underline`, `TabText` | The selected tab has a line below it, and the others fainter text. |
-| `toggle_size`, `radio_mark_size` | Checkboxes and radio buttons can be smaller than other widgets. |
-| `window_title_weight` | Titles are heavier. |
-| `CollapsingHeader` and its variants | Headers do not have the color of what is selected. |
-| `ComboArrowBg` | The arrow of a combo box needs no background of its own. |
-| `window_shadow`, `popup_shadow`, durations | See above. |
+| `slider_filled` | Fills slider tracks up to the current value instead of drawing a standalone thumb. |
+| `tab_underline`, `Col::TabText` | Draws an underline indicator on the active tab and dims inactive tab labels. |
+| `toggle_size`, `radio_mark_size` | Scales checkbox/radio controls independently of full frame height. |
+| `window_title_weight` | Font weight override for window title bars. |
+| `Col::CollapsingHeader*` | Separate palette for collapsing headers (decoupled from `Col::Header*` selection colors). |
+| `Col::ComboArrowBg` | Allows combo-box arrows without a separate colored background box. |
+| `window_shadow`, `popup_shadow`, `*_duration` | Shadow and animation parameters (see above). |
 
-The styles of ImGui set them so that they look as they do there.
-
-`Style` is plain data and can be serialized with the optional `serde` feature.
+ImGui's presets configure these fields to preserve ImGui's traditional appearance.
 
 ## Draw callbacks
 
-A draw command can be a callback instead of geometry, for applications that
-need to change render state or draw their own content in the middle of a
-window. The core only carries it: it is an `Arc<dyn Any + Send + Sync>` holding
-a type that the backend defines, normally a closure that receives the backend's
-own objects. That way its arguments can borrow, and draw data stays `Send`. A
-second marker command asks the backend to restore its render state afterwards.
+A `DrawCmd` can carry a custom render callback instead of geometry, allowing hosts to switch render
+state or draw custom 3D/2D content inline inside a window. The core stores callbacks opaquely as
+`Arc<dyn Any + Send + Sync>`, keeping `DrawData` `Send` while allowing each renderer backend to
+define its own typed callback wrapper (such as `ur_gui_wgpu::RenderCallback` or
+`ur_gui_ash::RenderCallback`). A subsequent reset-state marker command notifies the backend to
+restore ur-gui's pipeline state before continuing.
