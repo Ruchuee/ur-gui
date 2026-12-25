@@ -2,9 +2,11 @@
 
 use std::sync::Arc;
 
-use ur_gui::draw::{DrawBuffers, DrawCallback, DrawData, DrawList, DrawShared, Painter};
+use ur_gui::Ui;
+use ur_gui::draw::{DrawBuffers, DrawCallback, DrawData, DrawList, DrawShared, Painter, Shadow};
 use ur_gui::math::{Color, Rect, Vec2};
 use ur_gui::texture::TextureId;
+use ur_gui_test::Harness;
 
 const IMAGE: TextureId = TextureId::User(1);
 
@@ -270,4 +272,46 @@ fn buffers_are_reused_between_frames() {
     assert_eq!(frames[2], frames[4]);
     assert_eq!(frames[3], frames[5]);
     assert!(frames[2][0].1 < frames[2][1].1);
+}
+
+#[test]
+fn repeated_shadows_between_pixels_look_like_new_ones() {
+    let shadow = |ui: &mut Ui, (at, size): (Vec2, Vec2)| {
+        let rect = Rect::from_min_size(at, size);
+        let shadow = Shadow::new(Color::BLACK, 3.0).offset([0.0, 1.0]);
+        let mut p = ui.background_draw_list();
+        p.rect(rect).rounding(7.0).shadow(shadow);
+    };
+    let vertices = |ui: &Harness| {
+        let lists = ui.ctx.output().draw_data.lists();
+        let vertices = lists.iter().flat_map(|list| list.vertices.iter().copied());
+        vertices.collect::<Vec<_>>()
+    };
+    // On pixels and between them, in one direction and in both.
+    // The last one has the same hole as the first at a density of 1, but is not the same.
+    let rects = [
+        ([10.0, 20.0], [28.0, 14.0]),
+        ([10.4, 20.0], [28.0, 14.0]),
+        ([33.3, 41.7], [28.0, 14.0]),
+        ([10.0, 20.0], [28.0, 14.0]),
+        ([10.5, 20.5], [29.0, 15.0]),
+    ];
+    for scale in [1.0, 1.25, 1.5] {
+        let mut used = Harness::new([800.0, 600.0], scale);
+        for rect in rects.map(|(at, size)| (Vec2::from(at), Vec2::from(size))) {
+            // Drawn, kept, and then repeated.
+            for _ in 0..3 {
+                used.frame(|ui| shadow(ui, rect));
+            }
+            let mut new = Harness::new([800.0, 600.0], scale);
+            new.frame(|ui| shadow(ui, rect));
+            let (used, new) = (vertices(&used), vertices(&new));
+            assert_eq!(used.len(), new.len());
+            for (a, b) in used.iter().zip(&new) {
+                let distance = (a.pos - b.pos).length().max((a.uv - b.uv).length());
+                assert!(distance < 1e-3, "{rect:?} at {scale}: {a:?} {b:?}");
+                assert_eq!(a.color, b.color);
+            }
+        }
+    }
 }

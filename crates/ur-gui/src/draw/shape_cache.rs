@@ -10,8 +10,11 @@ use crate::math::{Color, Dir, Vec2};
 use crate::text::FastHasher;
 use std::hash::Hasher;
 
-/// How many shapes are kept. If two have the same place, they take turns.
+/// How many shapes are kept.
 const PLACES: usize = 128;
+
+/// In how many places next to each other a shape can be. If they are all taken, shapes take turns.
+const NEAR: usize = 4;
 
 /// How many numbers a shape can depend on.
 const MOST_SIZES: usize = 8;
@@ -105,13 +108,30 @@ enum Lookup {
 #[derive(Clone, Debug)]
 pub(super) struct ShapeCache {
     shapes: [Option<Finished>; PLACES],
+    /// Counts the times that there was no free place.
+    turn: usize,
 }
 
 impl ShapeCache {
     pub fn new() -> Self {
         Self {
             shapes: [const { None }; PLACES],
+            turn: 0,
         }
+    }
+
+    /// Where a shape is, or could be: in one of a few places next to each other.
+    fn place_of(&mut self, key: &ShapeKey) -> usize {
+        let first = key.place();
+        let near = (0..NEAR).map(|i| (first + i) % PLACES);
+        let known = near
+            .clone()
+            .find(|&i| self.shapes[i].as_ref().is_some_and(|it| it.key == *key));
+        let free = || near.clone().find(|&i| self.shapes[i].is_none());
+        known.or_else(free).unwrap_or_else(|| {
+            self.turn = self.turn.wrapping_add(1);
+            (first + self.turn % NEAR) % PLACES
+        })
     }
 
     /// For when shapes are made of other triangles from now on.
@@ -121,7 +141,7 @@ impl ShapeCache {
 
     /// Draws a shape if it is known.
     fn draw(&mut self, list: &mut DrawList, key: ShapeKey, origin: Vec2, color: [u8; 4]) -> Lookup {
-        let place = &mut self.shapes[key.place()];
+        let place = &mut self.shapes[self.place_of(&key)];
         let shape = match place {
             Some(shape) if shape.key == key => shape,
             Some(other) => {
@@ -158,7 +178,8 @@ impl ShapeCache {
 
     /// Copies what was drawn since there were as many vertices and indices as given.
     fn keep(&mut self, list: &DrawList, key: ShapeKey, origin: Vec2, start: (usize, usize)) {
-        let Some(shape) = self.shapes[key.place()].as_mut().filter(|c| c.key == key) else {
+        let place = self.place_of(&key);
+        let Some(shape) = self.shapes[place].as_mut().filter(|c| c.key == key) else {
             return;
         };
         let (first_vertex, first_index) = start;
@@ -214,5 +235,52 @@ impl Painter<'_> {
 
     pub(crate) fn is_on_pixels(&self, p: Vec2) -> bool {
         self.list.is_aligned([p.x, p.y])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn circle(radius: u32) -> ShapeKey {
+        ShapeKey {
+            kind: ShapeKind::Circle,
+            sizes: [radius, 0, 0, 0, 0, 0, 0, 0],
+            density: 1,
+            flags: DrawFlags::empty(),
+        }
+    }
+
+    fn finished(key: ShapeKey) -> Finished {
+        Finished {
+            key,
+            is_kept: true,
+            vertices: Vec::new(),
+            indices: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn shapes_with_the_same_place_do_not_push_each_other_out() {
+        let first = circle(0);
+        let same = (0..).map(circle).filter(|key| key.place() == first.place());
+        let keys: Vec<_> = same.take(NEAR + 1).collect();
+        let mut cache = ShapeCache::new();
+        for &key in &keys[..NEAR] {
+            let place = cache.place_of(&key);
+            assert!(cache.shapes[place].is_none());
+            cache.shapes[place] = Some(finished(key));
+        }
+        for key in &keys[..NEAR] {
+            let place = cache.place_of(key);
+            assert!(
+                cache.shapes[place]
+                    .as_ref()
+                    .is_some_and(|it| it.key == *key)
+            );
+        }
+        // One too many takes the place of another.
+        let place = cache.place_of(&keys[NEAR]);
+        assert!(cache.shapes[place].is_some());
     }
 }
