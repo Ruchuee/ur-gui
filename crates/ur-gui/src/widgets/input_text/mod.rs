@@ -656,6 +656,8 @@ impl<'a> InputText<'a> {
                 ui.text_edit.selection_locked = false;
             }
             self.type_text(ui, by_keyboard);
+            // Keys that arrive in the same frame move the cursor in the new text.
+            self.update_lines(ui, area);
             // While an input method is at work, the keys are for that.
             if !starts && !ends && ui.input.composition().is_empty() {
                 (ends, reverts, response.submitted) = self.press_keys(ui, area);
