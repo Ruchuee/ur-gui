@@ -839,3 +839,42 @@ fn how_colors_are_shown_is_up_to_the_user() {
     assert!(after.contains(ColorEditFlags::DISPLAY_HSV), "{after:?}");
     assert_eq!(color.get(), Color::rgb8(10, 20, 30));
 }
+
+#[test]
+fn keys_follow_what_is_typed_in_the_same_frame() {
+    let (text, places) = (RefCell::new(String::new()), Places::default());
+    let build = |ui: &mut Ui| {
+        window(ui, &places, |ui| {
+            ui.input_text("##t", &mut text.borrow_mut());
+        });
+    };
+    let cases = [
+        (Key::LeftArrow, "héa|ü"),
+        (Key::RightArrow, "héaü|"),
+        (Key::Home, "|héaü"),
+        (Key::End, "héaü|"),
+    ];
+    for (key, expected) in cases {
+        text.borrow_mut().clear();
+        let mut ui = harness();
+        ui.settle(build);
+        ui.click(places.at("it"), build);
+        ui.type_text("hé");
+        ui.settle(build);
+        ui.type_text("aü");
+        keys(&mut ui, [key], build);
+        ui.type_text("|");
+        ui.settle(build);
+        assert_eq!(*text.borrow(), expected, "{key:?}");
+    }
+    // The text gets shorter, because all of it was selected.
+    *text.borrow_mut() = "hello".to_owned();
+    let mut ui = harness();
+    ui.settle(build);
+    ui.click(places.at("it"), build);
+    ui.key(Modifiers::COMMAND + Key::A);
+    ui.settle(build);
+    ui.type_text("a");
+    keys(&mut ui, [Key::LeftArrow], build);
+    assert_eq!(*text.borrow(), "a");
+}
