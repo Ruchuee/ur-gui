@@ -440,6 +440,7 @@ impl Shadowed for RectShape {
         } else {
             rect.expand(Vec2::splat(painter.list.fringe * -0.5))
         };
+        let whole = rect;
         let Rect { min, max } = hole;
         let sides = [
             Side::new(vec2(0.0, -1.0), min),
@@ -512,13 +513,13 @@ impl Shadowed for RectShape {
             )
         };
         // This takes long, and is the same each time for a tooltip or a menu with a few entries.
-        if !painter.list.is_rect_aligned(hole) {
-            draw(painter);
-            return;
-        }
         let size = hole.size();
         let (offset, blur, spread) = (shadow.offset, shadow.blur, shadow.spread);
-        let sizes = [size.x, size.y, rounding, offset.x, offset.y, blur, spread];
+        // Between pixels, the shape is a little larger than the hole.
+        let is_larger = f32::from(u8::from(hole != whole));
+        let sizes = [
+            size.x, size.y, rounding, offset.x, offset.y, blur, spread, is_larger,
+        ];
         let kind = ShapeKind::Shadow(corners);
         painter.repeated(kind, sizes, hole.min, shadow.color, draw);
     }
