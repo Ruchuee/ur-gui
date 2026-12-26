@@ -1,3 +1,4 @@
+use super::routing::may_type;
 use super::{Event, Key, KeyChord, Modifiers, MouseButton, Owner, WheelDelta};
 use crate::ViewportId;
 use crate::context::Config;
@@ -138,9 +139,11 @@ impl Input {
     }
 
     /// Applies events and updates what depends on time. Returns whether there were any events.
+    /// `is_typing` if a text is being edited.
     pub(crate) fn begin_frame(
         &mut self,
         config: &Config,
+        is_typing: bool,
         time: f64,
         delta_time: f32,
         grid: PixelGrid,
@@ -154,7 +157,7 @@ impl Input {
             (key.pressed, key.repeated, key.released) = (false, false, false);
         }
         let had_events = !self.queue.is_empty();
-        self.apply_events();
+        self.apply_events(is_typing);
         for key in &mut self.keys {
             key.owner.advance(key.down);
         }
@@ -174,11 +177,16 @@ impl Input {
     /// released within a frame, the release waits for the next one. Without that, a slow frame
     /// would swallow clicks.
     ///
+    /// While a text is being edited, that also goes for typing and keys such as the arrow keys, since
+    /// it matters which of them came first.
+    ///
     /// Ported from `UpdateInputEvents`.
-    fn apply_events(&mut self) {
+    fn apply_events(&mut self, is_typing: bool) {
         let mut queue = std::mem::take(&mut self.queue);
         let mut focus_lost = false;
         let (mut moved, mut wheeled, mut key_changed, mut typed) = (false, false, false, false);
+        // Something else than typing was done with the keyboard, while that makes a difference.
+        let mut key_acted = false;
         let mut buttons_changed = 0_u32;
         let mut keys_changed = 0_u128;
         const { assert!(Key::COUNT <= 128) };
@@ -225,6 +233,10 @@ impl Input {
                 }
                 &Event::Key { key, pressed } => {
                     let bit = 1 << key as u32;
+                    let acts = is_typing && !may_type(self.modifiers + key);
+                    if typed && acts {
+                        break;
+                    }
                     let state = &mut self.keys[key as usize];
                     if state.down != pressed {
                         if keys_changed & bit != 0 || buttons_changed != 0 {
@@ -238,18 +250,20 @@ impl Input {
                     } else {
                         state.repeated |= pressed;
                     }
+                    key_acted |= acts;
                 }
                 Event::Modifiers(modifiers) => {
                     if self.modifiers != *modifiers {
-                        if buttons_changed != 0 {
+                        if buttons_changed != 0 || typed && is_typing {
                             break;
                         }
                         self.modifiers = *modifiers;
                         key_changed = true;
+                        key_acted |= is_typing;
                     }
                 }
                 Event::Text(text) => {
-                    if buttons_changed != 0 || moved || wheeled {
+                    if buttons_changed != 0 || moved || wheeled || key_acted {
                         break;
                     }
                     self.text.push_str(text);

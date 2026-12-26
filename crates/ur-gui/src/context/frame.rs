@@ -36,9 +36,10 @@ impl Ui {
         let grid = mouse
             .filter(|viewport| viewport.id != ViewportId::MAIN)
             .map_or(self.grid, |viewport| viewport.grid);
-        let had_events = self
-            .input
-            .begin_frame(&self.config, time, self.delta_time, grid);
+        let is_typing = self.is_typing();
+        let had_events =
+            self.input
+                .begin_frame(&self.config, is_typing, time, self.delta_time, grid);
         if had_events {
             // Widgets see the effect of what comes after them only in the next frame.
             self.repaint.now();

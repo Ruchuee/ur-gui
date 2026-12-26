@@ -131,7 +131,7 @@ fn score(route: Route, owner: Id, context: RouteContext<'_>) -> u16 {
 
 /// Whether pressing the chord could be meant to type a character. Ctrl with Alt can, since that
 /// is what AltGr is on some systems.
-fn may_type(chord: KeyChord) -> bool {
+pub(super) fn may_type(chord: KeyChord) -> bool {
     let modifiers = chord.modifiers;
     let is_command = modifiers.contains(Modifiers::CTRL) && !modifiers.contains(Modifiers::ALT)
         || cfg!(target_os = "macos") && modifiers.intersects(Modifiers::CTRL | Modifiers::SUPER);

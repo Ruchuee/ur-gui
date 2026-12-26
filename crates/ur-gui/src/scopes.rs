@@ -339,7 +339,7 @@ impl Ui {
             focus_path: &self.windows.focus_path,
             active: self.items.active,
             active_uses_keyboard: self.items.active_uses_keyboard,
-            wants_text: self.items.active.is_some() && self.items.active == self.text_edit.id,
+            wants_text: self.is_typing(),
         };
         self.router.request(chord, route, owner, context)
     }

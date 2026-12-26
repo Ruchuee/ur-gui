@@ -878,3 +878,84 @@ fn keys_follow_what_is_typed_in_the_same_frame() {
     keys(&mut ui, [Key::LeftArrow], build);
     assert_eq!(*text.borrow(), "a");
 }
+
+#[test]
+fn text_and_keys_keep_their_order() {
+    let (text, places) = (RefCell::new(String::new()), Places::default());
+    let build = |ui: &mut Ui| {
+        window(ui, &places, |ui| {
+            ui.input_text("##t", &mut text.borrow_mut());
+        });
+    };
+    let press = |ui: &mut Harness, key: Key| ui.press_key(key, true);
+    // Everything arrives before the next frame. The keys are still held when the text is typed.
+    type Act<'a> = &'a dyn Fn(&mut Harness);
+    let cases: [(&str, Act<'_>, &str); 7] = [
+        ("left", &|ui| press(ui, Key::LeftArrow), "hellX|o"),
+        ("home", &|ui| press(ui, Key::Home), "X|hello"),
+        ("backspace", &|ui| press(ui, Key::Backspace), "hellX|"),
+        // Held, so that it is repeated.
+        (
+            "backspace twice",
+            &|ui| {
+                press(ui, Key::Backspace);
+                ui.frame(build);
+                press(ui, Key::Backspace);
+            },
+            "helX|",
+        ),
+        ("a letter", &|ui| press(ui, Key::X), "helloX|"),
+        ("escape", &|ui| press(ui, Key::Escape), ""),
+        ("enter", &|ui| press(ui, Key::Enter), "hello"),
+    ];
+    for (name, act, expected) in cases {
+        text.borrow_mut().clear();
+        let mut ui = harness();
+        ui.settle(build);
+        ui.click(places.at("it"), build);
+        ui.type_text("hello");
+        ui.settle(build);
+        act(&mut ui);
+        ui.type_text("X");
+        ui.settle(build);
+        ui.type_text("|");
+        ui.settle(build);
+        assert_eq!(*text.borrow(), expected, "{name}");
+    }
+
+    // With Ctrl nothing is typed, but it was not held yet.
+    *text.borrow_mut() = "hello".to_owned();
+    let mut ui = harness();
+    ui.settle(build);
+    ui.click(places.at("it"), build);
+    keys(&mut ui, [Key::End], build);
+    ui.type_text("X");
+    ui.hold(Modifiers::CTRL);
+    ui.settle(build);
+    ui.hold(Modifiers::empty());
+    ui.settle(build);
+    assert_eq!(*text.borrow(), "helloX");
+}
+
+#[test]
+fn keys_follow_a_tab_that_is_typed_in_the_same_frame() {
+    // Both are keys, so nothing keeps them apart.
+    let (text, places) = (RefCell::new("hello".to_owned()), Places::default());
+    let build = |ui: &mut Ui| {
+        window(ui, &places, |ui| {
+            let mut text = text.borrow_mut();
+            let input = InputText::new("##t", &mut text);
+            input.flags(InputTextFlags::ALLOW_TAB).show(ui);
+        });
+    };
+    let mut ui = harness();
+    ui.settle(build);
+    ui.click(places.at("it"), build);
+    keys(&mut ui, [Modifiers::COMMAND + Key::A], build);
+    ui.press_key(Key::Tab, true);
+    ui.press_key(Key::LeftArrow, true);
+    ui.settle(build);
+    ui.type_text("|");
+    ui.settle(build);
+    assert_eq!(*text.borrow(), "|\t");
+}
