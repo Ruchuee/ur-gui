@@ -180,6 +180,9 @@ impl Input {
     /// While a text is being edited, that also goes for typing and keys such as the arrow keys, since
     /// it matters which of them came first.
     ///
+    /// Modifiers stay as they were when a key was pressed. Upstream only makes sure that they are not
+    /// both pressed and released.
+    ///
     /// Ported from `UpdateInputEvents`.
     fn apply_events(&mut self, is_typing: bool) {
         let mut queue = std::mem::take(&mut self.queue);
@@ -187,6 +190,8 @@ impl Input {
         let (mut moved, mut wheeled, mut key_changed, mut typed) = (false, false, false, false);
         // Something else than typing was done with the keyboard, while that makes a difference.
         let mut key_acted = false;
+        // A key that modifiers make a difference for.
+        let mut key_pressed = false;
         let mut buttons_changed = 0_u32;
         let mut keys_changed = 0_u128;
         const { assert!(Key::COUNT <= 128) };
@@ -251,10 +256,11 @@ impl Input {
                         state.repeated |= pressed;
                     }
                     key_acted |= acts;
+                    key_pressed |= pressed && !key.is_modifier();
                 }
                 Event::Modifiers(modifiers) => {
                     if self.modifiers != *modifiers {
-                        if buttons_changed != 0 || typed && is_typing {
+                        if buttons_changed != 0 || key_pressed || typed && is_typing {
                             break;
                         }
                         self.modifiers = *modifiers;

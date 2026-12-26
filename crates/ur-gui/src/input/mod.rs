@@ -259,6 +259,22 @@ impl std::fmt::Display for Key {
 impl Key {
     pub(crate) const COUNT: usize = Self::Oem102 as usize + 1;
 
+    /// Whether it is one of those that [`Modifiers`] are about.
+    pub(crate) fn is_modifier(self) -> bool {
+        use Key::*;
+        matches!(
+            self,
+            LeftCtrl
+                | LeftShift
+                | LeftAlt
+                | LeftSuper
+                | RightCtrl
+                | RightShift
+                | RightAlt
+                | RightSuper
+        )
+    }
+
     /// Whether the key can type something when no modifier that prevents it is held.
     ///
     /// Ported from `ImGuiContext::KeysMayBeCharInput`.

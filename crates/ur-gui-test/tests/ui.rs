@@ -1043,6 +1043,47 @@ fn shortcuts_go_to_the_focused_window() {
 }
 
 #[test]
+fn shortcuts_need_the_modifiers_from_when_the_key_was_pressed() {
+    let count = Cell::new(0);
+    let save = Modifiers::COMMAND + Key::S;
+    let build = |ui: &mut Ui| {
+        if ui.shortcut_with(save, Route::Global) {
+            count.set(count.get() + 1);
+        }
+    };
+    let mut ui = harness();
+    ui.settle(build);
+    // All of it arrives before the next frame, and Ctrl is released first.
+    ui.press_key(Key::LeftCtrl, true);
+    ui.hold(Modifiers::COMMAND);
+    ui.press_key(Key::S, true);
+    ui.press_key(Key::LeftCtrl, false);
+    ui.hold(Modifiers::empty());
+    ui.press_key(Key::S, false);
+    // Neither the modifier nor its key puts the shortcut off.
+    ui.frame(build);
+    assert_eq!(count.get(), 1);
+    ui.settle(build);
+    assert_eq!(count.get(), 1);
+
+    // Ctrl was held before.
+    ui.hold(Modifiers::COMMAND);
+    ui.settle(build);
+    ui.press_key(Key::S, true);
+    ui.hold(Modifiers::empty());
+    ui.settle(build);
+    ui.press_key(Key::S, false);
+    ui.settle(build);
+    assert_eq!(count.replace(0), 2);
+
+    // Ctrl only came after the key.
+    ui.press_key(Key::S, true);
+    ui.hold(Modifiers::COMMAND);
+    ui.settle(build);
+    assert_eq!(count.get(), 0);
+}
+
+#[test]
 fn the_application_gets_the_mouse_next_to_windows() {
     let hovered = Cell::new(false);
     let build = |ui: &mut Ui| {
