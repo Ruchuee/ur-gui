@@ -109,6 +109,7 @@ impl DrawShared {
     /// lists of earlier frames can no longer be drawn or added to.
     pub fn begin_frame(&mut self) {
         self.fonts.begin_frame(&mut self.atlas);
+        self.shapes.begin_frame();
     }
 
     /// Appends what the renderer has to do to its textures before it draws what has been drawn

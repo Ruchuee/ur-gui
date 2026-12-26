@@ -2,9 +2,9 @@
 
 use std::cell::{Cell, RefCell};
 
-use ur_gui::draw::{Changes, DrawData};
+use ur_gui::draw::{Changes, DrawData, Shadow};
 use ur_gui::input::{Key, MouseButton};
-use ur_gui::math::{Rect, Vec2};
+use ur_gui::math::{Color, Rect, Vec2};
 use ur_gui::texture::TextureId;
 use ur_gui::{Drag, Slider, Ui, WindowFlags};
 use ur_gui_test::Harness;
@@ -264,4 +264,24 @@ fn numbers_out_of_sight_are_still_there() {
         ui.settle(show);
     }
     assert!(scroll.get() > 200.0, "{}", scroll.get());
+}
+
+#[test]
+fn more_shapes_than_can_be_kept_are_no_changes() {
+    let build = |ui: &mut Ui| {
+        for i in 0..200 {
+            let at = Vec2::new((i % 20) as f32, (i / 20) as f32) * 35.0 + Vec2::splat(10.3);
+            let size = Vec2::splat(14.0 + i as f32 * 0.05);
+            let mut p = ui.background_draw_list();
+            let shape = p.rect(Rect::from_min_size(at, size));
+            shape.rounding(7.0).shadow(Shadow::new(Color::BLACK, 3.0));
+        }
+    };
+    let mut ui = Harness::new([800.0, 600.0], 1.25);
+    ui.ctx.config_mut().track_changes = true;
+    ui.settle_for(5, build);
+    for _ in 0..20 {
+        ui.frame(build);
+        assert!(ui.ctx.output().is_unchanged);
+    }
 }
