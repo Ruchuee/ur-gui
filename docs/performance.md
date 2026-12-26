@@ -28,8 +28,9 @@ Because an immediate-mode UI traverses its widgets every frame, per-widget overh
   hit a small address-indexed fast path, skipping string hashing altogether.
 - **Cached primitive geometry:** small rounded corners are prebaked in the atlas. Repeated shapes
   (circles, arrows, checkmarks, resize grips, and shadows) cache their triangulated vertices after
-  their second use and simply translate on subsequent frames, whether or not they sit on whole
-  pixels.
+  their second use and simply translate on subsequent frames. Shadows, circles, and checkmarks do so
+  between pixels too; arrows are only cached on whole pixels. A shape in use is never evicted, so a
+  full cache leaves the rest uncached and unchanged frames stay identical.
 - **Grouped culling:** off-screen multi-component widgets (such as 3-component drags/inputs in long
   property lists) advance layout as a single unit when keyboard navigation isn't targeting them.
 - **Direct vertex writes:** geometry writes straight into the draw list's vertex buffer without

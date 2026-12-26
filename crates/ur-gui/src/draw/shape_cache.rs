@@ -13,7 +13,8 @@ use std::hash::Hasher;
 /// How many shapes are kept.
 const PLACES: usize = 128;
 
-/// In how many places next to each other a shape can be. If they are all taken, shapes take turns.
+/// In how many places next to each other a shape can be. If others are in use in all of them, it is not
+/// kept. Taking turns would draw some shapes in a slightly different way in each frame.
 const NEAR: usize = 4;
 
 /// How many numbers a shape can depend on.
@@ -89,6 +90,8 @@ struct Finished {
     key: ShapeKey,
     /// Copied when it was asked for a second time. A size that is just growing comes only once.
     is_kept: bool,
+    /// The last frame that it was asked for in.
+    used: u64,
     /// Relative to its origin. The color is white, or nothing at the smooth edge.
     vertices: Vec<Vertex>,
     indices: Vec<u16>,
@@ -108,30 +111,39 @@ enum Lookup {
 #[derive(Clone, Debug)]
 pub(super) struct ShapeCache {
     shapes: [Option<Finished>; PLACES],
-    /// Counts the times that there was no free place.
-    turn: usize,
+    /// Counts the frames.
+    frame: u64,
 }
 
 impl ShapeCache {
     pub fn new() -> Self {
         Self {
             shapes: [const { None }; PLACES],
-            turn: 0,
+            frame: 0,
         }
     }
 
-    /// Where a shape is, or could be: in one of a few places next to each other.
-    fn place_of(&mut self, key: &ShapeKey) -> usize {
+    pub fn begin_frame(&mut self) {
+        self.frame += 1;
+    }
+
+    fn near(key: &ShapeKey) -> impl Iterator<Item = usize> + Clone + use<> {
         let first = key.place();
-        let near = (0..NEAR).map(|i| (first + i) % PLACES);
-        let known = near
-            .clone()
-            .find(|&i| self.shapes[i].as_ref().is_some_and(|it| it.key == *key));
-        let free = || near.clone().find(|&i| self.shapes[i].is_none());
-        known.or_else(free).unwrap_or_else(|| {
-            self.turn = self.turn.wrapping_add(1);
-            (first + self.turn % NEAR) % PLACES
-        })
+        (0..NEAR).map(move |i| (first + i) % PLACES)
+    }
+
+    fn find(&self, key: &ShapeKey) -> Option<usize> {
+        Self::near(key).find(|&i| self.shapes[i].as_ref().is_some_and(|it| it.key == *key))
+    }
+
+    /// Where a shape can go that is not known: to a free place, or to that of the one that has not been
+    /// used for the longest time. There is none if all of them were used in this frame or the last.
+    fn place_for(&self, key: &ShapeKey) -> Option<usize> {
+        let used = |i: usize| self.shapes[i].as_ref().map(|it| it.used);
+        let oldest = Self::near(key).min_by_key(|&i| used(i))?;
+        used(oldest)
+            .is_none_or(|used| used + 1 < self.frame)
+            .then_some(oldest)
     }
 
     /// For when shapes are made of other triangles from now on.
@@ -141,25 +153,26 @@ impl ShapeCache {
 
     /// Draws a shape if it is known.
     fn draw(&mut self, list: &mut DrawList, key: ShapeKey, origin: Vec2, color: [u8; 4]) -> Lookup {
-        let place = &mut self.shapes[self.place_of(&key)];
-        let shape = match place {
-            Some(shape) if shape.key == key => shape,
-            Some(other) => {
-                // Its buffers are used again.
-                other.key = key;
-                other.is_kept = false;
-                return Lookup::Draw;
-            }
-            None => {
-                *place = Some(Finished {
+        let Some(place) = self.find(&key) else {
+            if let Some(place) = self.place_for(&key) {
+                // The buffers of the one before are used again.
+                let old = self.shapes[place].take();
+                let (vertices, indices) =
+                    old.map_or_else(Default::default, |old| (old.vertices, old.indices));
+                self.shapes[place] = Some(Finished {
                     key,
                     is_kept: false,
-                    vertices: Vec::new(),
-                    indices: Vec::new(),
+                    used: self.frame,
+                    vertices,
+                    indices,
                 });
-                return Lookup::Draw;
             }
+            return Lookup::Draw;
         };
+        let Some(shape) = &mut self.shapes[place] else {
+            return Lookup::Draw;
+        };
+        shape.used = self.frame;
         if !shape.is_kept {
             return Lookup::Keep;
         }
@@ -178,8 +191,10 @@ impl ShapeCache {
 
     /// Copies what was drawn since there were as many vertices and indices as given.
     fn keep(&mut self, list: &DrawList, key: ShapeKey, origin: Vec2, start: (usize, usize)) {
-        let place = self.place_of(&key);
-        let Some(shape) = self.shapes[place].as_mut().filter(|c| c.key == key) else {
+        let Some(shape) = self
+            .find(&key)
+            .and_then(|place| self.shapes[place].as_mut())
+        else {
             return;
         };
         let (first_vertex, first_index) = start;
@@ -241,6 +256,7 @@ impl Painter<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::draw::DrawShared;
 
     fn circle(radius: u32) -> ShapeKey {
         ShapeKey {
@@ -251,36 +267,62 @@ mod tests {
         }
     }
 
-    fn finished(key: ShapeKey) -> Finished {
-        Finished {
-            key,
-            is_kept: true,
-            vertices: Vec::new(),
-            indices: Vec::new(),
-        }
+    /// Asks for shapes, and returns what to do about each.
+    fn frame(cache: &mut ShapeCache, keys: &[ShapeKey]) -> Vec<Lookup> {
+        let mut shared = DrawShared::new();
+        let mut list = DrawList::new(&shared, 1.0);
+        cache.begin_frame();
+        let mut ask = |&key: &ShapeKey| {
+            let lookup = cache.draw(&mut list, key, Vec2::ZERO, [255; 4]);
+            if lookup == Lookup::Keep {
+                let start = (list.buffers.vertices.len(), list.buffers.indices.len());
+                Painter::new(&mut list, &mut shared)
+                    .rect(([0.0, 0.0], [9.0, 9.0]))
+                    .fill(Color::WHITE);
+                cache.keep(&list, key, Vec2::ZERO, start);
+            }
+            lookup
+        };
+        keys.iter().map(&mut ask).collect()
+    }
+
+    /// One more than there is room for.
+    fn with_the_same_place() -> Vec<ShapeKey> {
+        let first = circle(0);
+        let same = (0..).map(circle).filter(|key| key.place() == first.place());
+        same.take(NEAR + 1).collect()
     }
 
     #[test]
     fn shapes_with_the_same_place_do_not_push_each_other_out() {
-        let first = circle(0);
-        let same = (0..).map(circle).filter(|key| key.place() == first.place());
-        let keys: Vec<_> = same.take(NEAR + 1).collect();
+        let keys = with_the_same_place();
         let mut cache = ShapeCache::new();
-        for &key in &keys[..NEAR] {
-            let place = cache.place_of(&key);
-            assert!(cache.shapes[place].is_none());
-            cache.shapes[place] = Some(finished(key));
+        assert_eq!(frame(&mut cache, &keys), [Lookup::Draw; NEAR + 1]);
+        let mut expected = [Lookup::Keep; NEAR + 1];
+        expected[NEAR] = Lookup::Draw;
+        assert_eq!(frame(&mut cache, &keys), expected);
+        // The one too many is never kept, and it is the same one each time.
+        expected[..NEAR].fill(Lookup::Done);
+        for _ in 0..10 {
+            assert_eq!(frame(&mut cache, &keys), expected);
         }
-        for key in &keys[..NEAR] {
-            let place = cache.place_of(key);
-            assert!(
-                cache.shapes[place]
-                    .as_ref()
-                    .is_some_and(|it| it.key == *key)
-            );
+    }
+
+    #[test]
+    fn shapes_that_are_no_longer_used_make_room() {
+        let keys = with_the_same_place();
+        let (last, others) = keys.split_last().unwrap();
+        let mut cache = ShapeCache::new();
+        for _ in 0..3 {
+            frame(&mut cache, others);
         }
-        // One too many takes the place of another.
-        let place = cache.place_of(&keys[NEAR]);
-        assert!(cache.shapes[place].is_some());
+        // The first one is gone from now on.
+        let rest = [&others[1..], &[*last]].concat();
+        let lookups: Vec<_> = (0..4).map(|_| frame(&mut cache, &rest)[NEAR - 1]).collect();
+        assert_eq!(
+            lookups,
+            [Lookup::Draw, Lookup::Draw, Lookup::Keep, Lookup::Done]
+        );
+        assert_eq!(frame(&mut cache, &rest), [Lookup::Done; NEAR]);
     }
 }
